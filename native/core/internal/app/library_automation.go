@@ -1962,6 +1962,7 @@ func (a *App) enqueueLibraryMaintenanceWorkflows(ctx context.Context, byDir map[
 	audit := a.loadLibraryAlbumAudit(root)
 	auditDirty := false
 	albumChecks := 0
+	catalogPaused := false
 	nowNS := a.now().UnixNano()
 	dirs := make([]string, 0, len(byDir))
 	for dir := range byDir {
@@ -2024,7 +2025,7 @@ func (a *App) enqueueLibraryMaintenanceWorkflows(ctx context.Context, byDir map[
 				if fresh {
 					expand = record.Expandable && record.ExpectedTracks > len(albumTracks)
 				} else {
-					if albumChecks >= libraryAutomationAlbumChecks {
+					if catalogPaused || albumChecks >= libraryAutomationAlbumChecks {
 						state.update(func(report *libraryAutomationReport) { report.Backlog = true })
 						continue
 					}
@@ -2041,7 +2042,7 @@ func (a *App) enqueueLibraryMaintenanceWorkflows(ctx context.Context, byDir map[
 							}
 						})
 						if delay, backoff := catalogBackoffDelay(checkErr); backoff && delay >= time.Minute {
-							break
+							catalogPaused = true
 						}
 						continue
 					}

@@ -836,6 +836,39 @@ func TestLibraryAutomationStopsArtworkBatchAfterServiceFailure(t *testing.T) {
 	}
 }
 
+func TestLibraryAlbumAuditHonorsCatalogBackoffAcrossDirectories(t *testing.T) {
+	application := newApp(t)
+	var hits atomic.Int64
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(service.Close)
+	previousClient := catalogClient
+	catalogClient = catalogClientForTest(service.URL)
+	t.Cleanup(func() { catalogClient = previousClient })
+
+	root := application.libraryDir()
+	cache := application.loadLibraryAutomationScanCache(root)
+	dirs := make(map[string][]string)
+	for _, album := range []string{"First Album", "Second Album", "Third Album"} {
+		dir := filepath.Join(root, "Artist", album)
+		path := filepath.Join(dir, "01 Song.flac")
+		dirs[dir] = []string{path}
+		cache.Files[automationCacheKey(root, path)] = cachedLibraryScan{
+			Codec: "flac", Duration: 180, Artist: "Artist", Album: album, Title: "Song",
+		}
+	}
+	if err := application.saveLibraryAutomationScanCache(cache); err != nil {
+		t.Fatal(err)
+	}
+	application.enqueueLibraryMaintenanceWorkflows(context.Background(), dirs, libraryAutomationSettings{Expand: true})
+	_, report := application.libraryAutomation.snapshot()
+	if hits.Load() > 2 || report.ErrorCount != 1 || !report.Backlog || report.RetryAfterSec < 60 {
+		t.Fatalf("catalog backoff requests=%d report=%+v", hits.Load(), report)
+	}
+}
+
 func TestLocalAlbumNeedsCatalogCheckHandlesSmallAndNumberedGaps(t *testing.T) {
 	small := []localWorkflowTrack{{Path: "01 A.flac"}, {Path: "02 B.flac"}}
 	if !localAlbumNeedsCatalogCheck(small) {

@@ -149,6 +149,13 @@ func TestLibraryAutomationQueuesCorruptFLACReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, report := application.libraryAutomation.snapshot()
+	if report.UpgradeJobs != 0 || report.ScanFailed != 1 {
+		t.Fatalf("scrape-only pass should report corruption without queuing replacement: %+v", report)
+	}
+	if err := application.runLibraryAutomationPass(context.Background(), libraryAutomationSettings{Enabled: true, Scrape: true, Upgrade: true, IntervalHours: 6}); err != nil {
+		t.Fatal(err)
+	}
+	_, report = application.libraryAutomation.snapshot()
 	if report.UpgradeJobs != 1 {
 		t.Fatalf("corrupt FLAC produced %d upgrade jobs: %+v", report.UpgradeJobs, report)
 	}

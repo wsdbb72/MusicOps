@@ -695,7 +695,7 @@ func (a *App) runLibraryAutomationPass(ctx context.Context, settings libraryAuto
 	})
 	if settings.Scrape {
 		state.setPhase("scrape")
-		a.runAutomatedScrape(ctx, root, paths, true)
+		a.runAutomatedScrape(ctx, root, paths, settings.Upgrade)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()

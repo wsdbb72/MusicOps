@@ -2151,7 +2151,11 @@ func (a *App) albumExpansionState(ctx context.Context, client *musicbrainz.Clien
 	requestTracks := make([]catalogTrackRequest, 0, len(tracks))
 	for _, track := range tracks {
 		duration := track.Duration
-		requestTracks = append(requestTracks, catalogTrackRequest{Title: track.Title, Artists: []string{track.Artist}, Duration: &duration})
+		requestTrack := catalogTrackRequest{Title: track.Title, Artists: []string{track.Artist}}
+		if duration > 0 && duration <= 24*3600 {
+			requestTrack.Duration = &duration
+		}
+		requestTracks = append(requestTracks, requestTrack)
 	}
 	lookup, err := identifyCatalogLookup(ctx, client, a.engine, catalogIdentifyRequest{
 		Artist: localWorkflowAlbumArtist(tracks),

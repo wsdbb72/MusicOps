@@ -856,6 +856,14 @@ func TestAlbumExpansionSupportsPartialMultiTrackDirectory(t *testing.T) {
 	if err != nil || !expand {
 		t.Fatalf("two present tracks of a three-track release were not expandable: expand=%v err=%v", expand, err)
 	}
+
+	// Older index entries may lack a duration. Keep the identification request
+	// valid without treating an unverified recording as confirmed.
+	tracks[1].Duration = 0
+	expand, expected, err := application.albumExpansionState(context.Background(), catalogClientForTest(catalog.server.URL), tracks)
+	if err != nil || expand || expected != 3 {
+		t.Fatalf("album with an unknown duration: expand=%v expected=%d err=%v", expand, expected, err)
+	}
 }
 
 func TestLocalWorkflowAlbumArtistPreservesCompilationIdentity(t *testing.T) {

@@ -54,6 +54,11 @@ func TestProbeLegacyAPEHeaderAndTagsWithoutFFmpeg(t *testing.T) {
 		info.Date != "2007" || info.Genre != "Pop" || info.Track != "01" || !info.TagWriteUnsupported {
 		t.Fatalf("info=%+v", info)
 	}
+	track, err := probeLocalWorkflowTrack(context.Background(), path)
+	if err != nil || track.Codec != "ape" || track.Artist != "Legacy Artist" || track.AlbumArtist != "Legacy Album Artist" ||
+		track.Album != "Legacy Album" || track.Title != "Legacy Song" || math.Abs(track.Duration-wantDuration) > 0.000001 {
+		t.Fatalf("workflow identity=%+v err=%v", track, err)
+	}
 	if maintenanceNeedsGenericTags(info) {
 		t.Fatal("complete read-only APE tags must not trigger a rewrite loop")
 	}

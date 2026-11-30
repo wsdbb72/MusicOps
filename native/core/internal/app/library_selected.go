@@ -40,6 +40,25 @@ func probeLocalWorkflowTrackMode(ctx context.Context, path string, allowPathFall
 	}
 	raw, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name:format=duration:format_tags=artist,albumartist,album,title,comment", "-of", "json", path).Output()
 	if err != nil {
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		if strings.EqualFold(filepath.Ext(path), ".ape") {
+			if metadata, fallbackErr := probeAPEAudio(path); fallbackErr == nil && metadata.Duration < 86400 {
+				tags := metadata.Tags
+				artist := firstNonEmpty(tags["artist"], tags["artists"])
+				if artist != "" && tags["album"] != "" && tags["title"] != "" {
+					return localWorkflowTrack{
+						Path: path, Artist: artist, Album: tags["album"], Title: tags["title"],
+						AlbumArtist: firstNonEmpty(tags["albumartist"], tags["album_artist"], tags["album artist"]),
+						Codec:       "ape", Duration: metadata.Duration,
+					}, nil
+				}
+				if allowPathFallback {
+					return localWorkflowTrackFromPath(path, "ape", metadata.Duration)
+				}
+			}
+		}
 		var exitErr *exec.ExitError
 		if !allowPathFallback || !errors.As(err, &exitErr) || transientAudioProbeFailure(err) {
 			return result, err

@@ -455,7 +455,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 	order := []string{}
 	queuedKeys := map[string]bool{}
 	albumPending := map[string]bool{}
-	newTracks, missingTracks := 0, 0
+	newTracks, missingTracks, albumCompletionTracks := 0, 0, 0
 	for i, track := range tracks {
 		key := keyForTrack(track)
 		if row.ArtistID != "" && !row.IncludeExisting && row.RetryMissing[key] == artistSubscriptionBaseline {
@@ -503,11 +503,6 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 			order = append(order, groupKey)
 			groupLabels[groupKey] = groupLabel
 		}
-		if seenTrack {
-			missingTracks++
-		} else {
-			newTracks++
-		}
 		groups[groupKey] = append(groups[groupKey], track)
 	}
 	library.commitPresenceSnapshots()
@@ -533,6 +528,14 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 		queuedTracks += len(members)
 		for _, track := range members {
 			key := keyForTrack(track)
+			switch {
+			case albumPending[key]:
+				albumCompletionTracks++
+			case seen[key]:
+				missingTracks++
+			default:
+				newTracks++
+			}
 			if !seen[key] {
 				row.Seen = append(row.Seen, key)
 			}
@@ -545,7 +548,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 			}
 		}
 		sort.Strings(row.Seen)
-		row.LastResult = fmt.Sprintf("已为 %d 首新增曲目和 %d 首仍未入库的已见曲目创建任务；尚未下载、尚未入库", newTracks, missingTracks)
+		row.LastResult = fmt.Sprintf("已排队：新增且未入库 %d 首，已见但仍未入库 %d 首，涉及补专的在库曲目 %d 首；尚未下载", newTracks, missingTracks, albumCompletionTracks)
 		if err := a.updateStoredSubscription(row); err != nil {
 			return nil, err
 		}
@@ -563,6 +566,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 	}
 	return map[string]any{
 		"ok": true, "subscription": row, "queued": queuedTracks, "job_ids": jobIDs, "downloaded": false,
+		"new_tracks": newTracks, "missing_tracks": missingTracks, "album_completion_tracks": albumCompletionTracks,
 		"preserved": preservedFromLocal, "truncated": remoteTruncated, "preview": remotePreview,
 		"remote_track_count": remoteTrackCount, "local_track_count": len(tracks), "message": row.LastResult,
 	}, nil

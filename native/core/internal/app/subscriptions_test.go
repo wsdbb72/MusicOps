@@ -131,6 +131,9 @@ func TestManualSubscriptionCheckBypassesAlbumRetryAndKeepsFullAlbumPlan(t *testi
 	if err != nil || manual["queued"] != 1 {
 		t.Fatalf("manual check did not bypass album retry: result=%+v err=%v", manual, err)
 	}
+	if manual["album_completion_tracks"] != 1 || manual["missing_tracks"] != 0 || manual["new_tracks"] != 0 {
+		t.Fatalf("album completion was counted as a missing recording: %+v", manual)
+	}
 	ids := manual["job_ids"].([]string)
 	job, err := application.flows.Job(ids[0])
 	if err != nil || job == nil || job.ActiveTaskID == "" {

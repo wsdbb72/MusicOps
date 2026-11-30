@@ -1416,6 +1416,9 @@ func catalogBackoffDelay(err error) (time.Duration, bool) {
 	if errors.As(err, &serverErr) {
 		return 15 * time.Minute, true
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return 2 * time.Minute, true
+	}
 	return 0, false
 }
 

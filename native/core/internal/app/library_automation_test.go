@@ -454,6 +454,16 @@ func TestCatalogBackoffUsesRateLimitOrServerDefaults(t *testing.T) {
 	}
 }
 
+func TestCatalogBackoffDefersRequestTimeouts(t *testing.T) {
+	err := fmt.Errorf("musicbrainz: request failed: %w", context.DeadlineExceeded)
+	if delay, ok := catalogBackoffDelay(err); !ok || delay != 2*time.Minute {
+		t.Fatalf("timeout delay=%s ok=%v", delay, ok)
+	}
+	if _, ok := catalogBackoffDelay(context.Canceled); ok {
+		t.Fatal("cancellation should not be treated as a service timeout")
+	}
+}
+
 func TestUnconfirmedTrackMatchStillRequiresAnExactTitle(t *testing.T) {
 	view := &catalogReleaseView{Tracks: []catalogReleaseTrack{{Title: "Other Song", Duration: 10}}}
 	if _, found := matchCatalogTrackForResult(view, "Wanted Song", 10, false); found {

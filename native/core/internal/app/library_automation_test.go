@@ -20,6 +20,19 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
 )
 
+func TestLibraryAutomationKeepsLongestServiceBackoff(t *testing.T) {
+	var report libraryAutomationReport
+	report.deferFor(900, "catalog paused")
+	report.deferFor(120, "lyrics paused")
+	if !report.Backlog || report.RetryAfterSec != 900 || report.Note != "catalog paused" {
+		t.Fatalf("shorter delay replaced catalog backoff: %+v", report)
+	}
+	report.deferFor(1800, "catalog rate limited")
+	if report.RetryAfterSec != 1800 || report.Note != "catalog rate limited" {
+		t.Fatalf("longer delay did not extend backoff: %+v", report)
+	}
+}
+
 func TestLibraryAutomationSettingsCanBeConfigured(t *testing.T) {
 	application := newApp(t)
 	body := getJSON(t, application, "/v1/library/automation")

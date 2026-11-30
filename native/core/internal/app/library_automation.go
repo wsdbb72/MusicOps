@@ -347,6 +347,14 @@ type libraryAutomationReport struct {
 	Note                string   `json:"note,omitempty"`
 }
 
+func (r *libraryAutomationReport) deferFor(seconds int, note string) {
+	r.Backlog = true
+	if seconds >= r.RetryAfterSec {
+		r.RetryAfterSec = seconds
+		r.Note = note
+	}
+}
+
 type libraryAutomationState struct {
 	mu           sync.Mutex
 	running      bool
@@ -1038,9 +1046,7 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 		}
 		delaySec := int(backoff.delay / time.Second)
 		state.update(func(report *libraryAutomationReport) {
-			report.Backlog = true
-			report.RetryAfterSec = delaySec
-			report.Note = fmt.Sprintf("目录服务暂不可用，%d 分钟后自动继续刮削", (delaySec+59)/60)
+			report.deferFor(delaySec, fmt.Sprintf("目录服务暂不可用，%d 分钟后自动继续刮削", (delaySec+59)/60))
 		})
 		return true
 	}
@@ -1171,9 +1177,7 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 			stopOnce.Do(func() {
 				retryAfterNS.Store(int64(delay))
 				state.update(func(report *libraryAutomationReport) {
-					report.Backlog = true
-					report.RetryAfterSec = int(delay / time.Second)
-					report.Note = fmt.Sprintf("歌词封面服务暂不可用，已停止本轮后续请求，约 %d 分钟后自动继续", (int(delay/time.Second)+59)/60)
+					report.deferFor(int(delay/time.Second), fmt.Sprintf("歌词封面服务暂不可用，已停止本轮后续请求，约 %d 分钟后自动继续", (int(delay/time.Second)+59)/60))
 				})
 				state.addError(fmt.Errorf("歌词封面服务暂不可用，已停止本轮后续请求: %w", err))
 				stopArtwork()
@@ -2037,8 +2041,7 @@ func (a *App) enqueueLibraryMaintenanceWorkflows(ctx context.Context, byDir map[
 						state.update(func(report *libraryAutomationReport) {
 							report.Backlog = true
 							if delay, backoff := catalogBackoffDelay(checkErr); backoff {
-								report.RetryAfterSec = int(delay / time.Second)
-								report.Note = fmt.Sprintf("目录服务暂不可用，%d 分钟后继续核查整专", (int(delay/time.Second)+59)/60)
+								report.deferFor(int(delay/time.Second), fmt.Sprintf("目录服务暂不可用，%d 分钟后继续核查整专", (int(delay/time.Second)+59)/60))
 							}
 						})
 						if delay, backoff := catalogBackoffDelay(checkErr); backoff && delay >= time.Minute {

@@ -94,6 +94,7 @@ type App struct {
 	// incomingAudioLimit is a test seam; zero uses audiorelease.MaxAudioBytes.
 	incomingLimitOverride int64
 	mu                    sync.Mutex
+	subscriptionCheckMu   sync.Mutex
 	background            sync.WaitGroup
 	backgroundMu          sync.Mutex
 	backgroundActive      map[string]int

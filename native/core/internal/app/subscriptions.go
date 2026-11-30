@@ -21,6 +21,7 @@ const (
 	playlistSubscriptionMissingCooldown = 7 * 24 * time.Hour
 	playlistSubscriptionIncompleteRetry = 30 * time.Minute
 	playlistSubscriptionAlbumBatch      = 100
+	artistSubscriptionBaseline          = "baseline"
 )
 
 // Playlist subscriptions re-read a saved local playlist. A row that records a
@@ -32,6 +33,7 @@ const (
 
 type playlistSubscription struct {
 	PlaylistID      string            `json:"playlist_id"`
+	ArtistID        string            `json:"artist_id,omitempty"`
 	Name            string            `json:"name"`
 	IntervalHours   int               `json:"interval_hours"`
 	IncludeExisting bool              `json:"include_existing"`
@@ -91,12 +93,13 @@ func (a *App) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 func (a *App) saveSubscription(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		PlaylistID      string `json:"playlist_id"`
+		Artist          string `json:"artist"`
 		IntervalHours   int    `json:"interval_hours"`
 		IncludeExisting bool   `json:"include_existing"`
 		Platform        string `json:"platform"`
 		RemoteID        string `json:"remote_id"`
 	}
-	if err := decode(r, &body); err != nil || !playlistSlugPattern.MatchString(body.PlaylistID) {
+	if err := decode(r, &body); err != nil || (body.Artist == "" && !playlistSlugPattern.MatchString(body.PlaylistID)) || (body.Artist != "" && body.PlaylistID != "") {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
@@ -104,10 +107,36 @@ func (a *App) saveSubscription(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "检查间隔须为 1–168 小时"})
 		return
 	}
-	tracks, name, err := a.readSavedPlaylist(body.PlaylistID)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": err.Error()})
-		return
+	var name, artistID string
+	if body.Artist != "" {
+		var err error
+		artistID, err = neteaseSubscriptionArtistID(body.Artist)
+		if err != nil {
+			writeSubscriptionError(w, err)
+			return
+		}
+		remote, err := a.fetchNeteaseSubscriptionArtist(r.Context(), artistID)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "ARTIST_UNAVAILABLE", "error": err.Error()})
+			return
+		}
+		body.PlaylistID = "netease-artist-" + artistID
+		body.Platform, body.RemoteID, name = "netease", artistID, remote.Name
+	} else {
+		tracks, playlistName, err := a.readSavedPlaylist(body.PlaylistID)
+		if err != nil {
+			writeSubscriptionError(w, err)
+			return
+		}
+		name = playlistName
+		if id, found := strings.CutPrefix(body.PlaylistID, "netease-"); found && body.Platform == "" && remoteIDOK("netease", id) {
+			for _, track := range tracks {
+				if track.NeteaseSongID > 0 {
+					body.Platform, body.RemoteID = "netease", id
+					break
+				}
+			}
+		}
 	}
 	if body.Platform != "" && (remotePlatforms[body.Platform].Host == "" || !remoteIDOK(body.Platform, body.RemoteID)) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "只订阅已接入的公开歌单"})
@@ -123,18 +152,19 @@ func (a *App) saveSubscription(w http.ResponseWriter, r *http.Request) {
 	now := a.now()
 	next := now.Add(time.Duration(body.IntervalHours) * time.Hour).UTC().Format(time.RFC3339)
 	row := playlistSubscription{
-		PlaylistID: body.PlaylistID, Name: name, IntervalHours: body.IntervalHours,
+		PlaylistID: body.PlaylistID, ArtistID: artistID, Name: name, IntervalHours: body.IntervalHours,
 		IncludeExisting: body.IncludeExisting, NextCheck: next, LastResult: "已订阅，尚未检查",
 		Platform: body.Platform, RemoteID: body.RemoteID,
 	}
 	if name == "" {
 		row.Name = body.PlaylistID
 	}
-	_ = tracks
 	replaced := false
 	for i := range rows {
 		if rows[i].PlaylistID == body.PlaylistID {
 			row.Seen = rows[i].Seen
+			row.RetryMissing = rows[i].RetryMissing
+			row.AlbumRetry = rows[i].AlbumRetry
 			row.Paused = rows[i].Paused
 			row.LastChecked = rows[i].LastChecked
 			row.LastResult = rows[i].LastResult
@@ -147,6 +177,7 @@ func (a *App) saveSubscription(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !replaced {
+		row.NextCheck = now.UTC().Format(time.RFC3339)
 		rows = append(rows, row)
 	}
 	if err := a.storeSubscriptions(rows); err != nil {
@@ -252,6 +283,10 @@ func (a *App) runDueSubscriptions() {
 }
 
 func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]any, error) {
+	if !a.subscriptionCheckMu.TryLock() {
+		return nil, errors.New("已有订阅正在检查，请稍后重试")
+	}
+	defer a.subscriptionCheckMu.Unlock()
 	a.mu.Lock()
 	rows, err := a.loadSubscriptions()
 	if err != nil {
@@ -285,8 +320,21 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 	remoteTrackCount := 0
 	incompleteNotice := ""
 	if row.Platform != "" && row.RemoteID != "" {
-		remote, remoteErr := a.fetchRemotePlaylist(context.Background(), row.Platform, row.RemoteID, a.playlistBase(row.Platform))
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		var remote remotePlaylist
+		var remoteErr error
+		if row.ArtistID != "" {
+			remote, remoteErr = a.fetchNeteaseSubscriptionArtist(ctx, row.ArtistID)
+		} else {
+			remote, remoteErr = a.fetchRemotePlaylist(ctx, row.Platform, row.RemoteID, a.playlistBase(row.Platform))
+		}
 		if remoteErr != nil {
+			row.LastResult = "远端刷新失败，稍后重试：" + candidateFailureMessage("", remoteErr)
+			row.NextCheck = a.now().Add(playlistSubscriptionIncompleteRetry).UTC().Format(time.RFC3339)
+			if err := a.updateStoredSubscription(row); err != nil {
+				return nil, err
+			}
 			return nil, remoteErr
 		}
 		remoteTruncated, remotePreview = remote.Truncated, remote.Preview
@@ -323,8 +371,10 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 			incompleteNotice = fmt.Sprintf("远端只返回%s名单（%d 首），已沿用本地完整名单（%d 首）核对", kind, remoteTrackCount, len(tracks))
 		} else {
 			tracks = remote.Tracks
-			if writeErr := a.writeSavedPlaylist(playlistID, remote.Name, tracks); writeErr != nil {
-				return nil, writeErr
+			if row.ArtistID == "" {
+				if writeErr := a.writeSavedPlaylist(playlistID, remote.Name, tracks); writeErr != nil {
+					return nil, writeErr
+				}
 			}
 		}
 	} else {
@@ -334,6 +384,10 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 			return nil, readErr
 		}
 	}
+	keyForTrack := trackKey
+	if row.ArtistID != "" {
+		keyForTrack = func(track playlistTrack) string { return strconv.FormatInt(track.NeteaseSongID, 10) }
+	}
 	seen := map[string]bool{}
 	for _, key := range row.Seen {
 		seen[key] = true
@@ -341,11 +395,19 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 	now := a.now()
 	fresh := len(row.Seen) == 0 && row.LastChecked == ""
 	if fresh && !row.IncludeExisting {
-		keys := trackKeys(tracks)
+		keys := make([]string, 0, len(tracks))
+		for _, track := range tracks {
+			keys = append(keys, keyForTrack(track))
+		}
+		sort.Strings(keys)
 		row.Seen = keys
 		row.RetryMissing = make(map[string]string, len(keys))
 		retryAt := now.Add(playlistSubscriptionMissingCooldown).UTC().Format(time.RFC3339)
 		for _, key := range keys {
+			if row.ArtistID != "" {
+				row.RetryMissing[key] = artistSubscriptionBaseline
+				continue
+			}
 			row.RetryMissing[key] = retryAt
 		}
 		row.LastChecked = now.UTC().Format(time.RFC3339)
@@ -379,15 +441,32 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 		row.AlbumRetry = map[string]string{}
 	}
 	library := a.playlistLibrary()
+	var presence []bool
+	if len(library.scanFiles) > 0 {
+		library.useIndexSnapshot = true
+		var err error
+		presence, err = playlistPresenceForIndexSnapshotContext(context.Background(), library, tracks)
+		if err != nil {
+			return nil, err
+		}
+	}
 	groups := map[string][]playlistTrack{}
 	groupLabels := map[string]string{}
 	order := []string{}
 	queuedKeys := map[string]bool{}
 	albumPending := map[string]bool{}
 	newTracks, missingTracks := 0, 0
-	for _, track := range tracks {
-		key := trackKey(track)
-		present := library.hasPlaylistRow(track)
+	for i, track := range tracks {
+		key := keyForTrack(track)
+		if row.ArtistID != "" && !row.IncludeExisting && row.RetryMissing[key] == artistSubscriptionBaseline {
+			continue
+		}
+		var present bool
+		if presence != nil {
+			present = presence[i]
+		} else {
+			present = library.hasPlaylistRow(track)
+		}
 		needsSubscription := !present || library.needsAlbumCompletion(track.Artist, normalizePlaylistAlbumTitle(track.Album), track.Title)
 		if !needsSubscription {
 			delete(row.RetryMissing, key)
@@ -440,7 +519,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 		jobID := subscriptionJobID(playlistID, album+"\x00"+groupKey, a.now(), index)
 		completeAlbum := false
 		for _, member := range members {
-			if albumPending[trackKey(member)] {
+			if albumPending[keyForTrack(member)] {
 				completeAlbum = true
 				break
 			}
@@ -453,7 +532,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 		jobIDs = append(jobIDs, jobID)
 		queuedTracks += len(members)
 		for _, track := range members {
-			key := trackKey(track)
+			key := keyForTrack(track)
 			if !seen[key] {
 				row.Seen = append(row.Seen, key)
 			}
@@ -654,15 +733,6 @@ func writeSubscriptionError(w http.ResponseWriter, err error) {
 
 func trackKey(track playlistTrack) string {
 	return track.Artist + "\x00" + track.Album + "\x00" + track.Title
-}
-
-func trackKeys(tracks []playlistTrack) []string {
-	keys := make([]string, len(tracks))
-	for i, track := range tracks {
-		keys[i] = trackKey(track)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 func subscriptionTrackGroup(track playlistTrack) (key, label string) {

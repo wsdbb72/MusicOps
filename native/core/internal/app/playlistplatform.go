@@ -489,11 +489,9 @@ func (a *App) rememberRemoteSubscription(slug string, remote remotePlaylist) err
 		if rows[i].PlaylistID != slug {
 			continue
 		}
-		row.Seen = rows[i].Seen
-		row.Paused = rows[i].Paused
-		row.LastChecked = rows[i].LastChecked
-		row.IntervalHours = rows[i].IntervalHours
-		rows[i] = row
+		rows[i].Name = remote.Name
+		rows[i].Platform = remote.Platform
+		rows[i].RemoteID = remote.ID
 		replaced = true
 	}
 	if !replaced {

@@ -198,10 +198,13 @@ func neteaseArtists(raw any) []playlistTrack {
 			artist = joinNames(row["artists"])
 		}
 		album, _ := row["al"].(map[string]any)
+		if album == nil {
+			album, _ = row["album"].(map[string]any)
+		}
 		if title == "" {
 			continue
 		}
-		out = append(out, playlistTrack{Title: title, Artist: artist, Album: textField(album["name"]), Duration: millisField(row["dt"]), NeteaseSongID: int64(wideID(row["id"])), NeteaseAlbumID: int64(wideID(album["id"]))})
+		out = append(out, playlistTrack{Title: title, Artist: artist, Album: textField(album["name"]), Duration: firstNonEmpty(millisField(row["dt"]), millisField(row["duration"])), NeteaseSongID: int64(wideID(row["id"])), NeteaseAlbumID: int64(wideID(album["id"]))})
 	}
 	return out
 }

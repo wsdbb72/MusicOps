@@ -1,8 +1,17 @@
 package app
 
 const appJS = `(function () {
-  var titles = {tasks: "任务", queue: "队列", review: "核对", search: "搜索", sites: "站点", settings: "设置", library: "库", logs: "日志"};
-  var subtitles = {tasks: "从歌单识别、检索、下载到刮削入库，一处查看", queue: "正在运行和等待执行的工作", review: "自动核对未收敛的项目", search: "按目录和站点证据发起一次检索", sites: "全局站点访问边界", settings: "连接、下载、代理与维护策略", library: "整库刮削、去重、专辑补全与音质升级", logs: "任务、事件和运行记录"};
+  var titles = {tasks: "工作台", queue: "工作台", review: "工作台", search: "搜索", sites: "下载源", settings: "设置", library: "音乐库", logs: "运行日志"};
+  var subtitles = {tasks: "歌单导入、订阅与任务流水线", queue: "正在运行和等待执行的工作", review: "自动核对未收敛的项目", search: "按关键词发起单曲或专辑检索", sites: "按优先级配置：① Qobuz 优先 → ② 四站 PT → ③ 流媒体回退", settings: "目录、网络代理、刮削服务与媒体库连接", library: "自动维护、整库刮削、去重合并与音质升级", logs: "任务、事件和运行记录"};
+  var siteTab = "qobuz";
+  var libraryTab = "overview";
+  var settingsTab = "general";
+  function subTabsBar(group, items, current) {
+    return '<div class="sub-tabs" role="tablist" aria-label="子分组">' + items.map(function (item) {
+      var activeTab = item.id === current;
+      return '<button type="button" data-subtab="' + escapeText(group + ":" + item.id) + '" aria-pressed="' + (activeTab ? "true" : "false") + '">' + escapeText(item.label) + '</button>';
+    }).join("") + '</div>';
+  }
   var active = {preparing: true, identifying: true, snapshotting: true, metadata: true, searching: true, requesting: true, downloading: true, fallback: true, validating: true, publishing: true, notifying: true};
   var view = "tasks";
   var jobs = [];
@@ -404,6 +413,7 @@ const appJS = `(function () {
     var html = "";
     if (view === "tasks") {
       html += operationsPanel(counts) + newTaskCard() + filterBar(counts, rows, shown);
+      if (taskFilter === "review") html += reviewSummary(counts);
     } else if (view === "queue") {
       html += operationsPanel(counts);
     } else {
@@ -491,8 +501,11 @@ const appJS = `(function () {
     return count;
   }
   function updateBatchCount() {
+    var count = selectedCount();
     var bar = document.querySelector(".batch-count");
-    if (bar) bar.textContent = "已选 " + selectedCount() + " 个";
+    if (bar) bar.textContent = "已选 " + count + " 个";
+    var wrap = document.querySelector(".batch");
+    if (wrap) wrap.hidden = count === 0;
   }
   function setBatchSelection(mode) {
     var byID = {};
@@ -510,7 +523,7 @@ const appJS = `(function () {
   }
   function batchBar() {
     var count = selectedCount();
-    return '<div class="batch" aria-label="批量操作"><span class="batch-count">已选 ' + count + ' 个</span>' +
+    return '<div class="batch" aria-label="批量操作"' + (count ? "" : " hidden") + '><span class="batch-count">已选 ' + count + ' 个</span>' +
       '<div class="batch-selection"><button type="button" data-batch-select="all">全选已显示</button>' +
       '<button type="button" data-batch-select="retryable">选择可处理项</button>' +
       '<button type="button" data-batch-select="none" class="quiet">清空</button></div>' +
@@ -560,20 +573,71 @@ const appJS = `(function () {
     }
   }
   function renderSites() {
-    if (!siteRows.length) {
-      list.innerHTML = "";
-      setStatus("", "还没有站点设置。");
-      return;
-    }
     setStatus("", "");
-    var html = '<div class="cards"><article><h2>全局允许站点</h2><p class="meta">这里是四站的全局允许列表，会同时约束新任务和已经排队的旧任务。全部取消并保存后，不会再用四站检索、读取详情或下载种子；网易云等流媒体回退不受影响。</p>';
-    siteRows.forEach(function (site) {
-      html += '<label><input type="checkbox" data-site="' + escapeText(site.name) + '"' + (site.enabled ? " checked" : "") + "> " + escapeText(site.name) + "（" + escapeText(site.host || "") + "）</label><br>";
-    });
-    html += '<p><button type="button" id="save-sites" class="primary">保存</button></p></article></div>';
-    list.innerHTML = html;
+    var tabs = subTabsBar("sites", [
+      {id: "qobuz", label: "① Qobuz 优先"},
+      {id: "pt", label: "② 四站 PT"},
+      {id: "streaming", label: "③ 流媒体回退"}
+    ], siteTab);
+    var bodyHtml = "";
+    if (siteTab === "qobuz") {
+      bodyHtml = qobuzCard();
+    } else if (siteTab === "pt") {
+      var allowCard = '<article><h2>全局允许站点</h2><p class="meta">控制允许访问的 PT 站点；全部取消后将跳过四站检索与种子下载，仅走 Qobuz 与流媒体回退。</p>';
+      if (!siteRows.length) {
+        allowCard += '<p class="meta">还没有站点设置。</p>';
+      } else {
+        siteRows.forEach(function (site) {
+          allowCard += '<label><input type="checkbox" data-site="' + escapeText(site.name) + '"' + (site.enabled ? " checked" : "") + "> " + escapeText(site.name) + "（" + escapeText(site.host || "") + "）</label><br>";
+        });
+        allowCard += '<p><button type="button" id="save-sites" class="primary">保存</button></p>';
+      }
+      allowCard += '</article>';
+      var preflightCard = '<article><h2>站点登录检查</h2><p class="meta">只读检查登录与令牌余额，不下载、不消耗令牌。</p>' +
+        '<label>站点<select id="preflight-site">' + siteRows.map(function (site) { return '<option value="' + escapeText(site.name) + '">' + escapeText(site.name) + "</option>"; }).join("") + '</select></label>' +
+        '<label>临时 Cookie（留空则用已保存的）<input type="password" id="preflight-cookie" autocomplete="off"></label>' +
+        '<p><button type="button" id="run-preflight" class="primary">检查登录</button></p><p id="preflight-result" class="meta"></p></article>';
+      bodyHtml = allowCard + cookieCard() + preflightCard;
+    } else {
+      bodyHtml = neteaseCard() + downloadCard();
+    }
+    list.innerHTML = tabs + '<div class="cards">' + bodyHtml + '</div>';
     var save = document.getElementById("save-sites");
     if (save) save.addEventListener("click", saveSites);
+    var saveQobuzButton = document.getElementById("save-qobuz");
+    if (saveQobuzButton) saveQobuzButton.addEventListener("click", saveQobuz);
+    var testQobuzButton = document.getElementById("test-qobuz");
+    if (testQobuzButton) testQobuzButton.addEventListener("click", testQobuz);
+    var clearQobuzButton = document.getElementById("clear-qobuz");
+    if (clearQobuzButton) clearQobuzButton.addEventListener("click", async function () {
+      if (!window.confirm("确定清除已保存的 Qobuz 凭据并停用 Qobuz 最高优先级下载吗？")) return;
+      var result = document.getElementById("qobuz-result");
+      try {
+        var resp = await fetch("/v1/settings/streaming/qobuz", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({clear: true})});
+        var body = await resp.json();
+        if (result) result.textContent = (resp.ok && body && body.ok) ? "已清除 Qobuz 凭据。" : "清除失败。";
+        load(true);
+      } catch (err) {
+        if (result) result.textContent = "清除中断：" + err.message;
+      }
+    });
+    var saveNeteaseButton = document.getElementById("save-netease");
+    if (saveNeteaseButton) saveNeteaseButton.addEventListener("click", saveNetease);
+    var saveDownloadButton = document.getElementById("save-download");
+    if (saveDownloadButton) saveDownloadButton.addEventListener("click", saveDownload);
+    document.querySelectorAll("[data-order-move]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        var parts = button.getAttribute("data-order-move").split(":");
+        moveOrder(parseInt(parts[0], 10), parseInt(parts[1], 10));
+      });
+    });
+    var checkCookies = document.getElementById("check-cookies");
+    if (checkCookies) checkCookies.addEventListener("click", checkCookieLogins);
+    document.querySelectorAll("[data-cookie-site]").forEach(function (button) {
+      button.addEventListener("click", function () { saveCookie(button.getAttribute("data-cookie-site")); });
+    });
+    var run = document.getElementById("run-preflight");
+    if (run) run.addEventListener("click", preflight);
   }
   async function saveSites() {
     if (loading) return;
@@ -599,25 +663,27 @@ const appJS = `(function () {
   }
   function renderSearch() {
     setStatus("", "");
-    var html = '<div class="cards"><article><form id="search-form"><h2>提交搜索</h2>' +
-      '<p class="meta">只读检索全局允许的四站；任务自己的站点选择不能绕过全局允许列表。流媒体回退由设置页单独控制。</p>' +
-      '<label>检索关键词<input type="text" id="search-query" required></label>' +
+    var html = '<div class="cards"><article><form id="search-form"><h2>提交检索任务</h2>' +
+      '<p class="meta">按统一下载优先级（Qobuz → 已启用的 PT 站 → 流媒体回退）检索并入库。下载源配置请前往顶部「下载源」。</p>' +
+      '<label>检索关键词<input type="text" id="search-query" placeholder="艺人 + 曲名或专辑名" required></label>' +
       '<label>期望标题<input type="text" id="search-title" required></label>' +
       '<label>期望艺人<input type="text" id="search-artist"></label>' +
       '<label>场景<select id="search-scene"><option value="playlist">歌单</option><option value="upgrade">音质升级</option><option value="fill">补缺</option><option value="expand">扩展</option></select></label>' +
-      '<label>来源曲目 ID（歌单场景，逗号分隔）<input type="text" id="search-tracks"></label>' +
+      '<label>来源曲目 ID（歌单场景，逗号分隔）<input type="text" id="search-tracks" placeholder="例如 186016"></label>' +
+      '<details class="advanced-fold"><summary>高级选项（已存歌单 / 站点范围 / 身份证据 / 临时 Cookie）</summary><div class="advanced-fold-body">' +
       '<label>已存歌单（歌单场景：回退时读该歌单文件）<select id="search-playlist"><option value="">不使用已存歌单</option>' + playlistRows.map(function (row) { return '<option value="' + escapeText(row.id) + '">' + escapeText((row.name || row.id) + "（" + row.track_count + " 首）") + "</option>"; }).join("") + '</select></label>' +
-      '<label>流媒体回退<select id="search-streaming"><option value="">跟随设置</option><option value="true">开</option><option value="false">关</option></select></label>' +
-      '<fieldset><legend>检索站点（始终与站点页的全局允许列表取交集；都不选则使用全局允许列表）</legend><span id="search-sites"></span></fieldset>' +
-      '<fieldset><legend>身份证据（来自目录的才算确认；AI 或合成结果不能确认身份）</legend>' +
+      '<label>流媒体回退<select id="search-streaming"><option value="">跟随下载源设置</option><option value="true">开</option><option value="false">关</option></select></label>' +
+      '<fieldset><legend>检索站点（与下载源的全局允许列表取交集）</legend><span id="search-sites"></span></fieldset>' +
+      '<fieldset><legend>身份证据（目录来源才算确认）</legend>' +
       '<label>证据来源<select id="search-identity-kind"><option value="catalog">目录</option><option value="api">接口</option><option value="website">网站</option></select></label>' +
       '<label>来源名称<input type="text" id="search-identity-source" placeholder="如 musicbrainz" value="musicbrainz"></label>' +
       '<label>来源条目 ID<input type="text" id="search-identity-subject" placeholder="如 MusicBrainz Release ID"></label>' +
-      '<label>备注<input type="text" id="search-identity-payload" placeholder="可选，如核对过的曲目数"></label>' +
+      '<label>备注<input type="text" id="search-identity-payload" placeholder="可选"></label>' +
       '<label><input type="checkbox" id="search-identity-tracklist"> 已核对曲目清单</label>' +
       '<label><input type="checkbox" id="search-identity-confirmed"> 确认这是同一发行（须先核对曲目清单）</label></fieldset>' +
-      '<label>本次检索的 Cookie（只用于这次检索，不保存；留空用已保存的 Cookie）<input type="password" id="search-cookie" autocomplete="off"></label>' +
-      '<p><button type="submit" class="primary">提交搜索</button></p></form></article>' + qobuzCard() + downloadCard() + cookieCard() + neteaseCard() + '</div>';
+      '<label>本次临时 Cookie（不保存；留空用已保存的）<input type="password" id="search-cookie" autocomplete="off"></label>' +
+      '</div></details>' +
+      '<p><button type="submit" class="primary">提交搜索</button></p></form></article></div>';
     list.innerHTML = html;
     var sitesBox = document.getElementById("search-sites");
     if (sitesBox) {
@@ -694,7 +760,7 @@ const appJS = `(function () {
     var tmp = streamingOrder[index];
     streamingOrder[index] = streamingOrder[next];
     streamingOrder[next] = tmp;
-    renderSettings();
+    render();
   }
   function downloadCard() {
     if (!downloadSettings) return "";
@@ -977,35 +1043,43 @@ const appJS = `(function () {
       '<p><button type="button" id="rollback-migration">回退迁入的索引</button></p><p id="migration-result" class="meta"></p></article>';
   }
   function renderSettings() {
-    if (!downloadSettings && !outboundProxy && !cookieSettings.length && !aiSettings && !qbtSettings && !solverSettings && !lyricsSettings && !discogsSettings && !librarySettings && !serverSettings) {
+    if (settingsTab !== "logs" && !outboundProxy && !aiSettings && !qbtSettings && !solverSettings && !lyricsSettings && !discogsSettings && !librarySettings && !serverSettings) {
       setStatus("", "设置没有读到。");
       list.innerHTML = "";
       return;
     }
     setStatus("", "");
-    var html = '<div class="cards">' + migrationCard() + proxyCard() + aiCard() + qbtCard() + solverCard() + lyricsCard() + discogsCard() + libraryCard() + serversCard() +
-      '<article><h2>站点登录检查</h2><p class="meta">只读检查：只验证登录和余额，不下载，也不消耗令牌。Cookie 留空则用已保存的；填写的只用于这次检查，不保存。</p>' +
-      '<label>站点<select id="preflight-site">' + siteRows.map(function (site) { return '<option value="' + escapeText(site.name) + '">' + escapeText(site.name) + "</option>"; }).join("") + '</select></label>' +
-      '<label>Cookie<input type="password" id="preflight-cookie" autocomplete="off"></label>' +
-      '<p><button type="button" id="run-preflight" class="primary">检查登录</button></p><p id="preflight-result" class="meta"></p></article></div>';
-    list.innerHTML = html;
-    var save = document.getElementById("save-download");
-    if (save) save.addEventListener("click", saveDownload);
+    var tabs = subTabsBar("settings", [
+      {id: "general", label: "基础与网络"},
+      {id: "scrape", label: "刮削与 AI"},
+      {id: "media", label: "媒体服务"},
+      {id: "logs", label: "运行日志"}
+    ], settingsTab);
+    var bodyHtml = "";
+    if (settingsTab === "general") {
+      bodyHtml = libraryCard() + proxyCard() + qbtCard() + solverCard();
+    } else if (settingsTab === "scrape") {
+      bodyHtml = aiCard() + lyricsCard() + discogsCard();
+    } else if (settingsTab === "media") {
+      bodyHtml = serversCard();
+    } else {
+      bodyHtml = migrationCard();
+      if (!logRows.length && !logEvents.length) {
+        bodyHtml += '<article><h2>运行日志</h2><p class="meta">还没有运行记录。</p></article>';
+      } else {
+        logEvents.forEach(function (event) {
+          bodyHtml += '<article><h2>' + escapeText(event.phase || "事件") + '</h2><p class="meta"><span class="pill">' + escapeText(event.at || "") + "</span><span class=\"pill\">" + escapeText(event.task_id || "") + "</span></p><p>" + escapeText(event.message || "") + "</p></article>";
+        });
+        logRows.forEach(function (task) {
+          bodyHtml += '<article><h2>' + escapeText(task.task_id || "") + '</h2><p class="meta"><span class="pill">' + escapeText(task.state || "") + '</span><span class="pill">' + escapeText(task.command || "") + "</span></p><p>" + escapeText(task.message || "") + "</p></article>";
+        });
+      }
+    }
+    list.innerHTML = tabs + '<div class="cards">' + bodyHtml + '</div>';
     var saveProxyButton = document.getElementById("save-proxy");
     if (saveProxyButton) saveProxyButton.addEventListener("click", saveProxy);
     var testProxyButton = document.getElementById("test-proxy");
     if (testProxyButton) testProxyButton.addEventListener("click", testProxy);
-    document.querySelectorAll("[data-order-move]").forEach(function (button) {
-      button.addEventListener("click", function () {
-        var parts = button.getAttribute("data-order-move").split(":");
-        moveOrder(parseInt(parts[0], 10), parseInt(parts[1], 10));
-      });
-    });
-    var checkCookies = document.getElementById("check-cookies");
-    if (checkCookies) checkCookies.addEventListener("click", checkCookieLogins);
-    document.querySelectorAll("[data-cookie-site]").forEach(function (button) {
-      button.addEventListener("click", function () { saveCookie(button.getAttribute("data-cookie-site")); });
-    });
     var saveAIButton = document.getElementById("save-ai");
     if (saveAIButton) saveAIButton.addEventListener("click", saveAI);
     var testAIButton = document.getElementById("test-ai");
@@ -1014,25 +1088,6 @@ const appJS = `(function () {
     if (saveQBTButton) saveQBTButton.addEventListener("click", saveQBT);
     var testQBTButton = document.getElementById("test-qbt");
     if (testQBTButton) testQBTButton.addEventListener("click", testQBT);
-    var saveNeteaseButton = document.getElementById("save-netease");
-    if (saveNeteaseButton) saveNeteaseButton.addEventListener("click", saveNetease);
-    var saveQobuzButton = document.getElementById("save-qobuz");
-    if (saveQobuzButton) saveQobuzButton.addEventListener("click", saveQobuz);
-    var testQobuzButton = document.getElementById("test-qobuz");
-    if (testQobuzButton) testQobuzButton.addEventListener("click", testQobuz);
-    var clearQobuzButton = document.getElementById("clear-qobuz");
-    if (clearQobuzButton) clearQobuzButton.addEventListener("click", async function () {
-      if (!window.confirm("确定清除已保存的 Qobuz 凭据并停用 Qobuz 最高优先级下载吗？")) return;
-      var result = document.getElementById("qobuz-result");
-      try {
-        var resp = await fetch("/v1/settings/streaming/qobuz", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({clear: true})});
-        var body = await resp.json();
-        if (result) result.textContent = (resp.ok && body && body.ok) ? "已清除 Qobuz 凭据。" : "清除失败。";
-        load(true);
-      } catch (err) {
-        if (result) result.textContent = "清除中断：" + err.message;
-      }
-    });
     var saveSolverButton = document.getElementById("save-solver");
     if (saveSolverButton) saveSolverButton.addEventListener("click", saveSolver);
     var testSolverButton = document.getElementById("test-solver");
@@ -1068,8 +1123,6 @@ const appJS = `(function () {
       startRoonPolling();
     }
     bindPlaylists();
-    var run = document.getElementById("run-preflight");
-    if (run) run.addEventListener("click", preflight);
   }
   // bindPlaylists wires the playlist forms wherever they are rendered.
   function bindPlaylists() {
@@ -1913,66 +1966,74 @@ const appJS = `(function () {
     } else {
       duplicateHtml = '<p class="meta">尚未扫描，或没有可合并的重复项。</p>';
     }
-    var html = '<div class="cards">' + automationCard + '<article><div class="section-heading"><div><h2>本地资料库</h2><p class="section-copy">筛选、全选并启动补缺、音质升级或整专补全。</p></div></div>' +
-      '<div class="action-row compact"><button type="button" id="reindex-library" class="primary">重新索引</button><button type="button" id="list-gaps">查看缺轨</button></div>' +
-      '<div class="selection-toolbar"><div class="action-row compact"><button type="button" id="library-select-page">选择本页</button><button type="button" id="library-select-all">全选全部</button><button type="button" id="library-clear-selection" class="quiet">清空</button></div><span id="library-selection-label" class="selection-count">已选 0 首</span></div>' +
-      '<div class="pagination"><button type="button" id="library-page-prev">上一页</button><button type="button" id="library-page-next">下一页</button><span id="library-page-label" class="meta"></span></div>' +
-      '<div id="library-file" class="file-picker"></div>' +
-      '<div class="action-row"><button type="button" id="fill-gaps">所选补缺</button><button type="button" id="upgrade-album">所选升级音质</button><button type="button" id="expand-album">所选扩成整专</button></div>' +
-      '<p id="library-ops-result" class="meta"></p></article>' +
-      '<article><h2>标签、封面和歌词</h2><p class="meta">目录确认后，曲名、艺人、专辑艺人、专辑、日期、音轨号、碟号和分类（GENRE）按目录补写，歌词和封面同一次写入。文件里已有且与目录不同的值默认保留，勾选覆盖才会改。封面写入 FLAC 内嵌图片；按设置可以同时保留同名 jpg。写之前会备份，任何一步失败都恢复原文件。目录地址只接受本机；歌词和封面留空时用设置里的服务（须为 HTTPS）。</p>' +
-      '<label>文件路径<input type="text" id="meta-path" placeholder="库内 .flac"></label>' +
-      '<label>艺人<input type="text" id="meta-artist"></label><label>专辑<input type="text" id="meta-album"></label><label>曲名<input type="text" id="meta-title"></label>' +
-      '<label>目录地址<input type="text" id="meta-catalog" placeholder="本机 MusicBrainz"></label>' +
-      '<label>歌词地址<input type="text" id="meta-lyrics" placeholder="留空用设置里的歌词服务；填了只覆盖这一次"></label>' +
-      '<label>封面地址<input type="text" id="meta-cover" placeholder="留空用设置里的封面服务；填了只覆盖这一次"></label>' +
-      '<label>封面写入<select id="meta-cover-mode"><option value="sidecar">内嵌并保留同名 jpg</option><option value="embedded">只写入 FLAC 内嵌图片</option></select></label>' +
-      '<label><input type="checkbox" id="meta-overwrite"> 覆盖与目录不同的字段（含分类）</label>' +
-      '<p><button type="button" id="complete-metadata">补齐标签封面歌词</button></p><p id="metadata-result" class="meta"></p>' +
-      '<p class="meta">目录没有收录这张专辑时，可以从网易云 / QQ / 酷狗 / 酷我查候选，再手动填进上面的艺人、专辑、曲名。</p>' +
-      '<p><button type="button" id="lookup-sources">查其它来源</button></p><div id="sources-result" class="meta"></div>' +
-      '<p><button type="button" id="backfill-lrc">补写同名 lrc</button> <button type="button" id="backfill-lrc-preview">先看会改多少</button></p>' +
-      '<p id="backfill-lrc-result" class="meta">扫描整个音乐库：已有歌词标签但没有 .lrc 的补写，旧命名（xxx.flac.lrc）改成 xxx.lrc，已存在的同名 .lrc 不动。</p>' +
-      '<p class="meta">按专辑查询目录并补写歌名、歌手、专辑、音轨号和分类；全库模式同时补齐缺失封面与歌词。所选模式单次最多 200 首，含歌词封面时最多 30 首；全选全部使用后台任务。</p>' +
-      '<label><input type="checkbox" id="scrape-artwork"> 同时补歌词与封面</label>' +
-      '<div class="action-row"><button type="button" id="scrape-preview">预演所选</button><button type="button" id="scrape-apply" class="primary">刮削所选</button><button type="button" id="scrape-whole-library">全库补齐标签·封面·歌词</button></div></article>' +
-      '<article><h2>合辑</h2><p class="meta">预览不会移动文件。合并只把名称里带“合辑”或 Various Artists 的文件夹移进音乐库的 Compilations。</p>' +
-      '<p><button type="button" id="preview-compilations">预览合辑</button> <button type="button" id="merge-compilations">合并合辑</button></p><p id="compilation-result" class="meta"></p></article>' +
-      '<article><h2>艺人目录与 NCM</h2><p class="meta">艺人目录把专辑文件夹整理成“艺人/专辑”。NCM 解密不改源文件。</p>' +
-      '<p><button type="button" id="plan-artist-folders">查看艺人目录</button> <button type="button" id="apply-artist-folders" class="primary">一键补全歌手目录</button></p>' +
-      '<label>NCM 路径<input type="text" id="ncm-source" placeholder="库内 .ncm 路径"></label><p><button type="button" id="decrypt-ncm">解密 NCM</button></p><p id="library-tools-result" class="meta"></p></article>' +
-      '<article><h2>重复歌曲</h2><p class="meta">同一专辑的同一录音按真实编码、位深、采样率和码率比较，保留可完整解码的最高音质版本；不同版本、母带或声道不会合并。旧文件进入可恢复隔离区。</p>' +
-      '<p class="meta">后台扫描优先读取本地指纹索引，只对缺失项做限速音频校验；暂停调度会停止正在运行的扫描并保存已完成进度。</p><div class="maintenance-status ' + (duplicateScanStatus && duplicateScanStatus.running ? "running" : "") + '" id="duplicate-scan-status" role="status" aria-live="polite">' + escapeText(duplicateScanLabel()) + '</div><p><button type="button" id="scan-duplicates" class="primary"' + (duplicateScanStatus && duplicateScanStatus.running ? " disabled" : "") + '>低频扫描重复</button><button type="button" id="stop-duplicate-scan" class="quiet"' + (duplicateScanStatus && duplicateScanStatus.running ? "" : " disabled") + '>停止扫描</button></p>' + duplicateHtml +
-      '<label>恢复编号<input type="text" id="restore-merge-id" placeholder="合并后返回的编号"></label><p><button type="button" id="restore-duplicates">恢复这次合并</button></p></article>' +
-      guardCard() +
-      '<article><form id="transcode-form"><h2>WAV 无损转 FLAC</h2>' +
-      '<p class="meta">整数 PCM（16/24/32 位、多声道、可扩展格式）转成 FLAC，样本逐个比对并写入 MD5。浮点和压缩 WAV 会拒绝，不会降级。标签从 LIST/INFO、ID3 和 BWF 迁入，封面写入内嵌图片。没有标签时只按文件名和目录补显示名，不把它当成已确认的发行。</p>' +
-      '<label><input type="checkbox" id="wav-auto" checked> 下载进入待入库或重新索引时，先转成 FLAC 再识别入库（默认开启）</label>' +
-      '<label>原 WAV<select id="wav-disposal"><option value="keep">保留原文件</option><option value="recycle">移入可恢复回收目录</option><option value="delete">校验通过后删除</option></select></label>' +
-      '<p><button type="button" id="save-wav" class="primary">保存转换设置</button></p><p id="wav-setting-note" class="meta"></p>' +
-      '<label>单个 WAV<input type="text" id="transcode-source" placeholder="库内或待入库 .wav"></label>' +
-      '<label>批量目录<input type="text" id="transcode-dir" placeholder="留空则只转上面一个文件"></label>' +
-      '<label>多个文件，一行一个<textarea id="transcode-paths" rows="3" placeholder="可选"></textarea></label>' +
-      '<p><button type="submit" class="primary">开始批量转换</button> <button type="button" id="transcode-pause">暂停</button> <button type="button" id="transcode-cancel">取消</button></p>' +
-      '<p id="transcode-result" class="meta"></p></form></article>';
-    if (transcodeRows.length) {
-      html += '<article><h2>转码记录</h2>';
-      transcodeRows.forEach(function (receipt) {
-        html += '<p>' + escapeText(receipt.request_id || "") + " · " + escapeText(receipt.format || "") + " · " + escapeText((receipt.sha256 || "").slice(0, 12)) + "<br>" + escapeText(receipt.output || "") + "</p>";
+    var tabs = subTabsBar("library", [
+      {id: "overview", label: "维护与曲库"},
+      {id: "organize", label: "刮削与整理"},
+      {id: "cleanup", label: "去重与转码"}
+    ], libraryTab);
+    var bodyHtml = "";
+    if (libraryTab === "overview") {
+      bodyHtml = automationCard + '<article><div class="section-heading"><div><h2>本地资料库</h2><p class="section-copy">筛选、全选并启动补缺、音质升级或整专补全。</p></div></div>' +
+        '<div class="action-row compact"><button type="button" id="reindex-library" class="primary">重新索引</button><button type="button" id="list-gaps">查看缺轨</button></div>' +
+        '<div class="selection-toolbar"><div class="action-row compact"><button type="button" id="library-select-page">选择本页</button><button type="button" id="library-select-all">全选全部</button><button type="button" id="library-clear-selection" class="quiet">清空</button></div><span id="library-selection-label" class="selection-count">已选 0 首</span></div>' +
+        '<div class="pagination"><button type="button" id="library-page-prev">上一页</button><button type="button" id="library-page-next">下一页</button><span id="library-page-label" class="meta"></span></div>' +
+        '<div id="library-file" class="file-picker"></div>' +
+        '<div class="action-row"><button type="button" id="fill-gaps">所选补缺</button><button type="button" id="upgrade-album">所选升级音质</button><button type="button" id="expand-album">所选扩成整专</button></div>' +
+        '<p id="library-ops-result" class="meta"></p></article>';
+      libraryRows.forEach(function (entry) {
+        bodyHtml += '<article><h2>' + escapeText(entry.file || entry.source_name || "未命名") + '</h2><p class="meta"><span class="pill">' + escapeText(entry.format || "") + '</span><span class="pill">' + escapeText(entry.decode_state || "") + '</span><span class="pill">' + escapeText(entry.origin || "") + '</span></p><p>' + (entry.file_present ? "文件在库中" : "文件不在库中") + " · " + escapeText((entry.sha256 || "").slice(0, 12)) + "</p></article>";
       });
-      html += "</article>";
-    }
-    if (!libraryRows.length) {
-      list.innerHTML = html + "</div>";
-      setStatus("", "库里还没有已入库的音频。");
-      bindLibrary();
-      return;
+    } else if (libraryTab === "organize") {
+      bodyHtml = '<article><h2>批量刮削与歌词补齐</h2><p class="meta">按目录补写歌名、歌手、专辑、音轨号与分类，并自动补齐封面与同名 .lrc 歌词。</p>' +
+        '<label><input type="checkbox" id="scrape-artwork"> 同时补歌词与封面</label>' +
+        '<div class="action-row"><button type="button" id="scrape-preview">预演所选</button><button type="button" id="scrape-apply" class="primary">刮削所选</button><button type="button" id="scrape-whole-library">全库补齐标签·封面·歌词</button></div>' +
+        '<p><button type="button" id="backfill-lrc">补写同名 lrc</button> <button type="button" id="backfill-lrc-preview">先看会改多少</button></p>' +
+        '<p id="backfill-lrc-result" class="meta">补写已有内嵌歌词但缺少同名 .lrc 的音频，不影响已有文件。</p>' +
+        '<details class="advanced-fold"><summary>单曲手动刮削与覆盖</summary><div class="advanced-fold-body">' +
+        '<label>文件路径<input type="text" id="meta-path" placeholder="库内 .flac"></label>' +
+        '<label>艺人<input type="text" id="meta-artist"></label><label>专辑<input type="text" id="meta-album"></label><label>曲名<input type="text" id="meta-title"></label>' +
+        '<label>目录地址<input type="text" id="meta-catalog" placeholder="本机 MusicBrainz"></label>' +
+        '<label>歌词地址<input type="text" id="meta-lyrics" placeholder="留空用设置里的歌词服务"></label>' +
+        '<label>封面地址<input type="text" id="meta-cover" placeholder="留空用设置里的封面服务"></label>' +
+        '<label>封面写入<select id="meta-cover-mode"><option value="sidecar">内嵌并保留同名 jpg</option><option value="embedded">只写入 FLAC 内嵌图片</option></select></label>' +
+        '<label><input type="checkbox" id="meta-overwrite"> 覆盖与目录不同的字段（含分类）</label>' +
+        '<p><button type="button" id="complete-metadata">补齐标签封面歌词</button> <button type="button" id="lookup-sources">查其它来源</button></p>' +
+        '<p id="metadata-result" class="meta"></p><div id="sources-result" class="meta"></div>' +
+        '</div></details></article>' +
+        '<article><h2>合辑整理</h2><p class="meta">预览不移动文件；合并仅将合辑或 Various Artists 文件夹移入 Compilations。</p>' +
+        '<p><button type="button" id="preview-compilations">预览合辑</button> <button type="button" id="merge-compilations">合并合辑</button></p><p id="compilation-result" class="meta"></p></article>' +
+        '<article><h2>艺人目录与 NCM 解密</h2><p class="meta">整理专辑为“艺人/专辑”结构；NCM 解密不改源文件。</p>' +
+        '<p><button type="button" id="plan-artist-folders">查看艺人目录</button> <button type="button" id="apply-artist-folders" class="primary">一键补全歌手目录</button></p>' +
+        '<label>NCM 路径<input type="text" id="ncm-source" placeholder="库内 .ncm 路径"></label><p><button type="button" id="decrypt-ncm">解密 NCM</button></p><p id="library-tools-result" class="meta"></p></article>';
+    } else {
+      bodyHtml = '<article><h2>重复歌曲</h2><p class="meta">按真实解码音质保留最高版本，不同母带与声道不合并，旧文件移入可恢复隔离区。</p>' +
+        '<div class="maintenance-status ' + (duplicateScanStatus && duplicateScanStatus.running ? "running" : "") + '" id="duplicate-scan-status" role="status" aria-live="polite">' + escapeText(duplicateScanLabel()) + '</div>' +
+        '<p><button type="button" id="scan-duplicates" class="primary"' + (duplicateScanStatus && duplicateScanStatus.running ? " disabled" : "") + '>低频扫描重复</button> <button type="button" id="stop-duplicate-scan" class="quiet"' + (duplicateScanStatus && duplicateScanStatus.running ? "" : " disabled") + '>停止扫描</button></p>' + duplicateHtml +
+        '<details class="advanced-fold"><summary>恢复历史合并</summary><div class="advanced-fold-body">' +
+        '<label>恢复编号<input type="text" id="restore-merge-id" placeholder="合并后返回的编号"></label><p><button type="button" id="restore-duplicates">恢复这次合并</button></p>' +
+        '</div></details></article>' +
+        '<article><form id="transcode-form"><h2>WAV 无损转 FLAC</h2>' +
+        '<p class="meta">整数 PCM 无损转为 FLAC 并校验 MD5，自动迁移标签与内嵌封面。</p>' +
+        '<label><input type="checkbox" id="wav-auto" checked> 下载进入待入库或重新索引时自动转为 FLAC（推荐）</label>' +
+        '<label>原 WAV<select id="wav-disposal"><option value="keep">保留原文件</option><option value="recycle">移入可恢复回收目录</option><option value="delete">校验通过后删除</option></select></label>' +
+        '<p><button type="button" id="save-wav" class="primary">保存转换设置</button></p><p id="wav-setting-note" class="meta"></p>' +
+        '<details class="advanced-fold"><summary>手动批量转换 WAV</summary><div class="advanced-fold-body">' +
+        '<label>单个 WAV<input type="text" id="transcode-source" placeholder="库内或待入库 .wav"></label>' +
+        '<label>批量目录<input type="text" id="transcode-dir" placeholder="留空则只转上面一个文件"></label>' +
+        '<label>多个文件，一行一个<textarea id="transcode-paths" rows="3" placeholder="可选"></textarea></label>' +
+        '<p><button type="submit" class="primary">开始批量转换</button> <button type="button" id="transcode-pause">暂停</button> <button type="button" id="transcode-cancel">取消</button></p>' +
+        '<p id="transcode-result" class="meta"></p></div></details></form></article>' +
+        guardCard();
+      if (transcodeRows.length) {
+        bodyHtml += '<article><h2>转码记录</h2>';
+        transcodeRows.forEach(function (receipt) {
+          bodyHtml += '<p>' + escapeText(receipt.request_id || "") + " · " + escapeText(receipt.format || "") + " · " + escapeText((receipt.sha256 || "").slice(0, 12)) + "<br>" + escapeText(receipt.output || "") + "</p>";
+        });
+        bodyHtml += "</article>";
+      }
     }
     setStatus("", "");
-    libraryRows.forEach(function (entry) {
-      html += '<article><h2>' + escapeText(entry.file || entry.source_name || "未命名") + '</h2><p class="meta"><span class="pill">' + escapeText(entry.format || "") + '</span><span class="pill">' + escapeText(entry.decode_state || "") + '</span><span class="pill">' + escapeText(entry.origin || "") + '</span></p><p>' + (entry.file_present ? "文件在库中" : "文件不在库中") + " · " + escapeText((entry.sha256 || "").slice(0, 12)) + "</p></article>";
-    });
-    list.innerHTML = html + "</div>";
+    list.innerHTML = tabs + '<div class="cards">' + bodyHtml + "</div>";
     bindLibrary();
   }
   function bindLibrary() {
@@ -2940,10 +3001,7 @@ const appJS = `(function () {
         var subscriptionBody = await subscriptionResponse.json();
         subscriptionRows = subscriptionBody && Array.isArray(subscriptionBody.subscriptions) ? subscriptionBody.subscriptions : [];
       }
-      if (view === "settings") {
-        var proxyResponse = await fetch("/v1/settings/proxy", {headers: {Accept: "application/json"}});
-        var proxyBody = await proxyResponse.json();
-        outboundProxy = proxyBody && proxyBody.ok ? proxyBody.proxy : null;
+      if (view === "sites") {
         var downloadResponse = await fetch("/v1/settings/download", {headers: {Accept: "application/json"}});
         var downloadBody = await downloadResponse.json();
         downloadSettings = downloadBody && downloadBody.ok ? downloadBody : null;
@@ -2953,6 +3011,16 @@ const appJS = `(function () {
         var cookieResponse = await fetch("/v1/settings/cookies", {headers: {Accept: "application/json"}});
         var cookieBody = await cookieResponse.json();
         cookieSettings = cookieBody && Array.isArray(cookieBody.sites) ? cookieBody.sites : [];
+        var neteaseResponse = await fetch("/v1/settings/streaming/netease", {headers: {Accept: "application/json"}});
+        var neteaseBody = await neteaseResponse.json();
+        neteaseStatus = neteaseBody && neteaseBody.ok ? neteaseBody : null;
+        var qobuzResponse = await fetch("/v1/settings/streaming/qobuz", {headers: {Accept: "application/json"}});
+        var qobuzBody = await qobuzResponse.json();
+        qobuzStatus = qobuzBody && qobuzBody.ok ? qobuzBody : null;
+      } else if (view === "settings") {
+        var proxyResponse = await fetch("/v1/settings/proxy", {headers: {Accept: "application/json"}});
+        var proxyBody = await proxyResponse.json();
+        outboundProxy = proxyBody && proxyBody.ok ? proxyBody.proxy : null;
         var aiResponse = await fetch("/v1/settings/ai", {headers: {Accept: "application/json"}});
         var aiBody = await aiResponse.json();
         aiSettings = aiBody && aiBody.ok ? aiBody.ai : null;
@@ -2963,12 +3031,6 @@ const appJS = `(function () {
         var solverBody = await solverResponse.json();
         solverSettings = solverBody && solverBody.ok ? solverBody.solver : null;
         solverRuntime = solverBody && solverBody.ok ? solverBody.runtime : null;
-        var neteaseResponse = await fetch("/v1/settings/streaming/netease", {headers: {Accept: "application/json"}});
-        var neteaseBody = await neteaseResponse.json();
-        neteaseStatus = neteaseBody && neteaseBody.ok ? neteaseBody : null;
-        var qobuzResponse = await fetch("/v1/settings/streaming/qobuz", {headers: {Accept: "application/json"}});
-        var qobuzBody = await qobuzResponse.json();
-        qobuzStatus = qobuzBody && qobuzBody.ok ? qobuzBody : null;
         var lyricsResponse = await fetch("/v1/settings/lyrics", {headers: {Accept: "application/json"}});
         var lyricsBody = await lyricsResponse.json();
         lyricsSettings = lyricsBody && lyricsBody.ok ? lyricsBody.lyrics : null;
@@ -2981,15 +3043,15 @@ const appJS = `(function () {
         var serverResponse = await fetch("/v1/settings/servers", {headers: {Accept: "application/json"}});
         var serverBody = await serverResponse.json();
         serverSettings = serverBody && serverBody.ok ? serverBody.servers : null;
-        var savedPlaylistResponse = await fetch("/v1/playlists", {headers: {Accept: "application/json"}});
-        var savedPlaylistBody = await savedPlaylistResponse.json();
-        playlistRows = savedPlaylistBody && Array.isArray(savedPlaylistBody.playlists) ? savedPlaylistBody.playlists : [];
-        var subscriptionResponse = await fetch("/v1/subscriptions", {headers: {Accept: "application/json"}});
-        var subscriptionBody = await subscriptionResponse.json();
-        subscriptionRows = subscriptionBody && Array.isArray(subscriptionBody.subscriptions) ? subscriptionBody.subscriptions : [];
         var migrationResponse = await fetch("/v1/migration", {headers: {Accept: "application/json"}});
         var migrationBody = await migrationResponse.json();
         migrationReport = migrationBody && migrationBody.ok ? migrationBody : null;
+        if (settingsTab === "logs") {
+          var sLogResponse = await fetch("/v1/logs", {headers: {Accept: "application/json"}});
+          var sLogBody = await sLogResponse.json();
+          logRows = sLogBody && Array.isArray(sLogBody.tasks) ? sLogBody.tasks : [];
+          logEvents = sLogBody && Array.isArray(sLogBody.events) ? sLogBody.events : [];
+        }
       } else if (view === "library") {
         var automationResponse = await fetch("/v1/library/automation", {headers: {Accept: "application/json"}});
         var automationBody = await automationResponse.json();
@@ -3074,6 +3136,20 @@ const appJS = `(function () {
     load();
   });
   list.addEventListener("click", function (event) {
+    var subTabButton = event.target.closest("button[data-subtab]");
+    if (subTabButton) {
+      var parts = (subTabButton.getAttribute("data-subtab") || "").split(":");
+      if (parts.length === 2) {
+        if (parts[0] === "sites") siteTab = parts[1];
+        else if (parts[0] === "library") libraryTab = parts[1];
+        else if (parts[0] === "settings") {
+          settingsTab = parts[1];
+          if (settingsTab === "logs" && !logRows.length && !logEvents.length) { load(true); return; }
+        }
+        render();
+      }
+      return;
+    }
     var filterButton = event.target.closest("button[data-task-filter]");
     if (filterButton) {
       taskFilter = filterButton.getAttribute("data-task-filter") || "all";

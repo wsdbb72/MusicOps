@@ -37,14 +37,11 @@ const page = `<!doctype html>
 <div class="app-bar-inner">
 <p class="mark"><img class="brand-icon" alt="" width="24" height="24" src="/brand-icon.png"><span class="brand-name">MusicOps</span><span class="brand-sub">音乐自动化工作台</span><span class="app-version">{{version}}</span></p>
 <nav id="nav" aria-label="功能">
-<button type="button" data-view="tasks" aria-current="page">任务</button>
-<button type="button" data-view="queue">队列</button>
-<button type="button" data-view="review">核对</button>
+<button type="button" data-view="tasks" aria-current="page">工作台</button>
 <button type="button" data-view="search">搜索</button>
-<button type="button" data-view="sites">站点</button>
+<button type="button" data-view="library">音乐库</button>
+<button type="button" data-view="sites">下载源</button>
 <button type="button" data-view="settings">设置</button>
-<button type="button" data-view="library">库</button>
-<button type="button" data-view="logs">日志</button>
 </nav>
 </div>
 </header>

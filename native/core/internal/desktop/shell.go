@@ -28,6 +28,8 @@ import (
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	wailsmac "github.com/wailsapp/wails/v2/pkg/options/mac"
+	wailswindows "github.com/wailsapp/wails/v2/pkg/options/windows"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/configmigrate"
@@ -96,8 +98,21 @@ func Run(opts Options) error {
 		Height:            800,
 		MinWidth:          900,
 		MinHeight:         600,
+		Frameless:         runtime.GOOS == "windows",
 		HideWindowOnClose: runtime.GOOS == "windows",
 		BackgroundColour:  options.NewRGB(0x0a, 0x0d, 0x14),
+		Windows: &wailswindows.Options{
+			Theme: wailswindows.Dark,
+			CustomTheme: &wailswindows.ThemeSettings{
+				DarkModeTitleBar:  wailswindows.RGB(10, 13, 20),
+				DarkModeTitleText: wailswindows.RGB(233, 237, 243),
+				DarkModeBorder:    wailswindows.RGB(30, 40, 60),
+			},
+		},
+		Mac: &wailsmac.Options{
+			TitleBar:   wailsmac.TitleBarHiddenInset(),
+			Appearance: wailsmac.NSAppearanceNameDarkAqua,
+		},
 		// Assets is nil, so every GET falls through to Handler and every
 		// non-GET request goes to Handler too (assetserver.Options docs).
 		AssetServer: &assetserver.Options{Handler: proxy},

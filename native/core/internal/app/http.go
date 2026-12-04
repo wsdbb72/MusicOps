@@ -43,6 +43,11 @@ const page = `<!doctype html>
 <button type="button" data-view="sites">下载源</button>
 <button type="button" data-view="settings">设置</button>
 </nav>
+<div class="win-controls" id="win-controls" hidden aria-label="窗口控制">
+<button type="button" id="win-min" title="最小化" aria-label="最小化"><svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 6h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
+<button type="button" id="win-max" title="最大化 / 还原" aria-label="最大化"><svg width="12" height="12" viewBox="0 0 12 12" fill="none"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.2" stroke="currentColor" stroke-width="1.3"/></svg></button>
+<button type="button" id="win-close" class="win-close" title="隐藏到托盘（后台继续运行）" aria-label="关闭窗口"><svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
+</div>
 </div>
 </header>
 <main id="main" tabindex="-1">

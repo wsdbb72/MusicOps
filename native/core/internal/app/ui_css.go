@@ -32,7 +32,9 @@ const appCSS = `/* MusicOps Design System — taste-skill blue-black-cornflower 
   --info-soft:rgba(90,185,252,.13);
   --font-display:"PingFang SC","Microsoft YaHei UI","Segoe UI",system-ui,-apple-system,sans-serif;
   --font-sans:"PingFang SC","Microsoft YaHei UI","Segoe UI",system-ui,-apple-system,sans-serif;
+  --font-ui:"PingFang SC","Microsoft YaHei UI","Segoe UI",system-ui,-apple-system,sans-serif;
   --font-mono:"JetBrains Mono","Cascadia Mono","SFMono-Regular",ui-monospace,Consolas,monospace;
+  --ring:0 0 0 3px var(--accent-soft);
   --t-xs:12.5px;
   --t-sm:14px;
   --t-base:15px;
@@ -143,6 +145,7 @@ button.quiet:hover{background:var(--surface-2);color:var(--fg);border-color:var(
 .ops-main{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--s-4);margin-bottom:var(--s-5)}
 .ops-state{display:inline-flex;align-items:center;gap:8px;padding:5px 12px;border-radius:var(--r-pill);background:var(--well);border:1px solid var(--line);font-size:var(--t-xs);font-weight:600;color:var(--fg-muted);white-space:nowrap;flex:0 0 auto;margin-top:2px}
 .ops-overview.running .ops-state{color:var(--accent);border-color:rgba(90,185,252,.38);background:var(--accent-soft)}
+.ops-overview.waiting .ops-state{color:var(--fg);border-color:var(--line-strong);background:var(--surface-2)}
 .ops-overview.paused .ops-state{color:var(--warn);border-color:rgba(251,191,36,.38);background:var(--warn-soft)}
 .ops-copy{flex:1 1 auto;min-width:0}
 .ops-copy h2{font-size:var(--t-lg);font-weight:600;margin:0}
@@ -198,10 +201,13 @@ button.quiet:hover{background:var(--surface-2);color:var(--fg);border-color:var(
 .batch{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--s-3);padding:10px 14px;margin:0 0 var(--s-4);border-radius:var(--r-md);background:var(--surface-2);border:1px solid rgba(90,185,252,.32)}
 .batch-count{font-size:var(--t-sm);font-weight:600;color:var(--accent);font-family:var(--font-mono)}
 .batch-selection,.batch-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.batch button[data-batch-select]{min-height:30px;padding:4px 10px;font-size:var(--t-xs)}
+.batch button[data-batch-action=resume]{border-color:rgba(90,185,252,.45);color:var(--accent);background:var(--accent-soft)}
 
 /* ---------- task list & cards ---------- */
 .task-list{display:grid;gap:8px}
 .task-item{display:grid;grid-template-columns:40px minmax(0,1fr);align-items:stretch;border-radius:var(--r-md);background:var(--surface);border:1px solid var(--line);overflow:hidden;transition:transform var(--dur) var(--ease),border-color var(--dur) var(--ease),background var(--dur) var(--ease)}
+.task-item.is-active{border-color:rgba(90,185,252,.38);box-shadow:inset 3px 0 0 var(--accent)}
 .task-item:hover{transform:translateY(-2px);border-color:var(--line-strong);background:var(--surface-2)}
 .task-select{display:flex;align-items:center;justify-content:center;border-right:1px solid var(--line);background:var(--well)}
 .task-select input{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
@@ -283,6 +289,9 @@ dd{margin:0;color:var(--fg);font-size:var(--t-sm);word-break:break-word}
   .selection-toolbar{flex-direction:column;align-items:flex-start}
   .review-summary{flex-direction:column;align-items:flex-start}
   #detail{padding:var(--s-4)}
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#0a0d14;--surface:#131824;--fg:#e9edf3;--fg-muted:#8891a1;--accent:#5ab9fc}
 }
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition:none!important;animation:none!important}

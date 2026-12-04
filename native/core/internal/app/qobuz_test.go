@@ -1,0 +1,178 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/downloadpolicy"
+	"github.com/wsdbb72/MusicOps/native/core/internal/qobuz"
+	"github.com/wsdbb72/MusicOps/native/core/internal/searchdecision"
+)
+
+func qobuzFakeServer(t *testing.T, audio []byte, hit bool) *httptest.Server {
+	t.Helper()
+	secret := "test-qobuz-secret-123456"
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api.json/0.2/track/search":
+			if r.Header.Get("X-User-Auth-Token") != "qobuz-valid-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			items := []map[string]any{}
+			if hit {
+				items = append(items, map[string]any{
+					"id":                    9001,
+					"title":                 "晴天",
+					"duration":              0,
+					"track_number":          3,
+					"maximum_bit_depth":     24,
+					"maximum_sampling_rate": 96.0,
+					"streamable":            true,
+					"hires_streamable":      true,
+					"performer":             map[string]any{"name": "周杰伦"},
+					"album": map[string]any{
+						"id":     "alb-9001",
+						"title":  "叶惠美",
+						"artist": map[string]any{"name": "周杰伦"},
+					},
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"tracks": map[string]any{"items": items}})
+		case "/api.json/0.2/track/getFileUrl":
+			if r.Header.Get("X-User-Auth-Token") != "qobuz-valid-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"url":           srv.URL + "/media/9001.flac",
+				"format_id":     qobuz.FormatFLAC24_96,
+				"bit_depth":     24,
+				"sampling_rate": 96.0,
+				"sample":        false,
+			})
+		case "/media/9001.flac":
+			w.Header().Set("Content-Type", "audio/flac")
+			_, _ = w.Write(audio)
+		default:
+			_ = secret
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestQobuzSettingsVaultAndRedact(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+
+	rec := postCode(t, application, "/v1/settings/streaming/qobuz", map[string]any{
+		"user_auth_token": "qobuz-secret-token-xyz",
+		"user_id":         "16136588",
+		"max_format_id":   27,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save qobuz failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "qobuz-secret-token-xyz") {
+		t.Fatalf("qobuz token leaked in save response: %s", rec.Body.String())
+	}
+	if !application.qobuzEnabledAndSaved() {
+		t.Fatalf("expected qobuz enabled and saved")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/settings/streaming/qobuz", nil)
+	req.SetBasicAuth("musicops", "test-password-16b")
+	getRec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(getRec, req)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("get qobuz failed: %d %s", getRec.Code, getRec.Body.String())
+	}
+	if strings.Contains(getRec.Body.String(), "qobuz-secret-token-xyz") {
+		t.Fatalf("qobuz token leaked in get response: %s", getRec.Body.String())
+	}
+	var view map[string]any
+	if err := json.Unmarshal(getRec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view["enabled"] != true || view["saved"] != true || view["has_token"] != true || view["priority"] != "highest" {
+		t.Fatalf("unexpected qobuz view: %+v", view)
+	}
+}
+
+func TestQobuzTryStreamAndDecisionPriority(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	audio := append(syntheticFLAC(t, false), bytes.Repeat([]byte{0xbb}, 4096)...)
+	srv := qobuzFakeServer(t, audio, true)
+	application.qobuzClient = qobuz.NewClient(qobuz.Config{
+		WebBaseURL: srv.URL,
+		APIBaseURL: srv.URL + "/api.json/0.2",
+		HTTPClient: srv.Client(),
+		AppID:      "798273057",
+		AppSecrets: []string{"test-qobuz-secret-123456"},
+		Now:        func() time.Time { return time.Unix(1796400000, 0) },
+	})
+
+	rec := postCode(t, application, "/v1/settings/streaming/qobuz", map[string]any{
+		"enabled":         true,
+		"user_auth_token": "qobuz-valid-token",
+		"user_id":         "16136588",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save qobuz failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Test /v1/settings/streaming/qobuz/test endpoint.
+	testRec := postCode(t, application, "/v1/settings/streaming/qobuz/test", map[string]any{})
+	if testRec.Code != http.StatusOK {
+		t.Fatalf("test qobuz failed: %d %s", testRec.Code, testRec.Body.String())
+	}
+
+	plan := SearchPlan{
+		RootJobID:      "job-qobuz-1",
+		Scene:          "playlist",
+		Query:          "周杰伦 晴天",
+		ExpectedTitle:  "叶惠美",
+		ExpectedArtist: "周杰伦",
+		PlaylistTrack:  "晴天",
+		Identity:       Identity{IdentityConfirmed: true},
+	}
+	path, note, class, handled := application.tryQobuzStream(context.Background(), plan)
+	if !handled || class != downloadpolicy.ClassDownload || path == "" {
+		t.Fatalf("tryQobuzStream = (%q, %q, %q, %v)", path, note, class, handled)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("staged qobuz file missing: %v", err)
+	}
+
+	// Verify searchdecision prioritizes Qobuz hit ahead of trackers even when all
+	// four tracker sites are disabled (server mode).
+	sites := make([]searchdecision.SiteReport, 0, len(searchdecision.TrackerSites))
+	for _, s := range searchdecision.TrackerSites {
+		sites = append(sites, searchdecision.SiteReport{Site: s, Status: "DISABLED", ExpectedTitle: "叶惠美"})
+	}
+	dec, err := searchdecision.Decide(searchdecision.Report{
+		Scene:             "playlist",
+		IdentityConfirmed: true,
+		StreamingEnabled:  true,
+		QobuzPriorityHit:  true,
+		Query:             "周杰伦 晴天",
+		Sites:             sites,
+	})
+	if err != nil {
+		t.Fatalf("Decide error: %v", err)
+	}
+	if dec.Action != searchdecision.ActionFallback || dec.Reason != "qobuz_priority" {
+		t.Fatalf("unexpected decision: %+v", dec)
+	}
+}

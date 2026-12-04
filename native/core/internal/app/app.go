@@ -18,6 +18,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/configmigrate"
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/livemigrate"
+	"github.com/wsdbb72/MusicOps/native/core/internal/qobuz"
 	"github.com/wsdbb72/MusicOps/native/core/internal/reviewai"
 	"github.com/wsdbb72/MusicOps/native/core/internal/roon"
 	"github.com/wsdbb72/MusicOps/native/core/internal/scheduler"
@@ -70,7 +71,9 @@ type App struct {
 	playlistIndexCached   bool
 	// neteaseBases replaces the NetEase API origin in tests, the same seam as
 	// playlistBases. Production leaves it nil.
-	neteaseBases map[string]string
+	neteaseBases  map[string]string
+	qobuzClientMu sync.Mutex
+	qobuzClient   *qobuz.Client
 	// JOOX's public track endpoint is the engine fallback when its rendered
 	// card exists but the bundled bridge returns no URL. The two fields are
 	// test seams; production leaves them empty and uses jooxTrackAPIBase.

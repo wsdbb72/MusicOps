@@ -58,6 +58,9 @@ type SearchPlan struct {
 	// its detail is unavailable before any token request, acquire can move to
 	// the next eligible torrent without re-running the search.
 	AcquireCandidates []AcquireCandidate `json:"acquire_candidates,omitempty"`
+	QobuzStagedPath   string             `json:"qobuz_staged_path,omitempty"`
+	QobuzNote         string             `json:"qobuz_note,omitempty"`
+	QobuzTried        bool               `json:"qobuz_tried,omitempty"`
 	Identity          Identity           `json:"identity"`
 }
 
@@ -226,12 +229,64 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 	if err = a.waitIfPaused(ctx); err != nil {
 		return scheduler.Outcome{}, err
 	}
-	report, evidence, adviseClass, err := a.observe(ctx, execution, *job, &plan, token)
-	if errors.Is(err, scheduler.ErrCancelled) {
-		return scheduler.Outcome{}, a.stop(execution)
+	var report searchdecision.Report
+	var evidence []workflow.EvidenceInput
+	adviseClass := ""
+	qobuzHit := false
+	if a.shouldTryQobuzPriority(*job, plan) {
+		if err := execution.Checkpoint(ctx, "search_qobuz", 0, "Qobuz 最高优先级检索"); err != nil {
+			if errors.Is(err, scheduler.ErrCancelled) {
+				return scheduler.Outcome{}, a.stop(execution)
+			}
+			return scheduler.Outcome{}, fmt.Errorf("checkpoint search_qobuz: %w", err)
+		}
+		qPath, qNote, qClass, handled := a.tryQobuzStream(ctx, plan)
+		if handled {
+			plan.QobuzTried = true
+			plan.QobuzNote = qNote
+			qPayload, _ := json.Marshal(map[string]any{
+				"source": "qobuz", "class": qClass, "matched": qPath != "", "note": qNote,
+			})
+			qEv := workflow.EvidenceInput{
+				ID: evidenceID(token.ID, token.Fence, "qobuz"), Kind: "api", Source: "qobuz",
+				SubjectID: plan.RootJobID, Payload: qPayload,
+			}
+			if qPath != "" {
+				qobuzHit = true
+				plan.QobuzStagedPath = qPath
+				sites := make([]searchdecision.SiteReport, 0, len(searchdecision.TrackerSites))
+				for _, site := range searchdecision.TrackerSites {
+					sites = append(sites, searchdecision.SiteReport{
+						Site: site, Status: "DISABLED", ExpectedTitle: plan.ExpectedTitle,
+					})
+				}
+				report = searchdecision.Report{
+					Scene:               job.Scene,
+					IdentityConfirmed:   plan.Identity.IdentityConfirmed,
+					StreamingEnabled:    true,
+					QobuzPriorityHit:    true,
+					RetryCount:          job.SearchRetryCount,
+					RateLimitRetryCount: job.RateLimitRetryCount,
+					AIResearchCount:     job.AIResearchCount,
+					Query:               plan.Query,
+					Sites:               sites,
+				}
+				evidence = []workflow.EvidenceInput{qEv}
+			} else {
+				evidence = append(evidence, qEv)
+			}
+		}
 	}
-	if err != nil {
-		return scheduler.Outcome{}, err
+	if !qobuzHit {
+		var obsEvidence []workflow.EvidenceInput
+		report, obsEvidence, adviseClass, err = a.observe(ctx, execution, *job, &plan, token)
+		if errors.Is(err, scheduler.ErrCancelled) {
+			return scheduler.Outcome{}, a.stop(execution)
+		}
+		if err != nil {
+			return scheduler.Outcome{}, err
+		}
+		evidence = append(evidence, obsEvidence...)
 	}
 	// A cancel requested while the last site was being read must still
 	// be honoured before the search completes: observe() only
@@ -245,7 +300,7 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 	if err := a.cancelled(ctx, execution); err != nil {
 		return scheduler.Outcome{}, err
 	}
-	neteaseSource := isNeteasePlaylistFallback(job.BatchID, plan) && report.SelectedSite == ""
+	neteaseSource := !qobuzHit && isNeteasePlaylistFallback(job.BatchID, plan) && report.SelectedSite == ""
 	if neteaseSource {
 		// The model has already reviewed any eligible real tracker hits in
 		// observe. An unresolved comparison uses the source catalogue rather
@@ -272,6 +327,9 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 	complete, err := completion(decision)
 	if err != nil {
 		return scheduler.Outcome{}, err
+	}
+	if qobuzHit {
+		complete.Message = "Qobuz 最高优先级已命中并校验无损 FLAC，等待刮削与入库"
 	}
 	if decision.Action == searchdecision.ActionResearch && job.AIResearchCount == 0 && strings.TrimSpace(plan.Query) != "" {
 		complete.Message = "AI 找到别名，只用于重新检索；尚未下载，也不能据此通过核对"

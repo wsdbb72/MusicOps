@@ -149,7 +149,18 @@ func (a *App) streamingSourceStatus() []streamSourceStatus {
 		case "playlist":
 			status.Configured = true
 			status.Reason = "歌单文件导入已接入（仅元数据，不下载音频）"
-		case "qobuz", "deezer":
+		case "qobuz":
+			if a.qobuzEnabledAndSaved() {
+				status.Enabled = true
+				status.Configured = true
+				status.Reason = "最高优先级直连下载（优先于四站与流媒体回退），仅取无损/Hi-Res FLAC"
+			} else if a.qobuzSaved() {
+				status.Configured = true
+				status.Reason = "已保存 Qobuz 凭据，当前未启用"
+			} else {
+				status.Reason = "未配置 Qobuz 凭据（配置后将自动成为最高优先级来源）"
+			}
+		case "deezer":
 			status.Reason = "未启用"
 		case "netease":
 			// The netease source is built in: no engine, but it needs an
@@ -285,6 +296,14 @@ func singleTrackAlbumStreamingCannotComplete(plan SearchPlan, neteaseAlbum bool)
 	return !neteaseAlbum && plan.Scene == "expand" && len(plan.LibraryTracks) > 0
 }
 func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Execution, held taskrepo.Token, job workflow.Job, plan SearchPlan) (scheduler.Outcome, error) {
+	if staged := strings.TrimSpace(plan.QobuzStagedPath); staged != "" {
+		if info, statErr := os.Stat(staged); statErr == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			if strings.TrimSpace(plan.PlaylistTrack) == "" {
+				plan.PlaylistTrack = strings.TrimSpace(plan.ExpectedTitle)
+			}
+			return a.publishPlaylistStream(ctx, held, job, plan, staged)
+		}
+	}
 	neteaseAlbum, exclusiveNetease := neteaseFallbackRouting(job.BatchID, plan)
 	if singleTrackAlbumStreamingCannotComplete(plan, neteaseAlbum) {
 		message := "四站没有取得可发布的完整发行；单曲流媒体回退不能补全专辑，未替换本地曲目。已自动结束，下一轮库维护会重新尝试整专检索。"

@@ -20,6 +20,7 @@ const appJS = `(function () {
   var solverSettings = null;
   var solverRuntime = null;
   var neteaseStatus = null;
+  var qobuzStatus = null;
   var lyricsSettings = null;
   var discogsSettings = null;
   var librarySettings = null;
@@ -616,7 +617,7 @@ const appJS = `(function () {
       '<label><input type="checkbox" id="search-identity-tracklist"> 已核对曲目清单</label>' +
       '<label><input type="checkbox" id="search-identity-confirmed"> 确认这是同一发行（须先核对曲目清单）</label></fieldset>' +
       '<label>本次检索的 Cookie（只用于这次检索，不保存；留空用已保存的 Cookie）<input type="password" id="search-cookie" autocomplete="off"></label>' +
-      '<p><button type="submit" class="primary">提交搜索</button></p></form></article>' + downloadCard() + cookieCard() + neteaseCard() + '</div>';
+      '<p><button type="submit" class="primary">提交搜索</button></p></form></article>' + qobuzCard() + downloadCard() + cookieCard() + neteaseCard() + '</div>';
     list.innerHTML = html;
     var sitesBox = document.getElementById("search-sites");
     if (sitesBox) {
@@ -712,7 +713,7 @@ const appJS = `(function () {
       '<p class="meta">dicmusic、orpheus 几乎没有免费种子，正常下载就是用 FL 令牌。这里填每个歌单批次最多用多少个令牌；0 表示只用免费种子。流媒体引擎用随程序启动的内嵌引擎，不需要填地址（远程引擎用环境变量 MUSICOPS_ENGINE_URL）。</p>' +
       '<p><button type="button" id="save-download" class="primary">保存</button></p>' +
       '<p class="meta">流媒体回退顺序（可上下调整）：</p>' + orderHtml +
-      '<p class="meta">实际会尝试的顺序是 Tidal、Apple Music、QQ 音乐、网易云，最后是已导入的歌单文件；网易云来源的歌单也遵守这里保存的顺序。Qobuz 和 Deezer 排在表里，但默认不启用。下载由随程序启动的内嵌引擎完成（go-music-dl），只有返回的文件通过音频校验才算下载，而且这时仍未入库。</p></article>';
+      '<p class="meta">统一下载顺序：1. Qobuz（最高优先级，启用并保存凭据后优先于四站）→ 2. 四站 PT（仅检索已启用的站点，服务器端保持禁用）→ 3. 流媒体回退（按上方顺序尝试 Tidal、Apple Music、QQ 音乐、网易云及歌单文件）。所有音频均须通过 FLAC 校验后才会刮削入库。</p></article>';
   }
   // A staled cookie answers as a guest: search still works, the download
   // does not. Ask each site instead of letting the job fail much later.
@@ -785,6 +786,72 @@ const appJS = `(function () {
       '<label>可执行程序（仅 Windows，.exe 绝对路径）<input type="text" id="solver-executable" value="' + escapeText(solverSettings.executable || "") + '"></label>' +
       '<label><input type="checkbox" id="solver-auto-start"' + (solverSettings.auto_start ? " checked" : "") + '> 程序启动时一并启动（Windows，需填可执行程序）</label>' +
       '<p><button type="button" id="save-solver" class="primary">保存</button> <button type="button" id="test-solver">测试连接</button></p><p id="solver-test-result" class="meta"></p></article>';
+  }
+  function qobuzCard() {
+    var st = qobuzStatus || {};
+    var summary = st.saved ? ((st.enabled ? "已启用（最高优先级）" : "已保存但未启用") + (st.has_token ? " · 已保存 user_auth_token" : " · 已保存账号密码") + (st.user_id ? " · UID " + st.user_id : "")) : "未配置凭据（配置并启用后将作为最高优先级下载源）";
+    var fmt = String(st.max_format_id || 27);
+    return '<article><h2>Qobuz 直连下载（最高优先级）</h2><p class="meta">启用并保存有效 Qobuz 凭据后，下载按 <strong>Qobuz 优先 → 四站 PT → 流媒体回退</strong> 执行；仅下载无损/Hi-Res FLAC（拒绝 MP3 与 30 秒试听），凭据加密保存在本机加密库中，不回显。</p>' +
+      '<p class="meta">当前：' + escapeText(summary) + '</p>' +
+      '<label><input type="checkbox" id="qobuz-enabled"' + (st.enabled ? " checked" : "") + '> 启用 Qobuz 最高优先级下载</label>' +
+      '<label>最高音质档位<select id="qobuz-format">' +
+      '<option value="27"' + (fmt === "27" ? " selected" : "") + '>Hi-Res 24-bit / 192 kHz（自动向下兼容）</option>' +
+      '<option value="7"' + (fmt === "7" ? " selected" : "") + '>Hi-Res 24-bit / 96 kHz</option>' +
+      '<option value="6"' + (fmt === "6" ? " selected" : "") + '>CD 无损 16-bit / 44.1 kHz</option>' +
+      '</select></label>' +
+      '<label>User Auth Token（推荐：浏览器登录 play.qobuz.com 后从 Local Storage 复制，留空保留已保存值）<input type="password" id="qobuz-token" autocomplete="off" placeholder="留空保留已保存的令牌"></label>' +
+      '<label>User ID（可选）<input type="text" id="qobuz-user-id" value="' + escapeText(st.user_id || "") + '" autocomplete="off" placeholder="如 16136588"></label>' +
+      '<label>邮箱（可选回退登录）<input type="text" id="qobuz-email" autocomplete="off" placeholder="留空保留已保存值"></label>' +
+      '<label>密码（可选，留空保留）<input type="password" id="qobuz-password" autocomplete="off"></label>' +
+      '<p><button type="button" id="save-qobuz" class="primary">保存 Qobuz</button> <button type="button" id="test-qobuz">测试连接</button></p><p id="qobuz-result" class="meta"></p></article>';
+  }
+  async function saveQobuz() {
+    var result = document.getElementById("qobuz-result");
+    var payload = {
+      enabled: !!(document.getElementById("qobuz-enabled") && document.getElementById("qobuz-enabled").checked),
+      max_format_id: parseInt((document.getElementById("qobuz-format") && document.getElementById("qobuz-format").value) || "27", 10),
+      user_id: (document.getElementById("qobuz-user-id") && document.getElementById("qobuz-user-id").value.trim()) || ""
+    };
+    var tok = (document.getElementById("qobuz-token") && document.getElementById("qobuz-token").value.trim()) || "";
+    var email = (document.getElementById("qobuz-email") && document.getElementById("qobuz-email").value.trim()) || "";
+    var pass = (document.getElementById("qobuz-password") && document.getElementById("qobuz-password").value) || "";
+    if (tok) payload.user_auth_token = tok;
+    if (email) payload.email = email;
+    if (pass) payload.password = pass;
+    try {
+      var response = await fetch("/v1/settings/streaming/qobuz", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
+      var body = await response.json();
+      if (!response.ok || !body || !body.ok) {
+        if (result) result.textContent = (body && (body.error || body.code)) || "保存失败。";
+        return;
+      }
+      if (document.getElementById("qobuz-token")) document.getElementById("qobuz-token").value = "";
+      if (document.getElementById("qobuz-password")) document.getElementById("qobuz-password").value = "";
+      if (result) result.textContent = "已保存 Qobuz 设置。";
+      load(true);
+    } catch (err) {
+      if (result) result.textContent = "保存中断：" + err.message;
+    }
+  }
+  async function testQobuz() {
+    var result = document.getElementById("qobuz-result");
+    if (result) result.textContent = "正在验证 Qobuz 连接与无损流…";
+    var payload = {
+      max_format_id: parseInt((document.getElementById("qobuz-format") && document.getElementById("qobuz-format").value) || "27", 10)
+    };
+    var tok = (document.getElementById("qobuz-token") && document.getElementById("qobuz-token").value.trim()) || "";
+    var email = (document.getElementById("qobuz-email") && document.getElementById("qobuz-email").value.trim()) || "";
+    var pass = (document.getElementById("qobuz-password") && document.getElementById("qobuz-password").value) || "";
+    if (tok) payload.user_auth_token = tok;
+    if (email) payload.email = email;
+    if (pass) payload.password = pass;
+    try {
+      var response = await fetch("/v1/settings/streaming/qobuz/test", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
+      var body = await response.json();
+      if (result) result.textContent = (body && (body.message || body.error)) || (response.ok ? "连接正常。" : "连接失败。");
+    } catch (err) {
+      if (result) result.textContent = "测试中断：" + err.message;
+    }
   }
   function neteaseCard() {
     var saved = neteaseStatus && neteaseStatus.saved;
@@ -926,6 +993,10 @@ const appJS = `(function () {
     if (testQBTButton) testQBTButton.addEventListener("click", testQBT);
     var saveNeteaseButton = document.getElementById("save-netease");
     if (saveNeteaseButton) saveNeteaseButton.addEventListener("click", saveNetease);
+    var saveQobuzButton = document.getElementById("save-qobuz");
+    if (saveQobuzButton) saveQobuzButton.addEventListener("click", saveQobuz);
+    var testQobuzButton = document.getElementById("test-qobuz");
+    if (testQobuzButton) testQobuzButton.addEventListener("click", testQobuz);
     var saveSolverButton = document.getElementById("save-solver");
     if (saveSolverButton) saveSolverButton.addEventListener("click", saveSolver);
     var testSolverButton = document.getElementById("test-solver");
@@ -2859,6 +2930,9 @@ const appJS = `(function () {
         var neteaseResponse = await fetch("/v1/settings/streaming/netease", {headers: {Accept: "application/json"}});
         var neteaseBody = await neteaseResponse.json();
         neteaseStatus = neteaseBody && neteaseBody.ok ? neteaseBody : null;
+        var qobuzResponse = await fetch("/v1/settings/streaming/qobuz", {headers: {Accept: "application/json"}});
+        var qobuzBody = await qobuzResponse.json();
+        qobuzStatus = qobuzBody && qobuzBody.ok ? qobuzBody : null;
         var lyricsResponse = await fetch("/v1/settings/lyrics", {headers: {Accept: "application/json"}});
         var lyricsBody = await lyricsResponse.json();
         lyricsSettings = lyricsBody && lyricsBody.ok ? lyricsBody.lyrics : null;

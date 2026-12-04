@@ -92,6 +92,7 @@ type Report struct {
 	SourceFallback          bool         `json:"source_fallback,omitempty"`
 	SourceFallbackConfirmed bool         `json:"source_fallback_confirmed,omitempty"`
 	ExplicitFallback        bool         `json:"explicit_fallback"`
+	QobuzPriorityHit        bool         `json:"qobuz_priority_hit,omitempty"`
 	QualityImproved         bool         `json:"quality_improved"`
 	VersionChoice           bool         `json:"version_choice"`
 	RetryCount              uint8        `json:"retry_count"`
@@ -193,6 +194,9 @@ func decide(in classified) Decision {
 	report := in.report
 	if !report.IdentityConfirmed {
 		return Decision{Action: ActionReviewSearch, Reason: "unknown_release"}
+	}
+	if report.QobuzPriorityHit && (fallbackAllowed(report) || report.Scene == "expand") {
+		return Decision{Action: ActionFallback, Reason: "qobuz_priority"}
 	}
 	if explicitFallbackReady(report, in) {
 		return Decision{Action: ActionFallback, Reason: "review_confirmed_fallback"}

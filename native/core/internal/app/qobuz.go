@@ -1,0 +1,313 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/downloadpolicy"
+	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
+	"github.com/wsdbb72/MusicOps/native/core/internal/qobuz"
+	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
+)
+
+func (a *App) qobuzClientFor() *qobuz.Client {
+	a.qobuzClientMu.Lock()
+	defer a.qobuzClientMu.Unlock()
+	if a.qobuzClient == nil {
+		a.qobuzClient = qobuz.NewClient(qobuz.Config{
+			HTTPClient: &http.Client{Timeout: 60 * time.Second},
+			Now:        a.now,
+		})
+	}
+	return a.qobuzClient
+}
+
+// shouldTryQobuzPriority reports whether a search job should try Qobuz first,
+// ahead of both the four private trackers and any other streaming fallback.
+func (a *App) shouldTryQobuzPriority(job workflow.Job, plan SearchPlan) bool {
+	if plan.Synthetic || plan.NeteaseOnly || !plan.Identity.IdentityConfirmed {
+		return false
+	}
+	if !a.qobuzEnabledAndSaved() {
+		return false
+	}
+	if strings.TrimSpace(plan.PlaylistTrack) != "" {
+		return true
+	}
+	switch job.Scene {
+	case "playlist", "fill", "upgrade":
+		return true
+	default:
+		return false
+	}
+}
+
+func qobuzSearchQueries(plan SearchPlan) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, 3)
+	add := func(raw string) {
+		q := strings.TrimSpace(raw)
+		if q == "" {
+			return
+		}
+		key := strings.ToLower(q)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, q)
+	}
+	trackTitle := strings.TrimSpace(neteasePlaylistTitle(plan))
+	if trackTitle == "" {
+		trackTitle = strings.TrimSpace(plan.ExpectedTitle)
+	}
+	primaryArtist := strings.TrimSpace(strings.SplitN(strings.TrimSpace(plan.ExpectedArtist), " / ", 2)[0])
+	if primaryArtist != "" && trackTitle != "" {
+		add(primaryArtist + " " + trackTitle)
+	}
+	add(plan.Query)
+	if trackTitle != "" && trackTitle != plan.Query {
+		add(trackTitle)
+	}
+	return out
+}
+
+func rankQobuzTracks(plan SearchPlan, tracks []qobuz.Track) []qobuz.Track {
+	type scored struct {
+		track qobuz.Track
+		score int64
+		order int
+	}
+	matches := make([]scored, 0, len(tracks))
+	for i, tr := range tracks {
+		if tr.ID == "" || !tr.Streamable {
+			continue
+		}
+		card := streamSong{
+			ID:       tr.ID,
+			Source:   "qobuz",
+			Name:     tr.FullTitle(),
+			Artist:   tr.Artist,
+			Album:    tr.Album,
+			Duration: tr.Duration,
+		}
+		score, ok := streamCandidateScore(plan, card)
+		if !ok && tr.Version != "" {
+			// Also check bare Title if Version qualifier was harmless.
+			card.Name = tr.Title
+			score, ok = streamCandidateScore(plan, card)
+		}
+		if !ok {
+			continue
+		}
+		// Prefer Hi-Res 24-bit tracks among equally matched candidates.
+		if tr.HiresStreamable || tr.MaxBitDepth >= 24 {
+			score -= 5_000
+		}
+		matches = append(matches, scored{track: tr, score: score, order: i})
+	}
+	sort.SliceStable(matches, func(i, j int) bool {
+		if matches[i].score != matches[j].score {
+			return matches[i].score < matches[j].score
+		}
+		return matches[i].order < matches[j].order
+	})
+	out := make([]qobuz.Track, 0, len(matches))
+	for _, m := range matches {
+		out = append(out, m.track)
+	}
+	return out
+}
+
+func qobuzUpgradeAdmits(plan SearchPlan, fileRes qobuz.FileURLResult) bool {
+	if plan.Scene != "upgrade" || len(plan.LibraryTracks) == 0 {
+		return true
+	}
+	local := plan.LibraryTracks[0]
+	codec := strings.ToLower(strings.TrimSpace(local.Codec))
+	if codec == "" {
+		codec = strings.ToLower(strings.TrimPrefix(filepath.Ext(local.Path), "."))
+	}
+	if codec != "flac" {
+		// Any lossless FLAC from Qobuz upgrades a lossy local file (mp3/m4a/etc.).
+		return true
+	}
+	// If the local file is already FLAC, check whether it was transcoded from
+	// a lossy source (marked in COMMENT) or whether Qobuz delivers 24-bit Hi-Res.
+	if local.Path != "" {
+		if tags, err := flactags.ReadMetadata(local.Path); err == nil && tags != nil {
+			for _, c := range tags.Raw["COMMENT"] {
+				if strings.Contains(strings.ToLower(c), "lossy") {
+					return true
+				}
+			}
+		}
+	}
+	return fileRes.BitDepth >= 24
+}
+
+// tryQobuzStream searches Qobuz, downloads the best lossless/Hi-Res FLAC,
+// validates the audio bytes, and stages it into incoming/ with tags.
+func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string, note string, class string, handled bool) {
+	if !a.qobuzEnabledAndSaved() {
+		return "", "", downloadpolicy.ClassNoResult, false
+	}
+	creds, ok := a.loadQobuzCredentials()
+	if !ok {
+		return "", "qobuz 未配置凭据", downloadpolicy.ClassAuth, false
+	}
+	client := a.qobuzClientFor()
+	token, _, err := client.ResolveToken(ctx, creds)
+	if err != nil {
+		return "", "qobuz 认证失败：" + err.Error(), classifyQobuzError(err), true
+	}
+
+	queries := qobuzSearchQueries(plan)
+	var ranked []qobuz.Track
+	var lastSearchErr error
+	for _, q := range queries {
+		tracks, err := client.SearchTracks(ctx, token, q, 15)
+		if err != nil {
+			lastSearchErr = err
+			if errors.Is(err, qobuz.ErrAuthRequired) || errors.Is(err, qobuz.ErrRateLimited) {
+				return "", "qobuz 检索失败：" + err.Error(), classifyQobuzError(err), true
+			}
+			continue
+		}
+		ranked = rankQobuzTracks(plan, tracks)
+		if len(ranked) > 0 {
+			break
+		}
+	}
+	if len(ranked) == 0 {
+		if lastSearchErr != nil {
+			return "", "qobuz 检索失败：" + lastSearchErr.Error(), classifyQobuzError(lastSearchErr), true
+		}
+		return "", "qobuz 未找到匹配的无损候选", downloadpolicy.ClassNoResult, true
+	}
+
+	if len(ranked) > 6 {
+		ranked = ranked[:6]
+	}
+	maxFormat := qobuz.NormalizeMaxFormatID(creds.MaxFormatID)
+	notes := make([]string, 0, len(ranked))
+	bestClass := downloadpolicy.ClassNoResult
+	for _, track := range ranked {
+		if ctx.Err() != nil {
+			return "", "qobuz 已取消", downloadpolicy.ClassNetwork, true
+		}
+		fileRes, err := client.GetBestLosslessFileURL(ctx, token, track.ID, maxFormat)
+		if err != nil {
+			c := classifyQobuzError(err)
+			bestClass = preferStreamFailure(bestClass, c)
+			notes = append(notes, fmt.Sprintf("候选 %s 无可用无损流（%s）", track.ID, err.Error()))
+			if streamFailureStopsCandidateWalk(c) {
+				return "", "qobuz 暂时不可用：" + strings.Join(notes, "；"), c, true
+			}
+			continue
+		}
+		if !qobuzUpgradeAdmits(plan, fileRes) {
+			notes = append(notes, fmt.Sprintf("候选 %s 规格（%d-bit/%.1fkHz）不高于本地无损", track.ID, fileRes.BitDepth, fileRes.SamplingRate))
+			continue
+		}
+		maxBytes := a.incomingLimitOverride
+		if maxBytes <= 0 {
+			maxBytes = 512 << 20
+		}
+		body, err := client.DownloadAudio(ctx, fileRes.URL, maxBytes)
+		if err != nil {
+			c := classifyQobuzError(err)
+			bestClass = preferStreamFailure(bestClass, c)
+			notes = append(notes, fmt.Sprintf("候选 %s 下载失败（%s）", track.ID, err.Error()))
+			if streamFailureStopsCandidateWalk(c) {
+				return "", "qobuz 下载受阻：" + strings.Join(notes, "；"), c, true
+			}
+			continue
+		}
+		expectedSeconds := plan.ExpectedDuration
+		if expectedSeconds <= 0 {
+			expectedSeconds = track.Duration
+		}
+		if err := validStreamAudio(body, "", "", expectedSeconds); err != nil {
+			notes = append(notes, fmt.Sprintf("候选 %s 未通过音频校验", track.ID))
+			continue
+		}
+		stagedPath, stageErr := a.stageQobuzAudio(plan, track, fileRes, body)
+		if stageErr != nil {
+			return "", "qobuz 音频校验通过但暂存失败：" + stageErr.Error(), downloadpolicy.ClassRateLimited, true
+		}
+		note := fmt.Sprintf("qobuz 最高优先级无损 FLAC 已校验并暂存（%d-bit / %.1f kHz，候选 %s）", fileRes.BitDepth, fileRes.SamplingRate, track.ID)
+		return stagedPath, note, downloadpolicy.ClassDownload, true
+	}
+	return "", "qobuz 未能取得可入库无损音频：" + strings.Join(notes, "；"), bestClass, true
+}
+
+func (a *App) stageQobuzAudio(plan SearchPlan, track qobuz.Track, fileRes qobuz.FileURLResult, body []byte) (string, error) {
+	name := fmt.Sprintf("stream-%s-%x-qobuz.flac",
+		safeStreamID(plan.RootJobID),
+		streamStagingDigest(body, plan.RootJobID, "qobuz", track.ID, track.FullTitle(), track.Artist, track.Album),
+	)
+	if strings.Contains(name, string(filepath.Separator)) || strings.Contains(name, "..") {
+		return "", errors.New("暂存文件名无效")
+	}
+	if err := os.MkdirAll(a.workPath("incoming"), 0o700); err != nil {
+		return "", err
+	}
+	dir, err := resolveInDir(a.workDir(), "incoming")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, name)
+	release, cacheErr := a.reserveAudioCache(dir, 2*int64(len(body))+65536)
+	if cacheErr != nil {
+		return "", cacheErr
+	}
+	defer release()
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		return "", err
+	}
+	artists := splitPlaylistArtists(track.Artist)
+	if len(artists) == 0 && strings.TrimSpace(track.Artist) != "" {
+		artists = []string{strings.TrimSpace(track.Artist)}
+	}
+	albumArtist := strings.TrimSpace(track.AlbumArtist)
+	if albumArtist == "" {
+		albumArtist = strings.TrimSpace(track.Artist)
+	}
+	tags := flactags.Tags{
+		Title:       track.FullTitle(),
+		Artists:     artists,
+		Album:       track.Album,
+		AlbumArtist: albumArtist,
+		Raw: map[string][]string{
+			"COMMENT": {fmt.Sprintf("MusicOps source=qobuz format=%d", fileRes.FormatID)},
+		},
+	}
+	if err := flactags.Write(path, tags); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+func classifyQobuzError(err error) string {
+	switch {
+	case err == nil:
+		return downloadpolicy.ClassNoResult
+	case errors.Is(err, qobuz.ErrAuthRequired):
+		return downloadpolicy.ClassAuth
+	case errors.Is(err, qobuz.ErrRateLimited):
+		return downloadpolicy.ClassRateLimited
+	case errors.Is(err, qobuz.ErrNoLossless), errors.Is(err, qobuz.ErrInvalidAudio), errors.Is(err, qobuz.ErrTooLarge):
+		return downloadpolicy.ClassNoResult
+	default:
+		return downloadpolicy.ClassNetwork
+	}
+}

@@ -813,8 +813,17 @@ const appJS = `(function () {
       '<label>密码（可选，留空保留）<input type="password" id="qobuz-password" autocomplete="off"></label>' +
       '<p class="action-row"><button type="button" id="save-qobuz" class="primary">保存 Qobuz</button> <button type="button" id="test-qobuz">测试连接</button>' + (st.saved ? ' <button type="button" id="clear-qobuz" class="danger">清除凭据</button>' : '') + '</p><p id="qobuz-result" class="meta"></p></article>';
   }
+  function userEditingForm() {
+    var el = document.activeElement;
+    if (!el) return false;
+    var tag = (el.tagName || "").toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  }
   async function saveQobuz() {
+    var btn = document.getElementById("save-qobuz");
     var result = document.getElementById("qobuz-result");
+    if (btn) btn.disabled = true;
+    if (result) result.textContent = "正在保存 Qobuz 设置…";
     var payload = {
       enabled: !!(document.getElementById("qobuz-enabled") && document.getElementById("qobuz-enabled").checked),
       max_format_id: parseInt((document.getElementById("qobuz-format") && document.getElementById("qobuz-format").value) || "27", 10),
@@ -839,10 +848,14 @@ const appJS = `(function () {
       load(true);
     } catch (err) {
       if (result) result.textContent = "保存中断：" + err.message;
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
   async function testQobuz() {
+    var btn = document.getElementById("test-qobuz");
     var result = document.getElementById("qobuz-result");
+    if (btn) btn.disabled = true;
     if (result) result.textContent = "正在验证 Qobuz 连接与无损流…";
     var payload = {
       max_format_id: parseInt((document.getElementById("qobuz-format") && document.getElementById("qobuz-format").value) || "27", 10)
@@ -859,6 +872,8 @@ const appJS = `(function () {
       if (result) result.textContent = (body && (body.message || body.error)) || (response.ok ? "连接正常。" : "连接失败。");
     } catch (err) {
       if (result) result.textContent = "测试中断：" + err.message;
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
   function neteaseCard() {
@@ -3011,7 +3026,7 @@ const appJS = `(function () {
         autoReviewStatus = body.auto_review || autoReviewStatus;
         lastLoadedAt = Date.now();
       }
-      if (detail.hidden) render();
+      if (detail.hidden && !(quiet && userEditingForm())) render();
       arm();
     } catch (err) {
       if (!quiet) setStatus("fail", "任务列表没有读到。");

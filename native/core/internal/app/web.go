@@ -1225,7 +1225,7 @@ const appJS = `(function () {
       var body = await postSetting("/v1/settings/cookies", {site: site, cookie_json: field ? field.value : ""});
       cookieSettings = Array.isArray(body.sites) ? body.sites : [];
       setStatus("ok", site + " Cookie 已保存。");
-      renderSettings();
+      render();
     } catch (err) {
       setStatus("fail", "保存失败。" + (err && err.message ? "（" + err.message + "）" : ""));
     } finally {

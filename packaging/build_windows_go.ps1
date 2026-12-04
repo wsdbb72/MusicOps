@@ -1,4 +1,4 @@
-# Build the Go Windows bundle (dist/MusicOps-Windows), run the Go smoke
+﻿# Build the Go Windows bundle (dist/MusicOps-Windows), run the Go smoke
 # tests and the releasegate against it, and compile the Inno installer.
 #
 #   packaging/build_windows_go.ps1 -Version 0.4.33 [-Python python] [-Ffmpeg <path>] [-Ffprobe <path>] [-Compiler <ISCC.exe>]
@@ -58,7 +58,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Bundled engine build failed' }
 $coreSyso=Join-Path $coreRoot 'cmd/musicops/resource.syso'
 $shellSyso=Join-Path $coreRoot 'cmd/musicops-desktop/resource.syso'
 $versionJson=Join-Path $buildRoot 'versioninfo.json'
-@'
+$versionJsonContent = @'
 {
 	"FixedFileInfo": {
 		"FileVersion": { "Major": 0, "Minor": 0, "Patch": 0, "Build": 0 },
@@ -87,7 +87,8 @@ $versionJson=Join-Path $buildRoot 'versioninfo.json'
 		"Translation": { "LangID": 2052, "CharsetID": 1200 }
 	}
 }
-'@ | Set-Content -LiteralPath $versionJson -Encoding utf8
+'@
+[System.IO.File]::WriteAllText($versionJson, $versionJsonContent, [System.Text.UTF8Encoding]::new($false))
 function New-VersionResource([string]$Out, [string]$FileName, [string]$Icon) {
     $args=@('-o', $Out,
         '-ver-major', $parts[0], '-ver-minor', $parts[1], '-ver-patch', $parts[2], '-ver-build', '0',
@@ -95,8 +96,9 @@ function New-VersionResource([string]$Out, [string]$FileName, [string]$Icon) {
         '-company', 'wsdbb72', '-description', 'MusicOps 音乐库管理',
         '-file-version', "$Version.0", '-internal-name', ([IO.Path]::GetFileNameWithoutExtension($FileName)),
         '-original-name', $FileName, '-product-name', 'MusicOps', '-product-version', $Version,
-        '-translation', '2052', '-charset', '1200', '-64', $versionJson)
+        '-translation', '2052', '-charset', '1200', '-64')
     if ($Icon) { $args += @('-icon', $Icon) }
+    $args += @($versionJson)
     & $Go run github.com/josephspurrier/goversioninfo/cmd/goversioninfo @args
     if ($LASTEXITCODE -ne 0) { throw "goversioninfo failed for $FileName" }
 }
@@ -133,6 +135,31 @@ try {
     $peOffset = [BitConverter]::ToInt32($shellBytes, 0x3C)
     $shellSubsystem = [BitConverter]::ToUInt16($shellBytes, $peOffset + 24 + 68)
     if ($shellSubsystem -ne 2) { throw "Desktop shell PE subsystem is $shellSubsystem, want 2 (Windows GUI); a console window would appear" }
+    # Regression guard for missing Windows taskbar/explorer icon: verify RT_GROUP_ICON (14) exists in MusicOps.exe.
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class MusicOpsIconGuard {
+    public delegate bool EnumResProc(IntPtr hModule, IntPtr lpszType, IntPtr lpszName, IntPtr lParam);
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    public static extern IntPtr LoadLibraryEx(string lpFileName, IntPtr hFile, uint dwFlags);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    public static extern bool FreeLibrary(IntPtr hModule);
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    public static extern bool EnumResourceNames(IntPtr hModule, IntPtr lpszType, EnumResProc lpEnumFunc, IntPtr lParam);
+    public static int CountIconGroups(string path) {
+        IntPtr h = LoadLibraryEx(path, IntPtr.Zero, 0x00000002);
+        if (h == IntPtr.Zero) return -1;
+        int count = 0;
+        try {
+            EnumResourceNames(h, new IntPtr(14), (hm, t, n, lp) => { count++; return true; }, IntPtr.Zero);
+        } finally { FreeLibrary(h); }
+        return count;
+    }
+}
+"@ -ErrorAction SilentlyContinue
+    $iconCount = [MusicOpsIconGuard]::CountIconGroups((Join-Path $bundleRoot 'MusicOps.exe'))
+    if ($iconCount -lt 1) { throw "Desktop shell MusicOps.exe is missing embedded RT_GROUP_ICON resources (count=$iconCount)" }
 } finally {
     Remove-Item -LiteralPath $coreSyso,$shellSyso -Force -ErrorAction SilentlyContinue
     Pop-Location

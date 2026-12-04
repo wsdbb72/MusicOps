@@ -95,7 +95,7 @@ func Run(opts Options) error {
 		Height:           800,
 		MinWidth:         900,
 		MinHeight:        600,
-		BackgroundColour: options.NewRGB(0xf7, 0xf4, 0xef),
+		BackgroundColour: options.NewRGB(0x0a, 0x0d, 0x14),
 		// Assets is nil, so every GET falls through to Handler and every
 		// non-GET request goes to Handler too (assetserver.Options docs).
 		AssetServer: &assetserver.Options{Handler: proxy},

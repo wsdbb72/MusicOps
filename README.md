@@ -2,7 +2,7 @@
   <img src="docs/images/icon.png" width="120" alt="MusicOps 图标">
   <h1>MusicOps</h1>
   <p><strong>把歌单变成自己的音乐库，并且一直保持整齐。</strong></p>
-  <p>歌单入库 · 资料补全 · 歌词封面 · 音质升级 · 去重合并 · Roon 控制</p>
+  <p>Qobuz 无损优先 · 歌单与歌手订阅 · 资料刮削 · 歌词封面 · 音质升级 · 去重合并 · Roon 控制</p>
   <p>
     <a href="https://github.com/wsdbb72/MusicOps/releases/latest"><img src="https://img.shields.io/github/v/release/wsdbb72/MusicOps?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&amp;color=16857d" alt="最新版本"></a>
     <a href="https://github.com/wsdbb72/MusicOps/actions/workflows/native-core.yml"><img src="https://github.com/wsdbb72/MusicOps/actions/workflows/native-core.yml/badge.svg" alt="核心测试"></a>
@@ -25,6 +25,18 @@
 *截图使用合成资料，不含私人账号、歌单或运行档案。*
 
 ---
+
+## 统一下载优先级
+
+```text
+① Qobuz 最高优先（纯 Go 直连 24-bit/192kHz → 24-bit/96kHz → 16-bit/44.1kHz 无损 FLAC，拒绝 MP3 与试听）
+   ↓ 未命中或未启用
+② 四站 PT（open.cd / dicmusic / orpheus / redacted，受全局站点开关控制；服务器部署可保持四站全禁用）
+   ↓ 未命中或四站禁用
+③ 其他流媒体回退（Tidal / Apple Music / QQ 音乐 / 网易云等，按设置顺序兜底，音频须通过 FLAC 校验）
+```
+
+> **Windows 桌面体验**：支持高 DPI 无漂移原生窗口与任务栏图标，并常驻 Windows 右下角状态栏（系统托盘），单击/双击托盘图标可随时恢复并置顶窗口，右键支持打开浏览器、检查更新与安全退出。
 
 ## 它做什么
 
@@ -153,7 +165,7 @@ go build -tags desktop,production ./cmd/musicops-desktop   # 桌面壳
 
 发版由 [desktop-release.yml](.github/workflows/desktop-release.yml) 一次跑完：Windows 安装器与便携包、macOS arm64 三件套、Linux amd64 镜像，全部通过测试与安装验收后才创建 Release，并校验校验和与源码提交。Docker Hub 的 `latest` 只在完整发布后推进。
 
-当前版本：**1.0.49** · 更新内容见 [发布说明](docs/发布说明.md)。
+当前版本：**1.0.50** · 更新内容见 [发布说明](docs/发布说明.md)。
 
 ## 已知限制
 

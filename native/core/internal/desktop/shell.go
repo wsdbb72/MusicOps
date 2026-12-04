@@ -81,6 +81,14 @@ func Run(opts Options) error {
 	}
 
 	var appCtx context.Context
+	stopTray := func() {}
+	showWindow := func(ctx context.Context) {
+		if ctx != nil {
+			wailsruntime.WindowUnminimise(ctx)
+			wailsruntime.WindowShow(ctx)
+		}
+		bringNativeWindowToFront()
+	}
 	app := &options.App{
 		Title:            "MusicOps",
 		Width:            1280,
@@ -94,35 +102,38 @@ func Run(opts Options) error {
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: singleInstanceKey(),
 			OnSecondInstanceLaunch: func(data options.SecondInstanceData) {
-				if appCtx != nil {
-					wailsruntime.WindowShow(appCtx)
-				}
+				showWindow(appCtx)
 			},
 		},
 		OnStartup: func(ctx context.Context) {
 			appCtx = ctx
-			// Build the tray menu (labels, brand icon, callbacks). Wails
-			// v2.17.1 exposes no API to install it — see BuildTrayMenu.
-			_ = BuildTrayMenu(TrayActions{
-				Show: func() { wailsruntime.WindowShow(ctx) },
+			trayActions := TrayActions{
+				Show: func() { showWindow(ctx) },
 				OpenInBrowser: func() {
 					wailsruntime.BrowserOpenURL(ctx, handle.URL)
 				},
 				CheckUpdates: func() { checkForUpdates(ctx, logger, handle) },
 				Quit:         func() { wailsruntime.Quit(ctx) },
-			})
-		},
-		OnDomReady: func(ctx context.Context) {
-			// Wails 2.17's Windows backend asks the PE image for icon resource
-			// ID 3 before the app-defined icon can be attached. Correct it once
-			// the HWND exists, with a bounded retry for slow WebView2 startup.
+			}
+			_ = BuildTrayMenu(trayActions)
+			stopTray = startNativeTray(trayActions, logger)
 			go func() {
 				if err := applyNativeWindowIconWithRetry(ctx, applyNativeWindowIcon, 30, 100*time.Millisecond); err != nil {
+					logger.Printf("native window icon startup retry failed: %v", err)
+				}
+			}()
+		},
+		OnDomReady: func(ctx context.Context) {
+			// Re-apply the DPI-matched DIB icon once WebView2 is ready so both
+			// the title-bar corner icon and taskbar button remain crisp.
+			go func() {
+				if err := applyNativeWindowIconWithRetry(ctx, applyNativeWindowIcon, 20, 100*time.Millisecond); err != nil {
 					logger.Printf("native window icon unavailable: %v", err)
 				}
 			}()
 		},
 		OnShutdown: func(ctx context.Context) {
+			stopTray()
 			_ = sup.Stop()
 		},
 	}

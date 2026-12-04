@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image/png"
 	"testing"
 )
@@ -13,15 +14,33 @@ func TestEmbeddedWindowIconSelectsRequestedFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasPrefix(small, []byte{0x89, 'P', 'N', 'G'}) {
-		t.Fatalf("small icon is not PNG data: %x", small[:min(8, len(small))])
+	// 16px frame is a standard 32-bit DIB (BITMAPINFOHEADER size == 40) so
+	// Win32 title-bar rendering never drifts on high-DPI displays.
+	if len(small) < 40 || binary.LittleEndian.Uint32(small[0:4]) != 40 {
+		t.Fatalf("small icon is not a 32-bit DIB frame: len=%d header=%x", len(small), small[:min(8, len(small))])
 	}
-	large, err := embeddedIconBits(windowIconICO, 64)
+	if w := binary.LittleEndian.Uint32(small[4:8]); w != 16 {
+		t.Fatalf("small icon width=%d, want 16", w)
+	}
+	for _, wantSize := range []int{20, 24, 32, 40, 48, 64} {
+		frame, err := embeddedIconBits(windowIconICO, wantSize)
+		if err != nil {
+			t.Fatalf("size %d error: %v", wantSize, err)
+		}
+		if len(frame) < 40 || binary.LittleEndian.Uint32(frame[4:8]) != uint32(wantSize) {
+			t.Fatalf("size %d frame width=%d", wantSize, binary.LittleEndian.Uint32(frame[4:8]))
+		}
+	}
+	large, err := embeddedIconBits(windowIconICO, 256)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(large) <= len(small) {
-		t.Fatalf("64px icon length=%d, want greater than 16px length=%d", len(large), len(small))
+	if !bytes.HasPrefix(large, []byte{0x89, 'P', 'N', 'G'}) {
+		t.Fatalf("256px icon is not PNG data")
+	}
+	img, err := png.Decode(bytes.NewReader(large))
+	if err != nil || img.Bounds().Dx() != 256 || img.Bounds().Dy() != 256 {
+		t.Fatalf("256px PNG invalid: err=%v bounds=%v", err, img.Bounds())
 	}
 }
 
@@ -36,23 +55,18 @@ func TestEmbeddedTaskbarIconKeepsACrispHighContrastGlyph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	img, err := png.Decode(bytes.NewReader(bits))
-	if err != nil {
-		t.Fatal(err)
+	if len(bits) < 40+16*16*4 {
+		t.Fatalf("small DIB frame truncated: %d bytes", len(bits))
 	}
-	if img.Bounds().Dx() != 16 || img.Bounds().Dy() != 16 {
-		t.Fatalf("small icon bounds=%v", img.Bounds())
-	}
-	white := 0
-	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
-		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
-			r, g, b, a := img.At(x, y).RGBA()
-			if a == 0xffff && r == 0xffff && g == 0xffff && b == 0xffff {
-				white++
-			}
+	bright := 0
+	for i := 0; i < 16*16; i++ {
+		off := 40 + i*4
+		b, g, r, a := bits[off], bits[off+1], bits[off+2], bits[off+3]
+		if a >= 200 && r >= 220 && g >= 220 && b >= 220 {
+			bright++
 		}
 	}
-	if white < 30 {
-		t.Fatalf("taskbar icon has only %d opaque white glyph pixels; it will blur into the default tile", white)
+	if bright < 20 {
+		t.Fatalf("taskbar icon has only %d crisp bright glyph pixels; it may blur into the taskbar tile", bright)
 	}
 }

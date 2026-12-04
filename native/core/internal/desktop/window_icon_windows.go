@@ -15,6 +15,7 @@ const (
 	wmSetIcon          = 0x0080
 	iconSmall          = 0
 	iconBig            = 1
+	iconSmall2         = 2
 	imageIcon          = 1
 	smCXIcon           = 11
 	smCYIcon           = 12
@@ -24,30 +25,37 @@ const (
 	lrShared           = 0x00008000
 	idiApplicationIcon = 32512
 	iconResourceVer    = 0x00030000
+	gclpHIcon          = -14
+	gclpHIconSm        = -34
+	swRestore          = 9
+	swpNoSize          = 0x0001
+	swpNoMove          = 0x0002
+	swpNoZOrder        = 0x0004
+	swpNoActivate      = 0x0010
+	swpFrameChanged    = 0x0020
 )
 
 //go:embed assets/musicops.ico
 var windowIconICO []byte
 
 var (
-	windowIconUser32            = windows.NewLazySystemDLL("user32.dll")
-	windowIconKernel32          = windows.NewLazySystemDLL("kernel32.dll")
-	procWindowIconSendMessageW  = windowIconUser32.NewProc("SendMessageW")
-	procWindowIconGetClassNameW = windowIconUser32.NewProc("GetClassNameW")
-	procWindowIconLoadImageW    = windowIconUser32.NewProc("LoadImageW")
-	procWindowIconGetMetric     = windowIconUser32.NewProc("GetSystemMetrics")
-	procWindowIconGetModule     = windowIconKernel32.NewProc("GetModuleHandleW")
-	procWindowIconCreateIcon    = windowIconUser32.NewProc("CreateIconFromResourceEx")
+	windowIconUser32              = windows.NewLazySystemDLL("user32.dll")
+	windowIconKernel32            = windows.NewLazySystemDLL("kernel32.dll")
+	procWindowIconSendMessageW    = windowIconUser32.NewProc("SendMessageW")
+	procWindowIconGetClassNameW   = windowIconUser32.NewProc("GetClassNameW")
+	procWindowIconLoadImageW      = windowIconUser32.NewProc("LoadImageW")
+	procWindowIconGetMetric       = windowIconUser32.NewProc("GetSystemMetrics")
+	procWindowIconGetDpiForWindow = windowIconUser32.NewProc("GetDpiForWindow")
+	procWindowIconSetClassLongPtr = windowIconUser32.NewProc("SetClassLongPtrW")
+	procWindowIconSetWindowPos    = windowIconUser32.NewProc("SetWindowPos")
+	procWindowIconShowWindow      = windowIconUser32.NewProc("ShowWindow")
+	procWindowIconBringToTop      = windowIconUser32.NewProc("BringWindowToTop")
+	procWindowIconSetForeground   = windowIconUser32.NewProc("SetForegroundWindow")
+	procWindowIconGetModule       = windowIconKernel32.NewProc("GetModuleHandleW")
+	procWindowIconCreateIcon      = windowIconUser32.NewProc("CreateIconFromResourceEx")
 )
 
-// applyNativeWindowIcon pins the packaged brand icon to every top-level Wails
-// window owned by this process. Wails 2.17 tries PE resource ID 3 at window
-// creation, while goversioninfo exposes the application icon as
-// IDI_APPLICATION (32512). Relying on the PE icon alone therefore leaves the
-// running window and taskbar with the default icon even though Explorer shows
-// the correct file icon. The embedded ICO is a development-build fallback for
-// executables built without a generated Windows resource.
-func applyNativeWindowIcon() error {
+func findWailsWindows() ([]windows.HWND, error) {
 	processID := windows.GetCurrentProcessId()
 	handles := make([]windows.HWND, 0, 2)
 	callback := windows.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
@@ -59,31 +67,77 @@ func applyNativeWindowIcon() error {
 		return 1
 	})
 	if err := windows.EnumWindows(callback, nil); err != nil {
-		return fmt.Errorf("enumerate MusicOps windows: %w", err)
+		return nil, fmt.Errorf("enumerate MusicOps windows: %w", err)
+	}
+	return handles, nil
+}
+
+// bringNativeWindowToFront restores and activates the Wails top-level window
+// so clicking the tray icon or launching a second instance always brings the
+// app to the foreground.
+func bringNativeWindowToFront() {
+	handles, err := findWailsWindows()
+	if err != nil {
+		return
+	}
+	for _, hwnd := range handles {
+		procWindowIconShowWindow.Call(uintptr(hwnd), swRestore)
+		procWindowIconBringToTop.Call(uintptr(hwnd))
+		procWindowIconSetForeground.Call(uintptr(hwnd))
+	}
+}
+
+func iconPixelSizesForWindow(hwnd windows.HWND) (smallSize, bigSize int) {
+	if procWindowIconGetDpiForWindow.Find() == nil {
+		if dpi, _, _ := procWindowIconGetDpiForWindow.Call(uintptr(hwnd)); dpi >= 96 && dpi <= 480 {
+			smallSize = int((16*dpi + 48) / 96)
+			bigSize = int((32*dpi + 48) / 96)
+			if smallSize < 16 {
+				smallSize = 16
+			}
+			if bigSize < 32 {
+				bigSize = 32
+			}
+			return smallSize, bigSize
+		}
+	}
+	return metric(procWindowIconGetMetric, smCXSmIcon), metric(procWindowIconGetMetric, smCXIcon)
+}
+
+// applyNativeWindowIcon pins the packaged multi-resolution DIB brand icon to
+// every top-level Wails window and its window class (GCLP_HICON / GCLP_HICONSM
+// + WM_SETICON), using the window's exact DPI so neither the title-bar corner
+// icon nor the taskbar button drifts or blurs.
+func applyNativeWindowIcon() error {
+	handles, err := findWailsWindows()
+	if err != nil {
+		return err
 	}
 	if len(handles) == 0 {
 		return fmt.Errorf("MusicOps Wails window is not ready")
 	}
 
 	module, _, _ := procWindowIconGetModule.Call(0)
-	smallWidth := metric(procWindowIconGetMetric, smCXSmIcon)
-	smallHeight := metric(procWindowIconGetMetric, smCYSmIcon)
-	bigWidth := metric(procWindowIconGetMetric, smCXIcon)
-	bigHeight := metric(procWindowIconGetMetric, smCYIcon)
-	small, err := loadWindowIcon(module, smallWidth, smallHeight)
-	if err != nil {
-		return err
-	}
-	large, err := loadWindowIcon(module, bigWidth, bigHeight)
-	if err != nil {
-		return err
-	}
-
-	// Send synchronously off the Wails UI thread. A successful return means
-	// the title bar and taskbar have observed both handles.
 	for _, hwnd := range handles {
+		smallSize, bigSize := iconPixelSizesForWindow(hwnd)
+		small, err := loadWindowIcon(module, smallSize, smallSize)
+		if err != nil {
+			return err
+		}
+		large, err := loadWindowIcon(module, bigSize, bigSize)
+		if err != nil {
+			return err
+		}
+		if procWindowIconSetClassLongPtr.Find() == nil {
+			idxBig := gclpHIcon
+			idxSmall := gclpHIconSm
+			procWindowIconSetClassLongPtr.Call(uintptr(hwnd), uintptr(idxBig), large)
+			procWindowIconSetClassLongPtr.Call(uintptr(hwnd), uintptr(idxSmall), small)
+		}
 		procWindowIconSendMessageW.Call(uintptr(hwnd), wmSetIcon, iconSmall, small)
+		procWindowIconSendMessageW.Call(uintptr(hwnd), wmSetIcon, iconSmall2, small)
 		procWindowIconSendMessageW.Call(uintptr(hwnd), wmSetIcon, iconBig, large)
+		procWindowIconSetWindowPos.Call(uintptr(hwnd), 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
 	}
 	return nil
 }
@@ -102,6 +156,11 @@ func isWailsWindow(hwnd windows.HWND) bool {
 }
 
 func loadWindowIcon(module uintptr, width, height int) (uintptr, error) {
+	// Prefer the embedded multi-resolution DIB ICO first so exact DPI sizes
+	// (16/20/24/32/40/48/64) render pixel-sharp without Win32 scaling drift.
+	if icon, err := loadEmbeddedWindowIcon(width, height); err == nil && icon != 0 {
+		return icon, nil
+	}
 	if module != 0 {
 		icon, _, _ := procWindowIconLoadImageW.Call(
 			module,
@@ -138,9 +197,8 @@ func loadEmbeddedWindowIcon(width, height int) (uintptr, error) {
 	return icon, nil
 }
 
-// embeddedIconBits selects the smallest ICO frame that covers the requested
-// logical size, falling back to the largest frame. Both DIB and PNG ICO frames
-// are accepted by CreateIconFromResourceEx with version 0x00030000.
+// embeddedIconBits selects the exact or smallest ICO frame that covers the
+// requested pixel size, falling back to the largest frame.
 func embeddedIconBits(ico []byte, target int) ([]byte, error) {
 	if len(ico) < 6 || binary.LittleEndian.Uint16(ico[0:2]) != 0 || binary.LittleEndian.Uint16(ico[2:4]) != 1 {
 		return nil, fmt.Errorf("embedded MusicOps icon is not a valid ICO file")
@@ -180,7 +238,6 @@ func embeddedIconBits(ico []byte, target int) ([]byte, error) {
 func metric(proc *windows.LazyProc, index int) int {
 	value, _, _ := proc.Call(uintptr(index))
 	if value == 0 {
-		// A zero dimension would make icon creation choose the wrong frame.
 		switch index {
 		case smCXSmIcon, smCYSmIcon:
 			return 16

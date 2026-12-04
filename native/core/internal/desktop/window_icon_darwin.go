@@ -6,3 +6,5 @@ package desktop
 // Wails uses the bundle icon automatically, so there is no native window icon
 // correction to perform here.
 func applyNativeWindowIcon() error { return nil }
+
+func bringNativeWindowToFront() {}

@@ -139,9 +139,14 @@ func qobuzUpgradeAdmits(plan SearchPlan, fileRes qobuz.FileURLResult) bool {
 		// Any lossless FLAC from Qobuz upgrades a lossy local file (mp3/m4a/etc.).
 		return true
 	}
-	// If the local file is already FLAC, check whether it was transcoded from
-	// a lossy source (marked in COMMENT) or whether Qobuz delivers 24-bit Hi-Res.
+	// If the local file is already FLAC, upgrade only when it was transcoded
+	// from a lossy source (marked in COMMENT) or when Qobuz delivers strictly
+	// higher bit depth (e.g. 24-bit Hi-Res over a 16-bit local FLAC).
+	localBits := 0
 	if local.Path != "" {
+		if tags, err := readFLACTagsPrefix(local.Path); err == nil && tags != nil {
+			localBits = int(tags.StreamInfo.BitsPerSample)
+		}
 		if tags, err := flactags.ReadMetadata(local.Path); err == nil && tags != nil {
 			for _, c := range tags.Raw["COMMENT"] {
 				if strings.Contains(strings.ToLower(c), "lossy") {
@@ -149,6 +154,9 @@ func qobuzUpgradeAdmits(plan SearchPlan, fileRes qobuz.FileURLResult) bool {
 				}
 			}
 		}
+	}
+	if localBits > 0 {
+		return fileRes.BitDepth > localBits
 	}
 	return fileRes.BitDepth >= 24
 }

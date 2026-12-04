@@ -789,9 +789,17 @@ const appJS = `(function () {
   }
   function qobuzCard() {
     var st = qobuzStatus || {};
+    var qOn = !!(st.enabled && st.saved);
     var summary = st.saved ? ((st.enabled ? "已启用（最高优先级）" : "已保存但未启用") + (st.has_token ? " · 已保存 user_auth_token" : " · 已保存账号密码") + (st.user_id ? " · UID " + st.user_id : "")) : "未配置凭据（配置并启用后将作为最高优先级下载源）";
     var fmt = String(st.max_format_id || 27);
-    return '<article><h2>Qobuz 直连下载（最高优先级）</h2><p class="meta">启用并保存有效 Qobuz 凭据后，下载按 <strong>Qobuz 优先 → 四站 PT → 流媒体回退</strong> 执行；仅下载无损/Hi-Res FLAC（拒绝 MP3 与 30 秒试听），凭据加密保存在本机加密库中，不回显。</p>' +
+    var chain = '<div class="priority-chain" aria-label="统一下载优先级">' +
+      '<span class="priority-step' + (qOn ? ' active' : '') + '">① Qobuz 无损/Hi-Res' + (qOn ? ' · 已启用' : '') + '</span>' +
+      '<span class="priority-arrow">→</span>' +
+      '<span class="priority-step">② 四站 PT（按站点开关）</span>' +
+      '<span class="priority-arrow">→</span>' +
+      '<span class="priority-step">③ 其他流媒体回退</span></div>';
+    return '<article><h2>Qobuz 直连下载（最高优先级）</h2>' + chain +
+      '<p class="meta">启用并保存有效 Qobuz 凭据后，单曲与整专逐轨下载均按 <strong>Qobuz 优先 → 四站 PT → 流媒体回退</strong> 执行；仅下载无损/Hi-Res FLAC（拒绝 MP3 与 30 秒试听），凭据加密保存在本机加密库中，不回显。</p>' +
       '<p class="meta">当前：' + escapeText(summary) + '</p>' +
       '<label><input type="checkbox" id="qobuz-enabled"' + (st.enabled ? " checked" : "") + '> 启用 Qobuz 最高优先级下载</label>' +
       '<label>最高音质档位<select id="qobuz-format">' +
@@ -803,7 +811,7 @@ const appJS = `(function () {
       '<label>User ID（可选）<input type="text" id="qobuz-user-id" value="' + escapeText(st.user_id || "") + '" autocomplete="off" placeholder="如 16136588"></label>' +
       '<label>邮箱（可选回退登录）<input type="text" id="qobuz-email" autocomplete="off" placeholder="留空保留已保存值"></label>' +
       '<label>密码（可选，留空保留）<input type="password" id="qobuz-password" autocomplete="off"></label>' +
-      '<p><button type="button" id="save-qobuz" class="primary">保存 Qobuz</button> <button type="button" id="test-qobuz">测试连接</button></p><p id="qobuz-result" class="meta"></p></article>';
+      '<p class="action-row"><button type="button" id="save-qobuz" class="primary">保存 Qobuz</button> <button type="button" id="test-qobuz">测试连接</button>' + (st.saved ? ' <button type="button" id="clear-qobuz" class="danger">清除凭据</button>' : '') + '</p><p id="qobuz-result" class="meta"></p></article>';
   }
   async function saveQobuz() {
     var result = document.getElementById("qobuz-result");
@@ -997,6 +1005,19 @@ const appJS = `(function () {
     if (saveQobuzButton) saveQobuzButton.addEventListener("click", saveQobuz);
     var testQobuzButton = document.getElementById("test-qobuz");
     if (testQobuzButton) testQobuzButton.addEventListener("click", testQobuz);
+    var clearQobuzButton = document.getElementById("clear-qobuz");
+    if (clearQobuzButton) clearQobuzButton.addEventListener("click", async function () {
+      if (!window.confirm("确定清除已保存的 Qobuz 凭据并停用 Qobuz 最高优先级下载吗？")) return;
+      var result = document.getElementById("qobuz-result");
+      try {
+        var resp = await fetch("/v1/settings/streaming/qobuz", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({clear: true})});
+        var body = await resp.json();
+        if (result) result.textContent = (resp.ok && body && body.ok) ? "已清除 Qobuz 凭据。" : "清除失败。";
+        load(true);
+      } catch (err) {
+        if (result) result.textContent = "清除中断：" + err.message;
+      }
+    });
     var saveSolverButton = document.getElementById("save-solver");
     if (saveSolverButton) saveSolverButton.addEventListener("click", saveSolver);
     var testSolverButton = document.getElementById("test-solver");

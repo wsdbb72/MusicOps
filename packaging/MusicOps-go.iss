@@ -21,6 +21,7 @@
 AppId={#AppIdentity}
 AppName=MusicOps
 AppVersion={#AppVersion}
+ChangesAssociations=yes
 AppPublisher=wsdbb72
 AppPublisherURL=https://github.com/wsdbb72/MusicOps
 AppSupportURL=https://github.com/wsdbb72/MusicOps/issues
@@ -98,8 +99,8 @@ Source: "{#BundleDir}\tools\FFmpeg-README.txt"; DestDir: "{app}\tools"; Flags: i
 Source: "{#BundleDir}\tools\services\*"; DestDir: "{app}\tools\services"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
-Name: "{group}\MusicOps"; Filename: "{app}\MusicOps.exe"; Parameters: "--profile ""{app}\profile"""; WorkingDir: "{app}"
-Name: "{autodesktop}\MusicOps"; Filename: "{app}\MusicOps.exe"; Parameters: "--profile ""{app}\profile"""; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\MusicOps"; Filename: "{app}\MusicOps.exe"; Parameters: "--profile ""{app}\profile"""; WorkingDir: "{app}"; AppUserModelID: "{#AppIdentity}"
+Name: "{autodesktop}\MusicOps"; Filename: "{app}\MusicOps.exe"; Parameters: "--profile ""{app}\profile"""; WorkingDir: "{app}"; AppUserModelID: "{#AppIdentity}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\MusicOps.exe"; Parameters: "--profile ""{app}\profile"""; Description: "{cm:LaunchProgram,MusicOps}"; Flags: nowait postinstall skipifsilent

@@ -663,14 +663,14 @@ const appJS = `(function () {
   }
   function renderSearch() {
     setStatus("", "");
-    var html = '<div class="cards"><article><form id="search-form"><h2>提交检索任务</h2>' +
-      '<p class="meta">按统一下载优先级（Qobuz → 已启用的 PT 站 → 流媒体回退）检索并入库。下载源配置请前往顶部「下载源」。</p>' +
-      '<label>检索关键词<input type="text" id="search-query" placeholder="艺人 + 曲名或专辑名" required></label>' +
-      '<label>期望标题<input type="text" id="search-title" required></label>' +
-      '<label>期望艺人<input type="text" id="search-artist"></label>' +
-      '<label>场景<select id="search-scene"><option value="playlist">歌单</option><option value="upgrade">音质升级</option><option value="fill">补缺</option><option value="expand">扩展</option></select></label>' +
+    var html = '<div class="cards"><article><form id="search-form"><h2>快速检索入库</h2>' +
+      '<p class="meta">输入曲名或专辑名，按统一下载优先级（Qobuz → 已启用的 PT 站 → 流媒体回退）检索并入库。</p>' +
+      '<label>检索关键词<input type="text" id="search-query" placeholder="例如：周杰伦 晴天 或 专辑名" required></label>' +
+      '<label>期望标题（留空默认同关键词）<input type="text" id="search-title" placeholder="曲名或专辑名"></label>' +
+      '<label>期望艺人（可选）<input type="text" id="search-artist" placeholder="歌手名"></label>' +
+      '<label>入库类型<select id="search-scene"><option value="upgrade">单曲 / 专辑无损入库（推荐）</option><option value="expand">整专扩展</option><option value="fill">专辑补缺</option><option value="playlist">歌单指定曲目 ID</option></select></label>' +
+      '<details class="advanced-fold"><summary>高级选项（来源曲目 ID / 已存歌单 / 站点范围 / 身份证据 / 临时 Cookie）</summary><div class="advanced-fold-body">' +
       '<label>来源曲目 ID（歌单场景，逗号分隔）<input type="text" id="search-tracks" placeholder="例如 186016"></label>' +
-      '<details class="advanced-fold"><summary>高级选项（已存歌单 / 站点范围 / 身份证据 / 临时 Cookie）</summary><div class="advanced-fold-body">' +
       '<label>已存歌单（歌单场景：回退时读该歌单文件）<select id="search-playlist"><option value="">不使用已存歌单</option>' + playlistRows.map(function (row) { return '<option value="' + escapeText(row.id) + '">' + escapeText((row.name || row.id) + "（" + row.track_count + " 首）") + "</option>"; }).join("") + '</select></label>' +
       '<label>流媒体回退<select id="search-streaming"><option value="">跟随下载源设置</option><option value="true">开</option><option value="false">关</option></select></label>' +
       '<fieldset><legend>检索站点（与下载源的全局允许列表取交集）</legend><span id="search-sites"></span></fieldset>' +
@@ -700,8 +700,8 @@ const appJS = `(function () {
     event.preventDefault();
     if (loading) return;
     var query = document.getElementById("search-query").value.trim();
-    var title = document.getElementById("search-title").value.trim();
-    if (!query || !title) { setStatus("fail", "检索关键词和期望标题都要填。"); return; }
+    var title = document.getElementById("search-title").value.trim() || query;
+    if (!query) { setStatus("fail", "先填写检索关键词。"); return; }
     var confirmed = document.getElementById("search-identity-confirmed").checked;
     var tracklist = document.getElementById("search-identity-tracklist").checked;
     if (confirmed && !tracklist) { setStatus("fail", "确认身份前须先核对曲目清单。"); return; }
@@ -735,7 +735,7 @@ const appJS = `(function () {
         setStatus("fail", "提交失败。" + (result && result.code ? "（" + result.code + "）" : ""));
         return;
       }
-      view = "queue";
+      view = "tasks";
       await reloadThen("ok", "已提交搜索，任务 " + jobID + "。");
     } catch (err) {
       setStatus("fail", "提交中断。");
@@ -881,9 +881,11 @@ const appJS = `(function () {
   }
   function userEditingForm() {
     var el = document.activeElement;
-    if (!el) return false;
-    var tag = (el.tagName || "").toUpperCase();
-    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    if (el) {
+      var tag = (el.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+    }
+    return !!document.querySelector(".advanced-fold[open], .composer-group[open]");
   }
   async function saveQobuz() {
     var btn = document.getElementById("save-qobuz");
@@ -1025,9 +1027,9 @@ const appJS = `(function () {
       return '<div class="saved-playlist"><div><strong>' + escapeText(row.name || row.playlist_id) + '</strong><span>每 ' + escapeText(row.interval_hours) + ' 小时 · ' + (row.paused ? '已暂停' : row.next_check ? '下次检查 ' + escapeText(new Date(row.next_check).toLocaleString()) : '等待检查') + (row.last_result ? ' · ' + escapeText(row.last_result) : '') + '</span></div><div class="inline-actions"><button type="button" data-sub-check="' + escapeText(row.playlist_id) + '">立即检查</button><button type="button" data-sub-pause="' + escapeText(row.playlist_id) + '" data-paused="' + (row.paused ? "1" : "0") + '">' + (row.paused ? "恢复" : "暂停") + '</button><button type="button" data-sub-delete="' + escapeText(row.playlist_id) + '" class="quiet">删除</button></div></div>';
     }).join("");
     return '<div class="composer-grid"><section class="composer-section composer-section-primary"><div class="section-heading"><div><h2>从平台导入</h2><p class="section-copy">读取公开歌单的曲目信息，再把缺歌和目标专辑送进后台流水线。</p></div><span class="section-badge">自动处理</span></div>' +
-      '<div class="field-grid"><label>平台<select id="remote-platform"><option value="netease">网易云音乐</option><option value="kugou">酷狗</option><option value="qishui">汽水</option><option value="migu">咪咕</option><option value="applemusic">Apple Music</option><option value="spotify">Spotify</option><option value="youtube">YouTube</option><option value="qqmusic">QQ 音乐</option><option value="kuwo">酷我</option></select></label><label>歌单链接或 ID<input type="text" id="remote-playlist-id" placeholder="粘贴歌单链接，或直接填 ID"></label></div>' +
-      '<label>本机测试地址（可选）<input type="text" id="remote-base" placeholder="留空访问平台公开接口"></label>' +
-      '<div class="option-grid composer-options"><label><input type="checkbox" id="playlist-enqueue" checked> 拉取后直接创建入库任务</label><label><input type="checkbox" id="playlist-album" checked> 同时补全缺失的整张专辑</label><label>入库范围<select id="playlist-mode"><option value="all">全部曲目</option><option value="pick">先选择部分曲目</option></select></label></div>' +
+      '<div class="field-grid"><label>平台（粘贴链接自动识别）<select id="remote-platform"><option value="netease">网易云音乐</option><option value="kugou">酷狗</option><option value="qishui">汽水</option><option value="migu">咪咕</option><option value="applemusic">Apple Music</option><option value="spotify">Spotify</option><option value="youtube">YouTube</option><option value="qqmusic">QQ 音乐</option><option value="kuwo">酷我</option></select></label><label>歌单链接或 ID<input type="text" id="remote-playlist-id" placeholder="直接粘贴任意平台公开歌单链接或 ID"></label></div>' +
+      '<div class="option-grid composer-options"><label><input type="checkbox" id="playlist-enqueue" checked> 拉取后直接创建入库任务</label><label><input type="checkbox" id="playlist-auto-subscribe" checked> 同时开启周期自动订阅</label><label><input type="checkbox" id="playlist-album" checked> 同时补全缺失的整张专辑</label><label>入库范围<select id="playlist-mode"><option value="all">全部曲目</option><option value="pick">先选择部分曲目</option></select></label></div>' +
+      '<details class="advanced-fold"><summary>调试选项</summary><div class="advanced-fold-body"><label>本机测试地址（留空访问公开接口）<input type="text" id="remote-base" placeholder="留空访问平台公开接口"></label></div></details>' +
       '<div class="action-row"><button type="button" id="fetch-playlist" class="primary">拉取并创建入库任务</button><span class="form-note">不会直接打开歌单文件里的链接</span></div><p id="playlist-fetch-result" class="meta" aria-live="polite"></p><div id="playlist-pick"></div></section>' +
       '<section class="composer-section"><div class="section-heading"><div><h2>已存歌单</h2><p class="section-copy">' + (playlistRows.length ? '可在检索页作为流媒体回退来源。' : '还没有已存歌单。') + '</p></div><span class="section-count">' + displayNumber(playlistRows.length) + '</span></div><div class="saved-list">' + (saved || '<div class="inline-empty">保存歌单后会显示在这里。</div>') + '</div></section>' +
       '<details class="composer-group"><summary><span><strong>导入文件或文本</strong><small>M3U、CSV、JSON、TSV、TXT 或 XLSX</small></span><span class="summary-disclosure" aria-hidden="true"></span></summary><div class="composer-group-body"><div class="field-grid"><label>歌单名称<input type="text" id="playlist-name" placeholder="留空使用文件里的名称"></label><label>文本顺序<select id="playlist-order"><option value="artist-title">歌手 - 歌名</option><option value="title-artist">歌名 - 歌手</option></select></label></div><label>上传文件<input type="file" id="playlist-file" accept=".m3u,.m3u8,.json,.csv,.tsv,.txt,.xlsx"></label><label>或粘贴内容<textarea id="playlist-content" rows="4" placeholder="歌手 - 歌名，或带表头的 CSV / JSON"></textarea></label><div class="action-row"><button type="button" id="save-playlist" class="primary">保存歌单</button></div></div></details>' +
@@ -1136,6 +1138,22 @@ const appJS = `(function () {
       });
     }
     var savePlaylistButton = document.getElementById("save-playlist");
+    var remoteInput = document.getElementById("remote-playlist-id");
+    var remotePlatform = document.getElementById("remote-platform");
+    if (remoteInput && remotePlatform) {
+      remoteInput.addEventListener("input", function () {
+        var v = remoteInput.value.toLowerCase();
+        if (v.indexOf("music.163.com") >= 0 || v.indexOf("163cn.tv") >= 0) remotePlatform.value = "netease";
+        else if (v.indexOf("y.qq.com") >= 0 || v.indexOf("qq.com") >= 0) remotePlatform.value = "qqmusic";
+        else if (v.indexOf("spotify.com") >= 0) remotePlatform.value = "spotify";
+        else if (v.indexOf("music.apple.com") >= 0) remotePlatform.value = "applemusic";
+        else if (v.indexOf("youtube.com") >= 0 || v.indexOf("youtu.be") >= 0) remotePlatform.value = "youtube";
+        else if (v.indexOf("kugou.com") >= 0) remotePlatform.value = "kugou";
+        else if (v.indexOf("kuwo.cn") >= 0) remotePlatform.value = "kuwo";
+        else if (v.indexOf("qishui") >= 0 || v.indexOf("douyin") >= 0) remotePlatform.value = "qishui";
+        else if (v.indexOf("migu.cn") >= 0) remotePlatform.value = "migu";
+      });
+    }
     if (savePlaylistButton) savePlaylistButton.addEventListener("click", savePlaylist);
     var locatePlaylistButton = document.getElementById("locate-playlist");
     if (locatePlaylistButton) locatePlaylistButton.addEventListener("click", locatePlaylist);
@@ -1719,9 +1737,10 @@ const appJS = `(function () {
     }, 1000);
     try {
       var enqueue = document.getElementById("playlist-enqueue");
+      var autoSub = document.getElementById("playlist-auto-subscribe");
       var modeBox = document.getElementById("playlist-mode");
       var mode = modeBox ? modeBox.value : "all";
-      var payload = {platform: document.getElementById("remote-platform").value, playlist_id: id, save: true, subscribe: true, enqueue: !!(enqueue && enqueue.checked), mode: mode};
+      var payload = {platform: document.getElementById("remote-platform").value, playlist_id: id, save: true, subscribe: autoSub ? !!autoSub.checked : true, enqueue: !!(enqueue && enqueue.checked), mode: mode};
       var base = document.getElementById("remote-base");
       if (base && base.value.trim()) payload.base_url = base.value.trim();
       var body = await postSetting("/v1/playlists/fetch", payload);
@@ -1954,6 +1973,7 @@ const appJS = `(function () {
       '<label><input type="checkbox" id="auto-maintenance-scrape"' + (auto.scrape ? " checked" : "") + '> 刮削补齐</label>' +
       '<label><input type="checkbox" id="auto-maintenance-dedupe"' + (auto.dedupe ? " checked" : "") + '> 最佳音质去重</label>' +
       '<label><input type="checkbox" id="auto-maintenance-upgrade"' + (auto.upgrade ? " checked" : "") + '> 音质升级</label>' +
+      '<label><input type="checkbox" id="auto-maintenance-upgrade-hires"' + (auto.upgrade_hires !== false ? " checked" : "") + '> 16-bit 追升 Hi-Res</label>' +
       '<label><input type="checkbox" id="auto-maintenance-expand"' + (auto.expand ? " checked" : "") + '> 单曲补整专</label>' +
       '<label>周期（小时）<input type="text" id="auto-maintenance-hours" value="' + escapeText(auto.interval_hours || 6) + '"></label></div>' +
       '<div class="action-row"><button type="button" id="save-auto-maintenance" class="primary">保存设置</button><button type="button" id="run-auto-maintenance">立即维护全库</button><button type="button" id="run-library-upgrade-now">一键升级全库音质</button><button type="button" id="run-library-expand-now">一键补齐单曲所属专辑</button><button type="button" id="run-library-scrape-now">一键全库刮削（标签·歌手·专辑·封面·歌词）</button><button type="button" id="stop-auto-maintenance" class="quiet">停止</button></div><p id="auto-maintenance-result" class="meta"></p></article>';
@@ -2389,6 +2409,7 @@ const appJS = `(function () {
         scrape: document.getElementById("auto-maintenance-scrape").checked,
         dedupe: document.getElementById("auto-maintenance-dedupe").checked,
         upgrade: document.getElementById("auto-maintenance-upgrade").checked,
+        upgrade_hires: !!(document.getElementById("auto-maintenance-upgrade-hires") && document.getElementById("auto-maintenance-upgrade-hires").checked),
         expand: document.getElementById("auto-maintenance-expand").checked,
         interval_hours: parseInt(document.getElementById("auto-maintenance-hours").value, 10) || 6
       })});

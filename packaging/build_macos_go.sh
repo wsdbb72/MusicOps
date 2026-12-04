@@ -98,6 +98,12 @@ LDFLAGS="-s -w -X github.com/wsdbb72/MusicOps/native/core/internal/version.Versi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cd "$ROOT/native/core"
+export GOPROXY="${GOPROXY:-https://proxy.golang.org,direct}"
+for attempt in 1 2 3; do
+  if go mod download; then break; fi
+  [ "$attempt" -lt 3 ] || die "go mod download failed after 3 attempts"
+  sleep $((attempt * 5))
+done
 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o "$CORE" ./cmd/musicops
 # Wails v2 only compiles the real desktop shell with the production tag;
 # without it the binary embeds a stub that fails at launch ("Wails

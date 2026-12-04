@@ -70,13 +70,22 @@ type libraryAutomationSettings struct {
 	Scrape        bool  `json:"scrape"`
 	Dedupe        bool  `json:"dedupe"`
 	Upgrade       bool  `json:"upgrade"`
+	UpgradeHiRes  *bool `json:"upgrade_hires,omitempty"`
 	Expand        bool  `json:"expand"`
 	IntervalHours int   `json:"interval_hours"`
 	UpdatedNS     int64 `json:"updated_ns,omitempty"`
 }
 
+func (s libraryAutomationSettings) upgradeHiResEnabled() bool {
+	if s.UpgradeHiRes == nil {
+		return true
+	}
+	return *s.UpgradeHiRes
+}
+
 func defaultLibraryAutomationSettings() libraryAutomationSettings {
-	return libraryAutomationSettings{Enabled: true, Scrape: true, Dedupe: true, Upgrade: true, Expand: true, IntervalHours: 6}
+	hiRes := true
+	return libraryAutomationSettings{Enabled: true, Scrape: true, Dedupe: true, Upgrade: true, UpgradeHiRes: &hiRes, Expand: true, IntervalHours: 6}
 }
 
 func (a *App) loadLibraryAutomationSettings() (libraryAutomationSettings, error) {
@@ -769,11 +778,12 @@ type libraryAutomationScanInput struct {
 }
 
 type libraryAutomationScanResult struct {
-	input  libraryAutomationScanInput
-	entry  cachedLibraryScan
-	ok     bool
-	reused bool
-	err    error
+	input   libraryAutomationScanInput
+	entry   cachedLibraryScan
+	ok      bool
+	reused  bool
+	missing bool
+	err     error
 }
 
 func scanAutomationFile(ctx context.Context, input libraryAutomationScanInput) libraryAutomationScanResult {
@@ -784,6 +794,10 @@ func scanAutomationFile(ctx context.Context, input libraryAutomationScanInput) l
 	}
 	info, err := os.Stat(input.path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			result.missing = true
+			return result
+		}
 		result.err = fmt.Errorf("%s: 文件状态读取失败: %w", filepath.Base(input.path), err)
 		return result
 	}
@@ -810,23 +824,43 @@ func scanAutomationFile(ctx context.Context, input libraryAutomationScanInput) l
 	if strings.EqualFold(filepath.Ext(input.path), ".flac") {
 		tags, readErr := readFLACTagsPrefix(input.path)
 		if readErr != nil {
-			result.err = fmt.Errorf("%s: 标签读取失败: %w", filepath.Base(input.path), readErr)
-			return result
+			// Fallback to generic audio probing for misnamed lossy files carrying
+			// a .flac extension so they enter the lossless upgrade pool cleanly
+			// instead of failing every automation pass.
+			if genericInfo, probeErr := probeGenericAudio(ctx, input.path); probeErr == nil && genericInfo.Codec != "" {
+				entry.NeedsCatalog = maintenanceNeedsGenericTags(genericInfo)
+				entry.NeedsArtwork = maintenanceMissingSidecars(input.path)
+				entry.Codec = "flac-lossy"
+				if isLossyUpgradeSource(genericInfo.Codec) {
+					entry.Codec = genericInfo.Codec
+				}
+				entry.Duration = genericInfo.Duration
+				entry.Artist = genericInfo.Artist
+				entry.AlbumArtist = genericInfo.AlbumArtist
+				entry.Album = genericInfo.Album
+				entry.Title = genericInfo.Title
+				entry.Artists = splitPlaylistArtists(firstNonEmpty(genericInfo.Artist, genericInfo.AlbumArtist))
+				entry.MetadataVersion = libraryAutomationMetadataVersion
+			} else {
+				result.err = fmt.Errorf("%s: 标签读取失败: %w", filepath.Base(input.path), readErr)
+				return result
+			}
+		} else {
+			entry.NeedsCatalog = maintenanceNeedsCatalogTags(tags)
+			entry.NeedsArtwork = maintenanceMissingArtwork(input.path, tags)
+			entry.Codec = "flac"
+			if isLossyFLACProvenance(firstTagValue(tags.Raw, "COMMENT")) {
+				entry.Codec = "flac-lossy"
+			}
+			entry.Duration, _ = flacDuration(tags.StreamInfo)
+			entry.Artist = strings.TrimSpace(tags.Artist)
+			entry.AlbumArtist = strings.TrimSpace(tags.AlbumArtist)
+			entry.Artists = append([]string(nil), tags.Artists...)
+			entry.Album = strings.TrimSpace(tags.Album)
+			entry.Title = strings.TrimSpace(tags.Title)
+			entry.TrackTotal = flacTrackTotal(tags)
+			entry.MetadataVersion = libraryAutomationMetadataVersion
 		}
-		entry.NeedsCatalog = maintenanceNeedsCatalogTags(tags)
-		entry.NeedsArtwork = maintenanceMissingArtwork(input.path, tags)
-		entry.Codec = "flac"
-		if isLossyFLACProvenance(firstTagValue(tags.Raw, "COMMENT")) {
-			entry.Codec = "flac-lossy"
-		}
-		entry.Duration, _ = flacDuration(tags.StreamInfo)
-		entry.Artist = strings.TrimSpace(tags.Artist)
-		entry.AlbumArtist = strings.TrimSpace(tags.AlbumArtist)
-		entry.Artists = append([]string(nil), tags.Artists...)
-		entry.Album = strings.TrimSpace(tags.Album)
-		entry.Title = strings.TrimSpace(tags.Title)
-		entry.TrackTotal = flacTrackTotal(tags)
-		entry.MetadataVersion = libraryAutomationMetadataVersion
 	} else {
 		genericInfo, probeErr := probeGenericAudio(ctx, input.path)
 		if probeErr != nil {
@@ -929,6 +963,9 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 			if result.reused {
 				reused++
 			}
+		} else if result.missing {
+			delete(nextCache.Files, result.input.key)
+			state.update(func(report *libraryAutomationReport) { report.IndexedPruned++ })
 		} else {
 			delete(nextCache.Files, result.input.key)
 			failed++
@@ -2346,6 +2383,7 @@ func (a *App) saveLibraryAutomationHandler(w http.ResponseWriter, r *http.Reques
 		Scrape        *bool `json:"scrape"`
 		Dedupe        *bool `json:"dedupe"`
 		Upgrade       *bool `json:"upgrade"`
+		UpgradeHiRes  *bool `json:"upgrade_hires"`
 		Expand        *bool `json:"expand"`
 		IntervalHours *int  `json:"interval_hours"`
 	}
@@ -2369,6 +2407,10 @@ func (a *App) saveLibraryAutomationHandler(w http.ResponseWriter, r *http.Reques
 	}
 	if body.Upgrade != nil {
 		settings.Upgrade = *body.Upgrade
+	}
+	if body.UpgradeHiRes != nil {
+		v := *body.UpgradeHiRes
+		settings.UpgradeHiRes = &v
 	}
 	if body.Expand != nil {
 		settings.Expand = *body.Expand

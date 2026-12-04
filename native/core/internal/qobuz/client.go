@@ -65,13 +65,14 @@ type Credentials struct {
 // Config configures a Qobuz API client. All fields are optional and default to
 // official Qobuz endpoints.
 type Config struct {
-	WebBaseURL string
-	APIBaseURL string
-	UserAgent  string
-	HTTPClient *http.Client
-	Now        func() time.Time
-	AppID      string
-	AppSecrets []string
+	WebBaseURL         string
+	APIBaseURL         string
+	UserAgent          string
+	HTTPClient         *http.Client
+	DownloadHTTPClient *http.Client
+	Now                func() time.Time
+	AppID              string
+	AppSecrets         []string
 }
 
 // Track is a normalized search result item returned by Qobuz track/search.
@@ -129,11 +130,12 @@ type VerifyResult struct {
 
 // Client talks to Qobuz's web bundle and JSON API.
 type Client struct {
-	webBase   string
-	apiBase   string
-	userAgent string
-	http      *http.Client
-	now       func() time.Time
+	webBase      string
+	apiBase      string
+	userAgent    string
+	http         *http.Client
+	downloadHTTP *http.Client
+	now          func() time.Time
 
 	mu           sync.Mutex
 	appID        string
@@ -158,20 +160,33 @@ func NewClient(cfg Config) *Client {
 	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 45 * time.Second}
+		httpClient = &http.Client{Timeout: 35 * time.Second}
+	}
+	downloadClient := cfg.DownloadHTTPClient
+	if downloadClient == nil {
+		if cfg.HTTPClient != nil {
+			// Reuse caller's custom transport (e.g. httptest or proxy) without
+			// capping large Hi-Res FLAC body transfers to a short total timeout.
+			cloned := *cfg.HTTPClient
+			cloned.Timeout = 10 * time.Minute
+			downloadClient = &cloned
+		} else {
+			downloadClient = &http.Client{Timeout: 10 * time.Minute}
+		}
 	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
 	return &Client{
-		webBase:    webBase,
-		apiBase:    apiBase,
-		userAgent:  ua,
-		http:       httpClient,
-		now:        nowFn,
-		appID:      strings.TrimSpace(cfg.AppID),
-		appSecrets: append([]string(nil), cfg.AppSecrets...),
+		webBase:      webBase,
+		apiBase:      apiBase,
+		userAgent:    ua,
+		http:         httpClient,
+		downloadHTTP: downloadClient,
+		now:          nowFn,
+		appID:        strings.TrimSpace(cfg.AppID),
+		appSecrets:   append([]string(nil), cfg.AppSecrets...),
 	}
 }
 
@@ -491,6 +506,7 @@ func (c *Client) GetFileURL(ctx context.Context, token, trackID string, formatID
 	}
 
 	var lastErr error
+	allBadRequest := len(candidates) > 0
 	for _, secret := range candidates {
 		res, status, err := c.getFileURLWithSecret(ctx, appID, token, trackID, formatID, secret)
 		if err == nil {
@@ -504,7 +520,36 @@ func (c *Client) GetFileURL(ctx context.Context, token, trackID string, formatID
 		if status == http.StatusBadRequest {
 			continue
 		}
+		allBadRequest = false
 		return FileURLResult{}, err
+	}
+	// If every cached signing secret returned HTTP 400 and the bundle came from
+	// play.qobuz.com, force-refresh bundle.js once to self-heal rotated secrets.
+	c.mu.Lock()
+	canRefresh := allBadRequest && !c.fetchedAt.IsZero()
+	if canRefresh {
+		c.appID = ""
+		c.appSecrets = nil
+		c.activeSecret = ""
+		c.fetchedAt = time.Time{}
+	}
+	c.mu.Unlock()
+	if canRefresh {
+		if newAppID, newSecrets, refErr := c.EnsureAppBundle(ctx); refErr == nil {
+			for _, secret := range newSecrets {
+				res, status, err := c.getFileURLWithSecret(ctx, newAppID, token, trackID, formatID, secret)
+				if err == nil {
+					c.mu.Lock()
+					c.activeSecret = secret
+					c.mu.Unlock()
+					return res, nil
+				}
+				lastErr = err
+				if status != http.StatusBadRequest {
+					return FileURLResult{}, err
+				}
+			}
+		}
 	}
 	if lastErr == nil {
 		lastErr = ErrBundleParse
@@ -578,7 +623,11 @@ func (c *Client) DownloadAudio(ctx context.Context, fileURL string, maxBytes int
 		return nil, err
 	}
 	req.Header.Set("User-Agent", c.userAgent)
-	resp, err := c.http.Do(req)
+	dlClient := c.downloadHTTP
+	if dlClient == nil {
+		dlClient = c.http
+	}
+	resp, err := dlClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

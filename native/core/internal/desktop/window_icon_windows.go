@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"fmt"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -41,6 +42,7 @@ var windowIconICO []byte
 var (
 	windowIconUser32              = windows.NewLazySystemDLL("user32.dll")
 	windowIconKernel32            = windows.NewLazySystemDLL("kernel32.dll")
+	windowIconShell32             = windows.NewLazySystemDLL("shell32.dll")
 	procWindowIconSendMessageW    = windowIconUser32.NewProc("SendMessageW")
 	procWindowIconGetClassNameW   = windowIconUser32.NewProc("GetClassNameW")
 	procWindowIconLoadImageW      = windowIconUser32.NewProc("LoadImageW")
@@ -53,7 +55,25 @@ var (
 	procWindowIconSetForeground   = windowIconUser32.NewProc("SetForegroundWindow")
 	procWindowIconGetModule       = windowIconKernel32.NewProc("GetModuleHandleW")
 	procWindowIconCreateIcon      = windowIconUser32.NewProc("CreateIconFromResourceEx")
+	procSetAppUserModelID         = windowIconShell32.NewProc("SetCurrentProcessExplicitAppUserModelID")
 )
+
+var (
+	cachedIconMu    sync.Mutex
+	cachedIconCache = map[int]uintptr{}
+	appIDOnce       sync.Once
+)
+
+func ensureWindowsAppUserModelID() {
+	appIDOnce.Do(func() {
+		if procSetAppUserModelID.Find() != nil {
+			return
+		}
+		if id, err := windows.UTF16PtrFromString("MusicOps.Desktop"); err == nil {
+			procSetAppUserModelID.Call(uintptr(unsafe.Pointer(id)))
+		}
+	})
+}
 
 func findWailsWindows() ([]windows.HWND, error) {
 	processID := windows.GetCurrentProcessId()
@@ -109,6 +129,7 @@ func iconPixelSizesForWindow(hwnd windows.HWND) (smallSize, bigSize int) {
 // + WM_SETICON), using the window's exact DPI so neither the title-bar corner
 // icon nor the taskbar button drifts or blurs.
 func applyNativeWindowIcon() error {
+	ensureWindowsAppUserModelID()
 	handles, err := findWailsWindows()
 	if err != nil {
 		return err
@@ -156,9 +177,18 @@ func isWailsWindow(hwnd windows.HWND) bool {
 }
 
 func loadWindowIcon(module uintptr, width, height int) (uintptr, error) {
+	cachedIconMu.Lock()
+	if cached, ok := cachedIconCache[width]; ok && cached != 0 {
+		cachedIconMu.Unlock()
+		return cached, nil
+	}
+	cachedIconMu.Unlock()
 	// Prefer the embedded multi-resolution DIB ICO first so exact DPI sizes
 	// (16/20/24/32/40/48/64) render pixel-sharp without Win32 scaling drift.
 	if icon, err := loadEmbeddedWindowIcon(width, height); err == nil && icon != 0 {
+		cachedIconMu.Lock()
+		cachedIconCache[width] = icon
+		cachedIconMu.Unlock()
 		return icon, nil
 	}
 	if module != 0 {
@@ -171,6 +201,9 @@ func loadWindowIcon(module uintptr, width, height int) (uintptr, error) {
 			lrDefaultColor|lrShared,
 		)
 		if icon != 0 {
+			cachedIconMu.Lock()
+			cachedIconCache[width] = icon
+			cachedIconMu.Unlock()
 			return icon, nil
 		}
 	}

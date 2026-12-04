@@ -268,6 +268,9 @@ func (t *nativeTray) showContextMenu() {
 		t.hwnd,
 		0,
 	)
+	// Win32 KB135788: post WM_NULL after TrackPopupMenu so clicking outside the
+	// menu always dismisses it reliably on subsequent invocations.
+	procPostMessageW.Call(t.hwnd, 0, 0, 0)
 	switch cmd {
 	case trayCmdShow:
 		if t.actions.Show != nil {

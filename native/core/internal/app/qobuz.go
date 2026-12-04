@@ -21,9 +21,13 @@ func (a *App) qobuzClientFor() *qobuz.Client {
 	a.qobuzClientMu.Lock()
 	defer a.qobuzClientMu.Unlock()
 	if a.qobuzClient == nil {
+		// Use http.DefaultTransport (wrapped by netproxy.Install) so Qobuz
+		// always honors dynamic outbound proxy settings, while decoupling
+		// metadata API timeout from large Hi-Res FLAC stream downloads.
 		a.qobuzClient = qobuz.NewClient(qobuz.Config{
-			HTTPClient: &http.Client{Timeout: 60 * time.Second},
-			Now:        a.now,
+			HTTPClient:         &http.Client{Timeout: 35 * time.Second},
+			DownloadHTTPClient: &http.Client{Timeout: 10 * time.Minute},
+			Now:                a.now,
 		})
 	}
 	return a.qobuzClient
@@ -42,7 +46,7 @@ func (a *App) shouldTryQobuzPriority(job workflow.Job, plan SearchPlan) bool {
 		return true
 	}
 	switch job.Scene {
-	case "playlist", "fill", "upgrade":
+	case "playlist", "fill", "upgrade", "expand":
 		return true
 	default:
 		return false
@@ -161,6 +165,36 @@ func qobuzUpgradeAdmits(plan SearchPlan, fileRes qobuz.FileURLResult) bool {
 	return fileRes.BitDepth >= 24
 }
 
+func (a *App) qobuzUpgradeAdmitsWithSettings(plan SearchPlan, fileRes qobuz.FileURLResult) bool {
+	if !qobuzUpgradeAdmits(plan, fileRes) {
+		return false
+	}
+	if plan.Scene != "upgrade" || len(plan.LibraryTracks) == 0 {
+		return true
+	}
+	local := plan.LibraryTracks[0]
+	codec := strings.ToLower(strings.TrimSpace(local.Codec))
+	if codec == "" {
+		codec = strings.ToLower(strings.TrimPrefix(filepath.Ext(local.Path), "."))
+	}
+	if codec == "flac" {
+		if settings, err := a.loadLibraryAutomationSettings(); err == nil && !settings.upgradeHiResEnabled() {
+			// User configured "lossy/fake-lossless only": skip 16-bit -> 24-bit upgrade.
+			if local.Path != "" {
+				if tags, err := flactags.ReadMetadata(local.Path); err == nil && tags != nil {
+					for _, c := range tags.Raw["COMMENT"] {
+						if strings.Contains(strings.ToLower(c), "lossy") {
+							return true
+						}
+					}
+				}
+			}
+			return false
+		}
+	}
+	return true
+}
+
 // tryQobuzStream searches Qobuz, downloads the best lossless/Hi-Res FLAC,
 // validates the audio bytes, and stages it into incoming/ with tags.
 func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string, note string, class string, handled bool) {
@@ -221,7 +255,7 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 			}
 			continue
 		}
-		if !qobuzUpgradeAdmits(plan, fileRes) {
+		if !a.qobuzUpgradeAdmitsWithSettings(plan, fileRes) {
 			notes = append(notes, fmt.Sprintf("候选 %s 规格（%d-bit/%.1fkHz）不高于本地无损", track.ID, fileRes.BitDepth, fileRes.SamplingRate))
 			continue
 		}

@@ -482,13 +482,14 @@ const appJS = `(function () {
   var queueTimer = null;
   function scheduleQueueRefresh() {
     if (queueTimer) { clearTimeout(queueTimer); queueTimer = null; }
-    if (view !== "queue" && view !== "tasks") return;
+    if (document.hidden || (view !== "queue" && view !== "tasks")) return;
     queueTimer = setTimeout(async function () {
+      if (document.hidden) return;
       if (view === "queue") {
         await load(true);
       } else if (view === "tasks" && !loading && detail.hidden) {
         try {
-          var response = await fetch("/v1/jobs?counts=only", {headers: {Accept: "application/json"}});
+          var response = await fetchTimeout("/v1/jobs?counts=only", {}, 8000);
           if (response.ok && view === "tasks") {
             updateOpsState(await response.json());
             if ((activeCount > 0 || checkCount(globalJobCounts || {}, "queued") > 0) && Date.now() - lastLoadedAt > 4000) await load(true);
@@ -898,16 +899,9 @@ const appJS = `(function () {
   }
   function qobuzCard() {
     var st = qobuzStatus || {};
-    var qOn = !!(st.enabled && st.saved);
     var summary = st.saved ? ((st.enabled ? "已启用（最高优先级）" : "已保存但未启用") + (st.has_token ? " · 已保存 user_auth_token" : " · 已保存账号密码") + (st.user_id ? " · UID " + st.user_id : "")) : "未配置凭据（配置并启用后将作为最高优先级下载源）";
     var fmt = String(st.max_format_id || 27);
-    var chain = '<div class="priority-chain" aria-label="统一下载优先级">' +
-      '<span class="priority-step' + (qOn ? ' active' : '') + '">① Qobuz 无损/Hi-Res' + (qOn ? ' · 已启用' : '') + '</span>' +
-      '<span class="priority-arrow">→</span>' +
-      '<span class="priority-step">② 四站 PT（按站点开关）</span>' +
-      '<span class="priority-arrow">→</span>' +
-      '<span class="priority-step">③ 其他流媒体回退</span></div>';
-    return '<article><h2>Qobuz 直连下载（最高优先级）</h2>' + chain +
+    return '<article><h2>Qobuz 直连下载（最高优先级）</h2>' +
       '<p class="meta">启用并保存有效 Qobuz 凭据后，单曲与整专逐轨下载均按 <strong>Qobuz 优先 → 四站 PT → 流媒体回退</strong> 执行；仅下载无损/Hi-Res FLAC（拒绝 MP3 与 30 秒试听），凭据加密保存在本机加密库中，不回显。</p>' +
       '<p class="meta">当前：' + escapeText(summary) + '</p>' +
       '<label><input type="checkbox" id="qobuz-enabled"' + (st.enabled ? " checked" : "") + '> 启用 Qobuz 最高优先级下载</label>' +
@@ -1120,16 +1114,7 @@ const appJS = `(function () {
         });
       }
     }
-    var qOn = !!(qobuzStatus && qobuzStatus.enabled && qobuzStatus.saved);
-    var ptCount = siteRows.filter(function (s) { return s.enabled; }).length;
-    var stOn = !!(downloadSettings && downloadSettings.streaming_enabled);
-    var ribbon = '<div class="priority-ribbon" aria-label="下载优先级链路">' +
-      '<span class="priority-node' + (qOn ? ' on' : '') + '">① Qobuz 无损优先' + (qOn ? ' · 已启用' : ' · 未启用') + '</span>' +
-      '<span class="priority-arrow">→</span>' +
-      '<span class="priority-node' + (ptCount > 0 ? ' on' : '') + '">② 四站 PT · ' + (ptCount > 0 ? ('已启 ' + ptCount + ' 站') : '全部禁用') + '</span>' +
-      '<span class="priority-arrow">→</span>' +
-      '<span class="priority-node' + (stOn ? ' on' : '') + '">③ 流媒体回退' + (stOn ? ' · 已启用' : ' · 已关闭') + '</span></div>';
-    list.innerHTML = ribbon + tabs + '<div class="cards">' + bodyHtml + '</div>';
+    list.innerHTML = tabs + '<div class="cards">' + bodyHtml + '</div>';
     var saveProxyButton = document.getElementById("save-proxy");
     if (saveProxyButton) saveProxyButton.addEventListener("click", saveProxy);
     var testProxyButton = document.getElementById("test-proxy");
@@ -3052,107 +3037,115 @@ const appJS = `(function () {
     setStatus(kind, text);
   }
   var loadSeq = 0;
+  var viewLoaded = {};
+  var lastTasksSig = "";
+  function fetchJSON(url, timeoutMs) {
+    return fetchTimeout(url, {}, timeoutMs || 10000).then(function (r) { return r.json(); }).catch(function () { return null; });
+  }
+  function tasksSignature() {
+    var counts = globalJobCounts || {};
+    var head = jobs.slice(0, 40).map(function (j) {
+      return (j.job_id || "") + ":" + (j.stage || "") + ":" + (j.execution_state || "") + ":" + (j.updated_ns || 0);
+    }).join("|");
+    return [view, taskFilter, activeCount, pipelinePaused ? 1 : 0, counts.total || 0, counts.queued || 0, counts.review || 0, counts.failed || 0, counts.finished || 0, jobs.length, jobsNext, head].join("#");
+  }
   async function load(quiet) {
-    if (quiet && loading) return;
+    if (quiet && (loading || document.hidden)) return;
     var seq = ++loadSeq;
     var reqView = view;
     loading = true;
+    var hasCache = !!viewLoaded[reqView];
     if (!quiet) {
-      setBusy(true);
-      setStatus("info", "正在读取");
+      if (hasCache && detail.hidden) {
+        // Stale-While-Revalidate：秒切已缓存视图，后台静默更新
+        render();
+      } else {
+        setBusy(true);
+        setStatus("info", "正在读取");
+      }
     }
     try {
-      if (reqView === "sites" || reqView === "search" || reqView === "settings") {
-        var siteResponse = await fetchTimeout("/v1/sites");
-        var siteBody = await siteResponse.json();
-        siteRows = siteBody && Array.isArray(siteBody.sites) ? siteBody.sites : [];
-      }
       if (reqView === "search") {
-        var playlistResponse = await fetchTimeout("/v1/playlists");
-        var playlistBody = await playlistResponse.json();
-        playlistRows = playlistBody && Array.isArray(playlistBody.playlists) ? playlistBody.playlists : [];
-      }
-      if (reqView === "sites") {
-        var downloadResponse = await fetch("/v1/settings/download", {headers: {Accept: "application/json"}});
-        var downloadBody = await downloadResponse.json();
-        downloadSettings = downloadBody && downloadBody.ok ? downloadBody : null;
-        if (downloadSettings) {
+        var searchRes = await Promise.all([fetchJSON("/v1/sites"), fetchJSON("/v1/playlists")]);
+        if (seq !== loadSeq) return;
+        if (searchRes[0] && Array.isArray(searchRes[0].sites)) siteRows = searchRes[0].sites;
+        if (searchRes[1] && Array.isArray(searchRes[1].playlists)) playlistRows = searchRes[1].playlists;
+      } else if (reqView === "sites") {
+        var siteRes = await Promise.all([
+          fetchJSON("/v1/sites"),
+          fetchJSON("/v1/settings/download"),
+          fetchJSON("/v1/settings/cookies"),
+          fetchJSON("/v1/settings/streaming/netease"),
+          fetchJSON("/v1/settings/streaming/qobuz")
+        ]);
+        if (seq !== loadSeq) return;
+        if (siteRes[0] && Array.isArray(siteRes[0].sites)) siteRows = siteRes[0].sites;
+        if (siteRes[1] && siteRes[1].ok) {
+          downloadSettings = siteRes[1];
           streamingOrder = (downloadSettings.streaming_order && downloadSettings.streaming_order.length) ? downloadSettings.streaming_order.slice() : (downloadSettings.streaming_sources || []).map(function (step) { return step.name; });
         }
-        var cookieResponse = await fetch("/v1/settings/cookies", {headers: {Accept: "application/json"}});
-        var cookieBody = await cookieResponse.json();
-        cookieSettings = cookieBody && Array.isArray(cookieBody.sites) ? cookieBody.sites : [];
-        var neteaseResponse = await fetch("/v1/settings/streaming/netease", {headers: {Accept: "application/json"}});
-        var neteaseBody = await neteaseResponse.json();
-        neteaseStatus = neteaseBody && neteaseBody.ok ? neteaseBody : null;
-        var qobuzResponse = await fetch("/v1/settings/streaming/qobuz", {headers: {Accept: "application/json"}});
-        var qobuzBody = await qobuzResponse.json();
-        qobuzStatus = qobuzBody && qobuzBody.ok ? qobuzBody : null;
-      } else if (view === "settings") {
-        var proxyResponse = await fetch("/v1/settings/proxy", {headers: {Accept: "application/json"}});
-        var proxyBody = await proxyResponse.json();
-        outboundProxy = proxyBody && proxyBody.ok ? proxyBody.proxy : null;
-        var aiResponse = await fetch("/v1/settings/ai", {headers: {Accept: "application/json"}});
-        var aiBody = await aiResponse.json();
-        aiSettings = aiBody && aiBody.ok ? aiBody.ai : null;
-        var qbtResponse = await fetch("/v1/settings/qbittorrent", {headers: {Accept: "application/json"}});
-        var qbtBody = await qbtResponse.json();
-        qbtSettings = qbtBody && qbtBody.ok ? qbtBody.qbittorrent : null;
-        var solverResponse = await fetch("/v1/settings/solver", {headers: {Accept: "application/json"}});
-        var solverBody = await solverResponse.json();
-        solverSettings = solverBody && solverBody.ok ? solverBody.solver : null;
-        solverRuntime = solverBody && solverBody.ok ? solverBody.runtime : null;
-        var lyricsResponse = await fetch("/v1/settings/lyrics", {headers: {Accept: "application/json"}});
-        var lyricsBody = await lyricsResponse.json();
-        lyricsSettings = lyricsBody && lyricsBody.ok ? lyricsBody.lyrics : null;
-        var discogsResponse = await fetch("/v1/settings/discogs", {headers: {Accept: "application/json"}});
-        var discogsBody = await discogsResponse.json();
-        discogsSettings = discogsBody && discogsBody.ok ? discogsBody.discogs : null;
-        var libraryResponse = await fetch("/v1/settings/library", {headers: {Accept: "application/json"}});
-        var libraryBody = await libraryResponse.json();
-        librarySettings = libraryBody && libraryBody.ok ? libraryBody.library : null;
-        var serverResponse = await fetch("/v1/settings/servers", {headers: {Accept: "application/json"}});
-        var serverBody = await serverResponse.json();
-        serverSettings = serverBody && serverBody.ok ? serverBody.servers : null;
-        var migrationResponse = await fetch("/v1/migration", {headers: {Accept: "application/json"}});
-        var migrationBody = await migrationResponse.json();
-        migrationReport = migrationBody && migrationBody.ok ? migrationBody : null;
-        if (settingsTab === "logs") {
-          var sLogResponse = await fetch("/v1/logs", {headers: {Accept: "application/json"}});
-          var sLogBody = await sLogResponse.json();
-          logRows = sLogBody && Array.isArray(sLogBody.tasks) ? sLogBody.tasks : [];
-          logEvents = sLogBody && Array.isArray(sLogBody.events) ? sLogBody.events : [];
+        if (siteRes[2] && Array.isArray(siteRes[2].sites)) cookieSettings = siteRes[2].sites;
+        if (siteRes[3] && siteRes[3].ok) neteaseStatus = siteRes[3];
+        if (siteRes[4] && siteRes[4].ok) qobuzStatus = siteRes[4];
+      } else if (reqView === "settings") {
+        var setCalls = [
+          fetchJSON("/v1/sites"),
+          fetchJSON("/v1/settings/proxy"),
+          fetchJSON("/v1/settings/ai"),
+          fetchJSON("/v1/settings/qbittorrent"),
+          fetchJSON("/v1/settings/solver"),
+          fetchJSON("/v1/settings/lyrics"),
+          fetchJSON("/v1/settings/discogs"),
+          fetchJSON("/v1/settings/library"),
+          fetchJSON("/v1/settings/servers"),
+          fetchJSON("/v1/migration")
+        ];
+        if (settingsTab === "logs") setCalls.push(fetchJSON("/v1/logs"));
+        var setRes = await Promise.all(setCalls);
+        if (seq !== loadSeq) return;
+        if (setRes[0] && Array.isArray(setRes[0].sites)) siteRows = setRes[0].sites;
+        if (setRes[1] && setRes[1].ok) outboundProxy = setRes[1].proxy;
+        if (setRes[2] && setRes[2].ok) aiSettings = setRes[2].ai;
+        if (setRes[3] && setRes[3].ok) qbtSettings = setRes[3].qbittorrent;
+        if (setRes[4] && setRes[4].ok) { solverSettings = setRes[4].solver; solverRuntime = setRes[4].runtime; }
+        if (setRes[5] && setRes[5].ok) lyricsSettings = setRes[5].lyrics;
+        if (setRes[6] && setRes[6].ok) discogsSettings = setRes[6].discogs;
+        if (setRes[7] && setRes[7].ok) librarySettings = setRes[7].library;
+        if (setRes[8] && setRes[8].ok) serverSettings = setRes[8].servers;
+        if (setRes[9] && setRes[9].ok) migrationReport = setRes[9];
+        if (setRes[10]) {
+          logRows = Array.isArray(setRes[10].tasks) ? setRes[10].tasks : [];
+          logEvents = Array.isArray(setRes[10].events) ? setRes[10].events : [];
         }
-      } else if (view === "library") {
-        var automationResponse = await fetch("/v1/library/automation", {headers: {Accept: "application/json"}});
-        var automationBody = await automationResponse.json();
-        libraryAutomation = automationBody && automationBody.ok ? automationBody : null;
-        var libraryResponse = await fetch("/v1/library", {headers: {Accept: "application/json"}});
-        var libraryBody = await libraryResponse.json();
-        libraryRows = libraryBody && Array.isArray(libraryBody.entries) ? libraryBody.entries : [];
-        var transcodeResponse = await fetch("/v1/library/transcode", {headers: {Accept: "application/json"}});
-        var transcodeBody = await transcodeResponse.json();
-        transcodeRows = transcodeBody && Array.isArray(transcodeBody.receipts) ? transcodeBody.receipts : [];
-        try {
-          var duplicateStatusPath = "/v1/library/duplicates/status" + (duplicateRows.length ? "" : "?include=result");
-          var duplicateStatusResponse = await fetch(duplicateStatusPath, {headers: {Accept: "application/json"}});
-          var duplicateStatusBody = await duplicateStatusResponse.json();
-          if (duplicateStatusBody && duplicateStatusBody.ok) {
-            duplicateScanStatus = duplicateStatusBody.status || duplicateScanStatus;
-            if (duplicateStatusBody.result && Array.isArray(duplicateStatusBody.result.groups)) duplicateRows = duplicateStatusBody.result.groups;
-          }
-        } catch (duplicateStatusErr) { /* The task list remains usable if status is temporarily unavailable. */ }
-      } else if (view === "logs") {
-        var logResponse = await fetch("/v1/logs", {headers: {Accept: "application/json"}});
-        var logBody = await logResponse.json();
-        logRows = logBody && Array.isArray(logBody.tasks) ? logBody.tasks : [];
-        logEvents = logBody && Array.isArray(logBody.events) ? logBody.events : [];
+      } else if (reqView === "library") {
+        var dupPath = "/v1/library/duplicates/status" + (duplicateRows.length ? "" : "?include=result");
+        var libRes = await Promise.all([
+          fetchJSON("/v1/library/automation"),
+          fetchJSON("/v1/library", 15000),
+          fetchJSON("/v1/library/transcode"),
+          fetchJSON(dupPath)
+        ]);
+        if (seq !== loadSeq) return;
+        if (libRes[0] && libRes[0].ok) libraryAutomation = libRes[0];
+        if (libRes[1] && Array.isArray(libRes[1].entries)) libraryRows = libRes[1].entries;
+        if (libRes[2] && Array.isArray(libRes[2].receipts)) transcodeRows = libRes[2].receipts;
+        if (libRes[3] && libRes[3].ok) {
+          duplicateScanStatus = libRes[3].status || duplicateScanStatus;
+          if (libRes[3].result && Array.isArray(libRes[3].result.groups)) duplicateRows = libRes[3].result.groups;
+        }
+      } else if (reqView === "logs") {
+        var logBody = await fetchJSON("/v1/logs");
+        if (seq !== loadSeq) return;
+        if (logBody) {
+          logRows = Array.isArray(logBody.tasks) ? logBody.tasks : [];
+          logEvents = Array.isArray(logBody.events) ? logBody.events : [];
+        }
       } else {
         var jobsURL = reqView === "review" ? "/v1/jobs?review=1&counts=1" : (reqView === "tasks" ? "/v1/jobs?roots=1&counts=1&live=1" : "/v1/jobs?live=1&counts=1");
         var tasks = [fetchTimeout(jobsURL, {}, 15000).then(function (r) { return r.json(); })];
         if (reqView === "tasks" && !quiet) {
-          tasks.push(fetchTimeout("/v1/playlists", {}, 10000).then(function (r) { return r.json(); }).catch(function () { return null; }));
-          tasks.push(fetchTimeout("/v1/subscriptions", {}, 10000).then(function (r) { return r.json(); }).catch(function () { return null; }));
+          tasks.push(fetchJSON("/v1/playlists"));
+          tasks.push(fetchJSON("/v1/subscriptions"));
         }
         var settled = await Promise.all(tasks);
         if (seq !== loadSeq) return;
@@ -3168,10 +3161,21 @@ const appJS = `(function () {
         if (settled[2] && Array.isArray(settled[2].subscriptions)) subscriptionRows = settled[2].subscriptions;
       }
       if (seq !== loadSeq) return;
-      if (detail.hidden && !(quiet && userEditingForm())) render();
+      viewLoaded[reqView] = true;
+      var skipRedraw = false;
+      if ((quiet || hasCache) && (reqView === "tasks" || reqView === "queue" || reqView === "review")) {
+        var nextSig = tasksSignature();
+        if (nextSig === lastTasksSig && list.childElementCount > 0) {
+          skipRedraw = true;
+          updateOpsState({counts: globalJobCounts, active_count: activeCount, pipeline_paused: pipelinePaused, auto_review: autoReviewStatus});
+        } else {
+          lastTasksSig = nextSig;
+        }
+      }
+      if (!skipRedraw && detail.hidden && !(quiet && userEditingForm())) render();
       arm();
     } catch (err) {
-      if (seq === loadSeq && !quiet) setStatus("fail", "读取超时或失败，请点顶部标签重试。");
+      if (seq === loadSeq && !quiet && !hasCache) setStatus("fail", "读取超时或失败，请点顶部标签重试。");
     } finally {
       if (seq === loadSeq) {
         loading = false;
@@ -3205,17 +3209,54 @@ const appJS = `(function () {
   var timer = 0;
   function arm() {
     clearTimeout(timer);
+    if (document.hidden) return;
     if (view !== "tasks" && view !== "queue" && view !== "review") return;
     var queued = checkCount(globalJobCounts || {}, "queued");
     if (activeCount <= 0 && queued <= 0) return;
     timer = setTimeout(function () { load(true); }, view === "tasks" ? (activeCount > 0 ? 5000 : 30000) : (activeCount > 0 ? 2500 : 15000));
   }
+  function switchView(nextView) {
+    if (!nextView) return;
+    view = nextView;
+    detail.hidden = true;
+    lastTasksSig = "";
+    load();
+  }
   document.getElementById("nav").addEventListener("click", function (event) {
     var button = event.target.closest("button");
     if (!button || !button.getAttribute("data-view")) return;
-    view = button.getAttribute("data-view");
-    detail.hidden = true;
-    load();
+    switchView(button.getAttribute("data-view"));
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) {
+      clearTimeout(timer);
+      if (queueTimer) { clearTimeout(queueTimer); queueTimer = null; }
+    } else if (view === "tasks" || view === "queue" || view === "review") {
+      load(true);
+    }
+  });
+  document.addEventListener("keydown", function (event) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    var activeTag = document.activeElement ? (document.activeElement.tagName || "").toUpperCase() : "";
+    if (event.key === "Escape") {
+      if (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT") {
+        document.activeElement.blur();
+      } else if (!detail.hidden) {
+        detail.hidden = true;
+        render();
+      }
+      return;
+    }
+    if (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT") return;
+    if (event.key === "/") {
+      event.preventDefault();
+      if (view !== "search") switchView("search");
+      setTimeout(function () { var q = document.getElementById("search-query"); if (q) q.focus(); }, 30);
+    } else if (event.key >= "1" && event.key <= "5") {
+      var order = ["tasks", "search", "library", "sites", "settings"];
+      var target = order[Number(event.key) - 1];
+      if (target && target !== view) switchView(target);
+    }
   });
   (function initDesktopChrome() {
     var rt = window.runtime;

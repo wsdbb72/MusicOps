@@ -27,15 +27,15 @@ import (
 )
 
 const page = `<!doctype html>
-<html lang="zh-CN" data-type="software" data-radius="soft" data-buttons="solid"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#0a0d14"><meta name="page-type" content="software"><meta name="site-kind" content="software">
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#111110">
 <title>MusicOps</title><link rel="icon" type="image/png" sizes="1024x1024" href="/brand-icon.png"><link rel="apple-touch-icon" sizes="1024x1024" href="/apple-touch-icon.png"><link rel="manifest" href="/app.webmanifest"><link rel="stylesheet" href="/app.css"></head>
 <body>
 <a class="skip" href="#main">跳到主要内容</a>
 <div class="app">
 <header class="app-bar">
 <div class="app-bar-inner">
-<p class="mark"><img class="brand-icon" alt="" width="24" height="24" src="/brand-icon.png"><span class="brand-name">MusicOps</span><span class="brand-sub">音乐自动化工作台</span><span class="app-version">{{version}}</span></p>
+<p class="mark"><img class="brand-icon" alt="" width="22" height="22" src="/brand-icon.png"><span class="brand-name">MusicOps</span><span class="app-version">{{version}}</span></p>
 <nav id="nav" aria-label="功能">
 <button type="button" data-view="tasks" aria-current="page">工作台</button>
 <button type="button" data-view="search">搜索</button>

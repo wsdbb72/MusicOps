@@ -528,7 +528,18 @@ func (a *App) acquireNeteaseAlbum(ctx context.Context, execution *scheduler.Exec
 		trackPlan := plan
 		trackPlan.PlaylistTrack = song.Name
 		trackPlan.NeteaseSongID = song.ID
-		path, note, class, _ := a.stageNeteaseSongWithEngine(ctx, trackPlan, song)
+		var path, note, class string
+		if !plan.NeteaseOnly && a.qobuzEnabledAndSaved() {
+			qPath, _, _, qHandled := a.tryQobuzStream(ctx, trackPlan)
+			if qHandled && qPath != "" {
+				path = qPath
+				note = "qobuz 最高优先级无损 FLAC"
+				class = downloadpolicy.ClassDownload
+			}
+		}
+		if path == "" {
+			path, note, class, _ = a.stageNeteaseSongWithEngine(ctx, trackPlan, song)
+		}
 		if err := ctx.Err(); err != nil {
 			return scheduler.Outcome{}, err
 		}

@@ -141,7 +141,7 @@ func (a *App) ensureEngine(name engineName) (string, string, error) {
 	if name == engineStreaming {
 		args = []string{"web", "--desktop", "--no-browser", "--port", fmt.Sprint(port)}
 	}
-	cmd := exec.Command(binary, args...)
+	cmd := hideChildWindow(exec.Command(binary, args...))
 	cmd.Dir = dir
 	baseEnv := netproxy.ChildEnvironment(os.Environ())
 	if name == engineSolver {

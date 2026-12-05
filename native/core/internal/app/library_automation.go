@@ -843,7 +843,12 @@ func scanAutomationFile(ctx context.Context, input libraryAutomationScanInput) l
 				entry.Artists = splitPlaylistArtists(firstNonEmpty(genericInfo.Artist, genericInfo.AlbumArtist))
 				entry.MetadataVersion = libraryAutomationMetadataVersion
 			} else {
-				result.err = fmt.Errorf("%s: 标签读取失败: %w", filepath.Base(input.path), readErr)
+				// 真正损坏或 0 字节的残损文件：写入缓存标记为 corrupt，避免每轮维护计划反复刷屏「标签读取失败」
+				entry.Codec = "corrupt"
+				entry.NeedsCatalog = false
+				entry.NeedsArtwork = false
+				entry.MetadataVersion = libraryAutomationMetadataVersion
+				result.entry = entry
 				return result
 			}
 		} else {

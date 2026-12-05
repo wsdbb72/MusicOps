@@ -38,7 +38,7 @@ func probeLocalWorkflowTrackMode(ctx context.Context, path string, allowPathFall
 		}
 		return result, errors.New("本地音频不是普通文件")
 	}
-	raw, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name:format=duration:format_tags=artist,albumartist,album,title,comment", "-of", "json", path).Output()
+	raw, err := hideChildWindow(exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name:format=duration:format_tags=artist,albumartist,album,title,comment", "-of", "json", path)).Output()
 	if err != nil {
 		if ctx.Err() != nil {
 			return result, ctx.Err()

@@ -37,8 +37,8 @@ type genericAudioInfo struct {
 
 func probeGenericAudio(ctx context.Context, path string) (genericAudioInfo, error) {
 	info := genericAudioInfo{Path: path, Tags: map[string]string{}}
-	raw, err := exec.CommandContext(ctx, "ffprobe", "-v", "error",
-		"-show_entries", "stream=codec_name:format=duration:format_tags", "-of", "json", path).Output()
+	raw, err := hideChildWindow(exec.CommandContext(ctx, "ffprobe", "-v", "error",
+		"-show_entries", "stream=codec_name:format=duration:format_tags", "-of", "json", path)).Output()
 	if err != nil {
 		if ctx.Err() != nil {
 			return info, ctx.Err()
@@ -185,7 +185,7 @@ func writeGenericTags(ctx context.Context, path string, updates map[string][]str
 		args = append(args, "-id3v2_version", "3", "-write_id3v1", "1")
 	}
 	args = append(args, tempPath)
-	output, err := exec.CommandContext(ctx, "ffmpeg", args...).CombinedOutput()
+	output, err := hideChildWindow(exec.CommandContext(ctx, "ffmpeg", args...)).CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("ffmpeg: %w: %s", err, strings.TrimSpace(string(output)))
 	}
@@ -212,7 +212,7 @@ func writeGenericTags(ctx context.Context, path string, updates map[string][]str
 }
 
 func genericAudioHash(ctx context.Context, path string) (string, error) {
-	raw, err := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", path, "-map", "0:a:0", "-f", "streamhash", "-hash", "sha256", "-").Output()
+	raw, err := hideChildWindow(exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", path, "-map", "0:a:0", "-f", "streamhash", "-hash", "sha256", "-")).Output()
 	if err != nil {
 		return "", err
 	}

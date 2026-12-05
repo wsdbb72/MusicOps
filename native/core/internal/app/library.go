@@ -533,9 +533,9 @@ type duplicateAudioInfo struct {
 // FLAC provenance tags, PCM codecs and other lossless codecs are checked.
 func probeDuplicateAudio(ctx context.Context, path, format string) (duplicateAudioInfo, error) {
 	var info duplicateAudioInfo
-	raw, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "a:0",
+	raw, err := hideChildWindow(exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "a:0",
 		"-show_entries", "stream=codec_name,sample_rate,channels,bits_per_sample,bits_per_raw_sample,bit_rate:format=duration,bit_rate",
-		"-of", "json", path).Output()
+		"-of", "json", path)).Output()
 	if err == nil {
 		var data struct {
 			Streams []struct {
@@ -859,8 +859,17 @@ func duplicateRank(file duplicateFile) []int {
 		lossless = 1
 	}
 	bits, rate := 0, 0
-	if file.Lossless {
-		bits, rate = file.BitsPerSample, int(file.SampleRate)
+	lowerCodec := strings.ToLower(strings.TrimSpace(file.Codec))
+	isDSD := strings.HasPrefix(lowerCodec, "dsd_") || strings.EqualFold(file.Format, ".dsf") || strings.EqualFold(file.Format, ".dff")
+	if file.Lossless || isDSD {
+		lossless = 1
+		if isDSD {
+			// DSD 为 1-bit 高频脉冲，按实际听感与规格排在 24bit Hi-Res 之上
+			bits = 32
+			rate = int(file.SampleRate)
+		} else {
+			bits, rate = file.BitsPerSample, int(file.SampleRate)
+		}
 	}
 	bitRate := 0
 	if !file.Lossless && file.BitRate > 0 && file.BitRate < 2_000_000_000 {

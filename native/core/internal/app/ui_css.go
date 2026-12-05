@@ -458,4 +458,11 @@ dd{margin:0;color:var(--fg);font-size:var(--t-sm);word-break:break-word}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition:none!important;animation:none!important}
 }
+/* 曲库自动养护与最近动态卡片视觉精修：柔和内边距、圆角与分割线衔接 */
+.overview-card{padding:20px 22px;border-radius:var(--r-lg,14px);gap:14px}
+.overview-card .section-heading{margin-bottom:6px;gap:12px;align-items:center}
+.overview-card .meta{line-height:1.65;margin:4px 0 8px}
+.overview-card .task-list,.overview-card .saved-list{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.overview-card .task-row,.overview-card .saved-playlist{padding:11px 14px;border-radius:10px;border:1px solid var(--line,rgba(128,128,128,.18));background:var(--surface-2,rgba(128,128,128,.04));transition:border-color .15s ease,background .15s ease}
+.overview-card .task-row:hover,.overview-card .saved-playlist:hover{border-color:var(--accent,rgba(128,128,128,.35))}
 `

@@ -357,7 +357,7 @@ const appJS = `(function () {
   }  async function reviewAllAI() {
     if (loading) return;
     setBusy(true);
-    var ids = new Set(), checked = 0, submitted = 0, settled = 0, held = 0, failed = 0, already = 0, failures = {};
+    var ids = new Set(), skipOnlyIds = new Set(), checked = 0, submitted = 0, settled = 0, held = 0, failed = 0, already = 0, failures = {};
     try {
       var cursor = "";
       setStatus("info", "正在读取全部待核对任务");
@@ -365,12 +365,26 @@ const appJS = `(function () {
         var response = await fetch("/v1/jobs?review=1&after=" + encodeURIComponent(cursor), {headers: {Accept: "application/json"}});
         if (!response.ok) throw new Error("读取待核对任务失败");
         var page = await response.json();
-        (page.jobs || []).forEach(function(job) { reviewJobIDs(job).forEach(function(id) { ids.add(id); }); });
+        (page.jobs || []).forEach(function(job) {
+          var eligible = reviewJobIDs(job);
+          if (eligible.length) {
+            eligible.forEach(function(id) { ids.add(id); });
+          } else {
+            var jid = job.job_id || job.root_id || "";
+            if (jid) skipOnlyIds.add(jid);
+          }
+        });
         cursor = page.next || "";
       } while (cursor);
-      if (!ids.size) {
+      if (!ids.size && !skipOnlyIds.size) {
         await reloadThen("ok", "没有待核对任务。");
         return;
+      }
+      for (var sid of skipOnlyIds) {
+        try {
+          var sr = await fetch("/v1/jobs/" + encodeURIComponent(sid) + "/review", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({action:"skip"})});
+          if (sr.ok) settled++;
+        } catch (e) {}
       }
       var index = 0;
       for (var id of ids) {

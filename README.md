@@ -167,3 +167,13 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 - **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器、macOS arm64 原生三件套与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
 
 当前版本：**1.0.51** · 详细变更记录见 [发布说明](docs/发布说明.md)。
+
+
+## 配套 Telegram Bot 联动
+
+- **[wsdbb72/musicops-tgbot](https://github.com/wsdbb72/musicops-tgbot)**：MusicOps 官方配套 Telegram Bot，支持在聊天窗口内直接发送全平台歌单 / 专辑 / 单曲链接、按歌手名搜索 MusicBrainz 正规专辑/EP 订阅、三源专辑模糊搜索确认，以及按 Telegram UID 权限隔离的嵌套式 `/sub` 订阅管理。
+
+## 更新日志
+
+- 当前版本精简说明见 [docs/发布说明.md](docs/发布说明.md)
+- 完整历史版本更新日志见 [CHANGELOG.md](CHANGELOG.md)

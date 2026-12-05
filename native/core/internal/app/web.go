@@ -3611,23 +3611,27 @@ const appJS = `(function () {
       }
     }
   }
+  var jobsExpanded = false;
   async function loadMoreReview() {
     if (!jobsNext || loading) return;
     setBusy(true);
-    setStatus("info", "正在读取更多待核对");
+    setStatus("info", "正在加载更多任务...");
     try {
-      var response = await fetch("/v1/jobs?" + (view === "tasks" ? "roots=1&live=1" : "review=1") + "&after=" + encodeURIComponent(jobsNext), {headers: {Accept: "application/json"}});
+      var q = (view === "review" || (view === "tasks" && taskFilter === "review")) ? "review=1" : "roots=1";
+      var response = await fetch("/v1/jobs?" + q + "&after=" + encodeURIComponent(jobsNext), {headers: {Accept: "application/json"}});
       var body = await response.json();
       if (!response.ok || !body || !body.ok) { setStatus("fail", "没有读到更多任务。"); return; }
       var seen = {};
       jobs.forEach(function (job) { seen[job.job_id || job.root_id || ""] = true; });
+      var added = 0;
       (body.jobs || []).forEach(function (job) {
         var key = job.job_id || job.root_id || "";
-        if (!key || !seen[key]) { jobs.push(job); seen[key] = true; }
+        if (!key || !seen[key]) { jobs.push(job); seen[key] = true; added++; }
       });
       jobsNext = body.next || "";
+      if (added > 0) jobsExpanded = true;
       render();
-      setStatus("ok", "已加载 " + (body.jobs || []).length + " 条。");
+      setStatus("ok", added > 0 ? ("新增显示 " + added + " 条，当前共 " + jobs.length + " 条。") : "没有更多新任务了。");
     } catch (err) {
       setStatus("fail", "读取中断。");
     } finally {
@@ -3637,7 +3641,7 @@ const appJS = `(function () {
   var timer = 0;
   function arm() {
     clearTimeout(timer);
-    if (document.hidden) return;
+    if (document.hidden || jobsExpanded) return;
     if (view !== "overview" && view !== "tasks" && view !== "queue" && view !== "review") return;
     var queued = checkCount(globalJobCounts || {}, "queued");
     if (activeCount <= 0 && queued <= 0) return;

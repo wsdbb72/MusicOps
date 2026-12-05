@@ -775,6 +775,11 @@ const appJS = `(function () {
     }).join("") || '<div class="inline-empty">还没有自动订阅。</div>';
 
     var html = '<div class="acquire-stage">' +
+      '<article class="overview-card" style="margin-bottom:16px"><div class="section-heading"><div><h2>快速入库与周期订阅</h2><p class="section-copy">按歌手名搜索订阅全部正规专辑/EP（MusicBrainz），或直接粘贴全平台歌单 / 专辑 / 单曲链接。</p></div><span class="section-badge">全平台</span></div>' +
+      '<div class="field-grid"><label>歌手名（搜歌手订阅全部正规专辑 / EP）<input type="text" id="intake-artist-q" placeholder="如 The Weeknd / Avicii / 周杰伦"></label><div class="action-row" style="align-items:flex-end"><button type="button" id="intake-artist-search" class="primary">搜索歌手</button></div></div><div id="intake-artist-results" class="saved-list"></div>' +
+      '<div class="field-grid" style="margin-top:10px"><label>全平台链接（歌单 / 专辑 / 单曲）<input type="text" id="intake-url" placeholder="Qobuz / Deezer / Apple / Spotify / 网易云 / QQ / 汽水 / 酷我 / 酷狗 / YouTube"></label><label>订阅间隔（小时）<input type="number" id="intake-hours" min="1" max="168" value="6"></label></div>' +
+      '<div class="action-row"><button type="button" id="intake-url-once">链接单次入库</button><button type="button" id="intake-url-sub">链接周期订阅</button></div><p id="intake-url-result" class="meta" aria-live="polite"></p>' +
+      '<details class="advanced-fold" style="margin-top:8px"><summary>按歌手 + 专辑名 + 年份直接入库整张专辑</summary><div class="advanced-fold-body"><div class="field-grid"><label>歌手名<input type="text" id="intake-album-artist" placeholder="歌手名"></label><label>专辑名<input type="text" id="intake-album-name" placeholder="专辑名"></label><label>年份（可选）<input type="text" id="intake-album-year" placeholder="如 2020"></label></div><div class="action-row"><button type="button" id="intake-album-submit">单次入库整张专辑</button></div><p id="intake-album-result" class="meta" aria-live="polite"></p></div></details></article>' +
       '<form id="search-form">' +
       '<div class="cmd-bar">' +
       '<span class="cmd-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>' +
@@ -2449,7 +2454,8 @@ const appJS = `(function () {
         '<details class="advanced-fold"><summary>恢复历史合并</summary><div class="advanced-fold-body">' +
         '<label>恢复编号<input type="text" id="restore-merge-id" placeholder="合并后返回的编号"></label><div class="action-row compact"><button type="button" id="restore-duplicates">恢复合并</button></div>' +
         '</div></details></article>' +
-        '<article><form id="transcode-form"><h2>WAV 无损转 FLAC</h2><p class="meta">整数 PCM 无损转 FLAC 并校验 MD5。</p>' +
+        '<article><form id="transcode-form"><h2>WAV / APE 无损转 FLAC（自动扫描）</h2><p class="meta">自动扫描曲库中的 .wav / .ape 文件，整数 PCM 无损转 FLAC 并校验 MD5。</p>' +
+        '<div class="action-row compact"><button type="button" id="scan-tools-files" class="primary">自动扫描库内 WAV / APE / NCM</button><button type="button" id="transcode-scanned-all">一键全部转 FLAC</button></div><p id="scan-tools-summary" class="meta" aria-live="polite"></p>' +
         '<label><input type="checkbox" id="wav-auto" checked> 入库或索引时自动将 WAV 转为 FLAC</label>' +
         '<label>原 WAV 处理<select id="wav-disposal"><option value="keep">保留原文件</option><option value="recycle">移入可恢复回收目录</option><option value="delete">校验通过后删除</option></select></label>' +
         '<div class="action-row compact"><button type="button" id="save-wav" class="primary">保存转换设置</button></div><p id="wav-setting-note" class="meta"></p>' +
@@ -2482,6 +2488,10 @@ const appJS = `(function () {
   function bindLibrary() {
     var form = document.getElementById("transcode-form");
     if (form) form.addEventListener("submit", submitTranscode);
+    var scanToolsBtn = document.getElementById("scan-tools-files");
+    if (scanToolsBtn) scanToolsBtn.addEventListener("click", scanLibraryToolFiles);
+    var transcodeAllBtn = document.getElementById("transcode-scanned-all");
+    if (transcodeAllBtn) transcodeAllBtn.addEventListener("click", transcodeAllScannedWAV);
     var saveWav = document.getElementById("save-wav");
     if (saveWav) saveWav.addEventListener("click", saveWAVSettings);
     var pauseWav = document.getElementById("transcode-pause");
@@ -3084,6 +3094,42 @@ const appJS = `(function () {
     } catch (err) {
       if (note) note.textContent = err.message;
     }
+  }
+  var lastScannedToolFiles = {wav_ape: [], ncm: []};
+  async function scanLibraryToolFiles() {
+    var summary = document.getElementById("scan-tools-summary");
+    if (summary) summary.textContent = "正在扫描曲库中的 WAV / APE / NCM 文件...";
+    try {
+      var body = await fetchJSON("/v1/library/tools/scan");
+      lastScannedToolFiles = {wav_ape: body.wav_ape || [], ncm: body.ncm || []};
+      var wavCount = lastScannedToolFiles.wav_ape.length;
+      var ncmCount = lastScannedToolFiles.ncm.length;
+      if (summary) {
+        summary.textContent = "扫描完成：发现 " + wavCount + " 个 WAV/APE 文件，" + ncmCount + " 个 NCM 文件。" +
+          (wavCount ? " 可直接点「一键全部转 FLAC」。" : "");
+      }
+      var pathsBox = document.getElementById("transcode-paths");
+      if (pathsBox && wavCount) {
+        pathsBox.value = lastScannedToolFiles.wav_ape.map(function (f) { return f.path; }).join("\n");
+      }
+      var ncmBox = document.getElementById("ncm-source");
+      if (ncmBox && ncmCount && !ncmBox.value.trim()) {
+        ncmBox.value = lastScannedToolFiles.ncm[0].path;
+      }
+    } catch (err) {
+      if (summary) summary.textContent = "扫描失败：" + (err && err.message ? err.message : "未知错误");
+    }
+  }
+  async function transcodeAllScannedWAV() {
+    if (!lastScannedToolFiles.wav_ape.length) {
+      await scanLibraryToolFiles();
+    }
+    if (!lastScannedToolFiles.wav_ape.length) {
+      setStatus("ok", "当前曲库中没有需要转换的 WAV / APE 文件。");
+      return;
+    }
+    var form = document.getElementById("transcode-form");
+    if (form) form.dispatchEvent(new Event("submit", {cancelable: true, bubbles: true}));
   }
   async function controlTranscode(action) {
     var result = document.getElementById("transcode-result");

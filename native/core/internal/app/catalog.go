@@ -50,9 +50,9 @@ const catalogTTL = 15 * time.Minute
 // request (1 req/s), so this stays small.
 const catalogMaxCandidates = 3
 
-// catalogMaxTracks bounds one request; the body itself is already capped
-// at 1 MiB by decode.
-const catalogMaxTracks = 100
+// catalogMaxTracks bounds one request; large game soundtracks and multi-disc
+// classical box sets regularly exceed 100 tracks (e.g. 154-track OSTs).
+const catalogMaxTracks = 1000
 
 // catalogClient is the single shared MusicBrainz client for identify.
 // The client's rate limiter is per instance (mu + lastCall, 1 req/s), so

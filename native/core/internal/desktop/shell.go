@@ -100,13 +100,16 @@ func Run(opts Options) error {
 		MinHeight:         600,
 		Frameless:         runtime.GOOS == "windows",
 		HideWindowOnClose: runtime.GOOS == "windows",
-		BackgroundColour:  options.NewRGB(0x11, 0x11, 0x10),
+		BackgroundColour:  options.NewRGB(0x15, 0x1a, 0x18),
 		Windows: &wailswindows.Options{
 			Theme: wailswindows.Dark,
 			CustomTheme: &wailswindows.ThemeSettings{
-				DarkModeTitleBar:  wailswindows.RGB(17, 17, 16),
-				DarkModeTitleText: wailswindows.RGB(242, 239, 233),
-				DarkModeBorder:    wailswindows.RGB(42, 41, 38),
+				DarkModeTitleBar:  wailswindows.RGB(21, 26, 24),
+				DarkModeTitleText: wailswindows.RGB(236, 234, 228),
+				DarkModeBorder:    wailswindows.RGB(44, 54, 50),
+				LightModeTitleBar: wailswindows.RGB(243, 241, 236),
+				LightModeTitleText: wailswindows.RGB(27, 31, 29),
+				LightModeBorder:   wailswindows.RGB(214, 210, 200),
 			},
 		},
 		Mac: &wailsmac.Options{

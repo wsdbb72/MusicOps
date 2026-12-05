@@ -28,7 +28,7 @@ import (
 
 const page = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#111110">
+<meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f3f1ec" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#151a18" media="(prefers-color-scheme: dark)">
 <title>MusicOps</title><link rel="icon" type="image/png" sizes="1024x1024" href="/brand-icon.png"><link rel="apple-touch-icon" sizes="1024x1024" href="/apple-touch-icon.png"><link rel="manifest" href="/app.webmanifest"><link rel="stylesheet" href="/app.css"></head>
 <body>
 <a class="skip" href="#main">跳到主要内容</a>
@@ -37,26 +37,36 @@ const page = `<!doctype html>
 <div class="app-bar-inner">
 <p class="mark"><img class="brand-icon" alt="" width="22" height="22" src="/brand-icon.png"><span class="brand-name">MusicOps</span><span class="app-version">{{version}}</span></p>
 <nav id="nav" aria-label="功能">
-<button type="button" data-view="tasks" aria-current="page">工作台</button>
-<button type="button" data-view="search">搜索</button>
-<button type="button" data-view="library">音乐库</button>
-<button type="button" data-view="sites">下载源</button>
+<button type="button" data-view="overview" aria-current="page">概览</button>
+<button type="button" data-view="acquire">获取</button>
+<button type="button" data-view="tasks">任务<span class="nav-badge" id="nav-tasks-badge" hidden></span></button>
+<button type="button" data-view="library">曲库</button>
 <button type="button" data-view="settings">设置</button>
 </nav>
+<div class="bar-end">
+<button type="button" class="cmd-trigger" id="open-palette" title="打开命令面板 (Ctrl+K)" aria-label="打开命令面板"><span>命令</span><kbd>Ctrl K</kbd></button>
+<button type="button" class="theme-trigger" id="toggle-theme" title="切换浅色 / 暗色 / 跟随系统" aria-label="切换主题">跟随系统</button>
 <div class="win-controls" id="win-controls" hidden aria-label="窗口控制">
 <button type="button" id="win-min" title="最小化" aria-label="最小化"><svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 6h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
 <button type="button" id="win-max" title="最大化 / 还原" aria-label="最大化"><svg width="12" height="12" viewBox="0 0 12 12" fill="none"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.2" stroke="currentColor" stroke-width="1.3"/></svg></button>
 <button type="button" id="win-close" class="win-close" title="隐藏到托盘（后台继续运行）" aria-label="关闭窗口"><svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
 </div>
 </div>
+</div>
 </header>
 <main id="main" tabindex="-1">
-<div class="view-head"><div><h1>任务</h1><p class="view-subtitle" id="view-subtitle">让歌单从识别到入库自动跑完</p></div><div class="view-live" id="view-live" aria-live="polite" hidden><span class="live-dot" aria-hidden="true"></span><span id="view-live-label">等待任务</span></div></div>
+<div class="view-head"><div><h1>概览</h1><p class="view-subtitle" id="view-subtitle">流水线、曲库维护和需要你处理的事</p></div><div class="view-live" id="view-live" aria-live="polite" hidden><span class="live-dot" aria-hidden="true"></span><span id="view-live-label">等待任务</span></div></div>
 <p id="status" role="status" aria-live="polite">正在读取</p>
+<div id="confirm-bar" class="confirm-bar" role="alertdialog" aria-live="assertive" hidden><span id="confirm-text"></span><div class="confirm-actions"><button type="button" id="confirm-yes" class="danger">确认</button><button type="button" id="confirm-no" class="quiet">取消</button></div></div>
 <div id="list"></div>
 <section id="note" hidden></section>
-<section id="detail" hidden aria-labelledby="detail-title">
-<button type="button" id="back">← 返回列表</button>
+</main>
+<div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+<aside id="detail" class="detail-drawer" hidden aria-labelledby="detail-title" role="dialog" aria-modal="true">
+<div class="drawer-head">
+<button type="button" id="back" class="quiet">关闭</button>
+<span class="drawer-hint"><kbd>Esc</kbd></span>
+</div>
 <h2 id="detail-title"></h2>
 <dl id="detail-fields"></dl>
 <div id="detail-actions">
@@ -72,8 +82,13 @@ const page = `<!doctype html>
 <button type="button" id="torrent-delete" class="danger">删除种子（保留文件）</button>
 </div>
 <div id="review-box" class="review-box" hidden></div>
-</section>
-</main>
+</aside>
+<div id="palette-backdrop" class="palette-backdrop" hidden>
+<div class="palette" role="dialog" aria-modal="true" aria-label="命令面板">
+<input type="text" id="palette-input" class="palette-input" placeholder="输入页面、操作或设置名，如：刮削、升级、Qobuz、代理…" autocomplete="off">
+<ul id="palette-list" class="palette-list" role="listbox"></ul>
+</div>
+</div>
 </div>
 <script src="/app.js"></script>
 </body></html>`

@@ -1,11 +1,12 @@
 package app
 
 const appJS = `(function () {
-  var titles = {tasks: "工作台", queue: "工作台", review: "工作台", search: "搜索", sites: "下载源", settings: "设置", library: "音乐库", logs: "运行日志"};
-  var subtitles = {tasks: "歌单导入、订阅与任务流水线", queue: "正在运行和等待执行的工作", review: "自动核对未收敛的项目", search: "按关键词发起单曲或专辑检索", sites: "按优先级配置：① Qobuz 优先 → ② 四站 PT → ③ 流媒体回退", settings: "目录、网络代理、刮削服务与媒体库连接", library: "自动维护、整库刮削、去重合并与音质升级", logs: "任务、事件和运行记录"};
+  var titles = {overview: "概览", acquire: "获取", tasks: "任务", queue: "任务", review: "任务", library: "曲库", settings: "设置", logs: "运行日志"};
+  var subtitles = {overview: "流水线、曲库维护和需要你处理的事", acquire: "粘贴歌单链接，或输入曲名、专辑、歌手", tasks: "全部任务、筛选与批量操作", queue: "正在运行和等待执行的工作", review: "自动核对未收敛的项目", library: "维护计划、文件与整理工具", settings: "下载源、目录、网络、元数据与媒体服务器", logs: "任务、事件和运行记录"};
+  var viewAliases = {search: "acquire", sites: "settings", queue: "tasks", review: "tasks", logs: "settings"};
   var siteTab = "qobuz";
-  var libraryTab = "overview";
-  var settingsTab = "general";
+  var libraryTab = "maintain";
+  var settingsTab = "download";
   function subTabsBar(group, items, current) {
     return '<div class="sub-tabs" role="tablist" aria-label="子分组">' + items.map(function (item) {
       var activeTab = item.id === current;
@@ -13,7 +14,7 @@ const appJS = `(function () {
     }).join("") + '</div>';
   }
   var active = {preparing: true, identifying: true, snapshotting: true, metadata: true, searching: true, requesting: true, downloading: true, fallback: true, validating: true, publishing: true, notifying: true};
-  var view = "tasks";
+  var view = "overview";
   var jobs = [];
   var activeCount = 0, pipelinePaused = false, globalJobCounts = null, autoReviewStatus = null;
   var currentJob = null;
@@ -189,10 +190,17 @@ const appJS = `(function () {
   }
   function displayNumber(value) { return Number(value || 0).toLocaleString("zh-CN"); }
   function updateLiveChrome() {
-    var visible = view === "tasks" || view === "queue" || view === "review";
+    var visible = view === "overview" || view === "tasks" || view === "queue" || view === "review";
     if (viewLive) viewLive.hidden = !visible;
+    var counts = globalJobCounts || taskCounts();
+    var queued = checkCount(counts, "queued");
+    var liveTotal = activeCount + queued;
+    var navBadge = document.getElementById("nav-tasks-badge");
+    if (navBadge) {
+      navBadge.hidden = liveTotal <= 0;
+      navBadge.textContent = displayNumber(liveTotal);
+    }
     if (!viewLive) return;
-    var queued = checkCount(globalJobCounts || taskCounts(), "queued");
     var waiting = !pipelinePaused && activeCount === 0 && queued > 0;
     viewLive.className = "view-live" + (pipelinePaused ? " paused" : (activeCount > 0 ? " running" : (waiting ? " waiting" : " idle")));
     if (viewLiveLabel) {
@@ -220,7 +228,7 @@ const appJS = `(function () {
     });
     return '<ol class="pipeline-track" aria-label="处理阶段">' + groups.map(function (group, index) {
       var current = counts[index] > 0 ? " is-active" : "";
-      return '<li class="pipeline-stage' + current + '"><span class="pipeline-index">' + String(index + 1).padStart(2, "0") + '</span><span class="pipeline-name">' + group.label + '</span><span class="pipeline-count">' + (counts[index] ? displayNumber(counts[index]) : "—") + '</span></li>';
+      return '<li class="pipeline-stage' + current + '"><span class="pipeline-row"><span class="pipeline-index">' + String(index + 1).padStart(2, "0") + '</span><span class="pipeline-name">' + group.label + '</span><span class="pipeline-count">' + (counts[index] ? displayNumber(counts[index]) : "0") + '</span></span></li>';
     }).join("") + '</ol>';
   }
   function checkCount(counts, name) { return counts && counts[name] != null ? counts[name] : 0; }
@@ -404,44 +412,96 @@ const appJS = `(function () {
       setStatus("fail", err.message + "。已检查 " + checked + " 项，继续处理 " + submitted + " 项。");
     } finally { setBusy(false); }
   }
+  var pendingConfirm = null;
+  function askConfirm(message, onConfirm) {
+    var bar = document.getElementById("confirm-bar");
+    var text = document.getElementById("confirm-text");
+    if (!bar || !text) { onConfirm(); return; }
+    pendingConfirm = onConfirm;
+    text.textContent = message;
+    bar.hidden = false;
+    var yes = document.getElementById("confirm-yes");
+    if (yes) yes.focus();
+  }
+  function closeConfirm() {
+    pendingConfirm = null;
+    var bar = document.getElementById("confirm-bar");
+    if (bar) bar.hidden = true;
+  }
+  function closeDrawer() {
+    detail.hidden = true;
+    var bd = document.getElementById("drawer-backdrop");
+    if (bd) bd.hidden = true;
+  }
+  function renderOverview() {
+    var counts = globalJobCounts || taskCounts();
+    var reviewCount = checkCount(counts, "review");
+    var failedCount = checkCount(counts, "failed");
+    var autoRunning = !!(libraryAutomation && libraryAutomation.running);
+    var autoReport = (libraryAutomation && libraryAutomation.report) || {};
+    var autoSummary = libraryAutomation ? libraryAutomationSummary(autoReport, autoRunning) : "打开「曲库」可配置并启动全库刮削、音质升级、去重与补专。";
+    var attentionClass = failedCount > 0 ? "alert" : (reviewCount > 0 ? "warn" : "");
+    var attentionTitle = (failedCount || reviewCount)
+      ? ("需要处理：" + (reviewCount ? displayNumber(reviewCount) + " 项待核对" : "") + (reviewCount && failedCount ? " · " : "") + (failedCount ? displayNumber(failedCount) + " 项失败" : ""))
+      : "当前没有需要人工介入的异常";
+    var attentionCopy = (failedCount || reviewCount)
+      ? "待核对项可一键交给 AI 批量核验；失败项可在右侧详情抽屉查看诊断并重试。"
+      : "歌单入库与曲库养护均按既定规则自动收敛。";
+    var recentRows = taskRows().slice().sort(taskSort).slice(0, 6);
+    setStatus("", "");
+    var html = operationsPanel(counts) +
+      '<div class="overview-grid">' +
+      '<section class="overview-card"><div><div class="section-heading"><h2>曲库自动养护</h2><span class="run-state ' + (autoRunning ? "running" : "") + '">' + (autoRunning ? "运行中" : "待命") + '</span></div>' +
+      '<p class="meta">' + escapeText(autoSummary) + '</p></div>' +
+      '<div class="action-row compact"><button type="button" data-go-view="library" class="primary">管理维护计划</button></div></section>' +
+      '<section class="overview-card ' + attentionClass + '"><div><h2>' + attentionTitle + '</h2><p class="meta">' + attentionCopy + '</p></div>' +
+      '<div class="action-row compact">' +
+      (reviewCount ? '<button type="button" id="review-ai-all" class="primary">AI 核对全部 (' + displayNumber(reviewCount) + ')</button>' : '') +
+      '<button type="button" data-go-tasks="' + (failedCount ? "failed" : (reviewCount ? "review" : "all")) + '">查看任务队列</button></div></section>' +
+      '</div>' +
+      '<div class="overview-shortcuts">' +
+      '<button type="button" class="primary" data-go-view="acquire">获取新音乐（歌单 / 搜索）</button>' +
+      '<button type="button" data-go-view="tasks">全部任务 (' + displayNumber(checkCount(counts, "total")) + ')</button>' +
+      '<button type="button" data-go-view="settings">下载源与系统设置</button>' +
+      '</div>';
+    if (recentRows.length) {
+      html += '<div class="task-filter-bar"><h2>最近动态</h2><span class="loaded-count">点击任一任务在右侧抽屉查看详情</span></div>' +
+        '<section class="task-list" aria-label="最近任务">' + recentRows.map(taskCard).join("") + '</section>';
+    }
+    list.innerHTML = html;
+    bindPipeline();
+    var aiAll = document.getElementById("review-ai-all");
+    if (aiAll) aiAll.addEventListener("click", reviewAllAI);
+    scheduleQueueRefresh();
+  }
   function render() {
-    heading.textContent = titles[view];
+    if (viewAliases[view]) view = viewAliases[view];
+    heading.textContent = titles[view] || "概览";
     if (subtitle) subtitle.textContent = subtitles[view] || "";
     updateLiveChrome();
     document.querySelectorAll("#nav button[data-view]").forEach(function (button) {
       button.setAttribute("aria-current", button.getAttribute("data-view") === view ? "page" : "false");
     });
     note.hidden = true;
-    detail.hidden = true;
     list.hidden = false;
-    if (view === "search") { renderSearch(); return; }
-    if (view === "sites") { renderSites(); return; }
+    if (view === "overview") { renderOverview(); return; }
+    if (view === "acquire") { renderAcquire(); return; }
     if (view === "settings") { renderSettings(); return; }
     if (view === "library") { renderLibrary(); return; }
-    if (view === "logs") { renderLogs(); return; }
     var rows = visible();
     var counts = globalJobCounts || taskCounts();
     var shown = taskFilterRows(rows);
     setStatus("", "");
-    var html = "";
-    if (view === "tasks") {
-      html += operationsPanel(counts) + newTaskCard() + filterBar(counts, rows, shown);
-      if (taskFilter === "review") html += reviewSummary(counts);
-    } else if (view === "queue") {
-      html += operationsPanel(counts);
-    } else {
-      html += reviewSummary(counts);
-    }
+    var html = filterBar(counts, rows, shown);
+    if (taskFilter === "review") html += reviewSummary(counts);
     html += batchBar();
     if (shown.length) {
-      html += '<section class="task-list" aria-label="' + escapeText(titles[view]) + '列表">' + shown.map(taskCard).join("") + '</section>';
+      html += '<section class="task-list" aria-label="任务列表">' + shown.map(taskCard).join("") + '</section>';
     } else {
       html += emptyResults(rows);
     }
-    if ((view === "review" || view === "tasks") && jobsNext) html += '<div class="pagination"><button type="button" id="review-more">加载更多任务</button><span>当前已载入 ' + displayNumber(rows.length) + ' 条</span></div>';
+    if (jobsNext) html += '<div class="pagination"><button type="button" id="review-more">加载更多任务</button><span>当前已载入 ' + displayNumber(rows.length) + ' 条</span></div>';
     list.innerHTML = html;
-    if (view === "tasks" || view === "queue") bindPipeline();
-    if (view === "tasks") bindPlaylists();
     var aiAll = document.getElementById("review-ai-all");
     if (aiAll) aiAll.addEventListener("click", reviewAllAI);
     scheduleQueueRefresh();
@@ -482,15 +542,15 @@ const appJS = `(function () {
   var queueTimer = null;
   function scheduleQueueRefresh() {
     if (queueTimer) { clearTimeout(queueTimer); queueTimer = null; }
-    if (document.hidden || (view !== "queue" && view !== "tasks")) return;
+    if (document.hidden || (view !== "overview" && view !== "queue" && view !== "tasks")) return;
     queueTimer = setTimeout(async function () {
       if (document.hidden) return;
       if (view === "queue") {
         await load(true);
-      } else if (view === "tasks" && !loading && detail.hidden) {
+      } else if ((view === "overview" || view === "tasks") && !loading && detail.hidden) {
         try {
           var response = await fetchTimeout("/v1/jobs?counts=only", {}, 8000);
-          if (response.ok && view === "tasks") {
+          if (response.ok && (view === "overview" || view === "tasks")) {
             updateOpsState(await response.json());
             if ((activeCount > 0 || checkCount(globalJobCounts || {}, "queued") > 0) && Date.now() - lastLoadedAt > 4000) await load(true);
           }
@@ -559,7 +619,13 @@ const appJS = `(function () {
     });
     if (!ids.length) { setStatus("fail", "先勾选要批量操作的任务。"); return; }
     if (loading) return;
-    if ((action === "cancel" || action === "retry") && !window.confirm(action === "cancel" ? "取消选中的 " + ids.length + " 个任务吗？取消后未开始的阶段不会继续。" : "重试选中的 " + ids.length + " 个任务吗？")) return;
+    if (action === "cancel" || action === "retry") {
+      askConfirm(action === "cancel" ? "取消选中的 " + ids.length + " 个任务？未开始的阶段不会继续。" : "重新执行选中的 " + ids.length + " 个任务？", function () { runBatchActionConfirmed(action, ids); });
+      return;
+    }
+    await runBatchActionConfirmed(action, ids);
+  }
+  async function runBatchActionConfirmed(action, ids) {
     setBusy(true);
     setStatus("info", "正在批量处理");
     try {
@@ -684,41 +750,162 @@ const appJS = `(function () {
       setBusy(false);
     }
   }
-  function renderSearch() {
+  function detectPlaylistPlatform(text) {
+    var v = String(text || "").trim().toLowerCase();
+    if (!v) return "";
+    if (v.indexOf("music.163.com") >= 0 || v.indexOf("163cn.tv") >= 0 || /^netease[-:]/.test(v)) return "netease";
+    if (v.indexOf("y.qq.com") >= 0 || v.indexOf("qq.com") >= 0) return "qqmusic";
+    if (v.indexOf("spotify.com") >= 0) return "spotify";
+    if (v.indexOf("music.apple.com") >= 0) return "applemusic";
+    if (v.indexOf("youtube.com") >= 0 || v.indexOf("youtu.be") >= 0) return "youtube";
+    if (v.indexOf("kugou.com") >= 0) return "kugou";
+    if (v.indexOf("kuwo.cn") >= 0) return "kuwo";
+    if (v.indexOf("qishui") >= 0 || v.indexOf("douyin") >= 0) return "qishui";
+    if (v.indexOf("migu.cn") >= 0) return "migu";
+    if (/^https?:\/\//.test(v)) return "netease";
+    return "";
+  }
+  function renderAcquire() {
     setStatus("", "");
-    var html = '<div class="cmd-stage"><form id="search-form">' +
+    var savedHtml = playlistRows.map(function (row) {
+      return '<div class="saved-playlist"><div><strong>' + escapeText(row.name || row.id) + '</strong><span>' + displayNumber(row.track_count) + ' 首' + (row.error ? ' · ' + escapeText(row.error) : '') + '</span></div><span class="saved-playlist-id">' + escapeText(row.id) + '</span></div>';
+    }).join("") || '<div class="inline-empty">保存或导入歌单后会显示在这里。</div>';
+    var subsHtml = subscriptionRows.map(function (row) {
+      return '<div class="saved-playlist"><div><strong>' + escapeText(row.name || row.playlist_id) + '</strong><span>每 ' + escapeText(row.interval_hours) + ' 小时 · ' + (row.paused ? '已暂停' : row.next_check ? '下次 ' + escapeText(new Date(row.next_check).toLocaleString()) : '等待检查') + (row.last_result ? ' · ' + escapeText(row.last_result) : '') + '</span></div><div class="inline-actions"><button type="button" data-sub-check="' + escapeText(row.playlist_id) + '">立即检查</button><button type="button" data-sub-pause="' + escapeText(row.playlist_id) + '" data-paused="' + (row.paused ? "1" : "0") + '">' + (row.paused ? "恢复" : "暂停") + '</button><button type="button" data-sub-delete="' + escapeText(row.playlist_id) + '" class="quiet">删除</button></div></div>';
+    }).join("") || '<div class="inline-empty">还没有自动订阅。</div>';
+
+    var html = '<div class="acquire-stage">' +
+      '<form id="search-form">' +
       '<div class="cmd-bar">' +
       '<span class="cmd-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>' +
-      '<input type="text" id="search-query" class="cmd-input" placeholder="输入曲名、专辑或歌手，按无损优先链路检索入库…" autocomplete="off" required>' +
-      '<button type="submit" class="primary cmd-submit">搜索并入库</button>' +
+      '<input type="text" id="search-query" class="cmd-input" placeholder="粘贴歌单链接自动导入，或输入曲名 / 专辑 / 歌手直接检索入库…" autocomplete="off" required>' +
+      '<button type="submit" id="acquire-submit" class="primary cmd-submit">搜索并入库</button>' +
       '</div>' +
+      '<div class="acquire-hint-bar">' +
+      '<div class="cmd-modes" id="acquire-kind-switch" role="group" aria-label="获取方式">' +
+      '<button type="button" class="cmd-mode" data-acquire-kind="search" aria-pressed="true">关键词检索</button>' +
+      '<button type="button" class="cmd-mode" data-acquire-kind="playlist" aria-pressed="false">平台歌单链接 / ID</button>' +
+      '</div>' +
+      '<small id="acquire-detect-hint">输入链接会自动切到歌单导入</small>' +
+      '</div>' +
+      '<div id="acquire-search-panel">' +
       '<div class="cmd-modes" role="group" aria-label="入库类型">' +
       '<button type="button" class="cmd-mode" data-search-mode="upgrade" aria-pressed="true">单曲 / 专辑无损</button>' +
       '<button type="button" class="cmd-mode" data-search-mode="expand" aria-pressed="false">整专扩展</button>' +
       '<button type="button" class="cmd-mode" data-search-mode="fill" aria-pressed="false">专辑补缺</button>' +
       '<button type="button" class="cmd-mode" data-search-mode="playlist" aria-pressed="false">指定曲目 ID</button>' +
       '</div>' +
-      '<select id="search-scene" hidden><option value="upgrade" selected>单曲 / 专辑无损入库（推荐）</option><option value="expand">整专扩展</option><option value="fill">专辑补缺</option><option value="playlist">歌单指定曲目 ID</option></select>' +
+      '<select id="search-scene" hidden><option value="upgrade" selected>单曲 / 专辑无损入库</option><option value="expand">整专扩展</option><option value="fill">专辑补缺</option><option value="playlist">歌单指定曲目 ID</option></select>' +
       '<div class="cmd-meta-row">' +
       '<label>期望艺人（可选）<input type="text" id="search-artist" placeholder="如：周杰伦 / Pink Floyd"></label>' +
       '<label>期望标题（可选，留空同关键词）<input type="text" id="search-title" placeholder="精确指定曲名或专辑名"></label>' +
       '</div>' +
-      '<details class="advanced-fold"><summary>高级选项（来源曲目 ID / 已存歌单 / 站点范围 / 身份证据 / 临时 Cookie）</summary><div class="advanced-fold-body">' +
-      '<label>来源曲目 ID（歌单场景，逗号分隔）<input type="text" id="search-tracks" placeholder="例如 186016"></label>' +
-      '<label>已存歌单（歌单场景：回退时读该歌单文件）<select id="search-playlist"><option value="">不使用已存歌单</option>' + playlistRows.map(function (row) { return '<option value="' + escapeText(row.id) + '">' + escapeText((row.name || row.id) + "（" + row.track_count + " 首）") + "</option>"; }).join("") + '</select></label>' +
+      '<details class="advanced-fold"><summary>检索高级项（曲目 ID / 已存歌单 / 站点范围 / 身份证据 / 临时 Cookie）</summary><div class="advanced-fold-body">' +
+      '<label>来源曲目 ID（逗号分隔）<input type="text" id="search-tracks" placeholder="例如 186016"></label>' +
+      '<label>已存歌单（回退时读取）<select id="search-playlist"><option value="">不使用已存歌单</option>' + playlistRows.map(function (row) { return '<option value="' + escapeText(row.id) + '">' + escapeText((row.name || row.id) + "（" + row.track_count + " 首）") + "</option>"; }).join("") + '</select></label>' +
       '<label>流媒体回退<select id="search-streaming"><option value="">跟随下载源设置</option><option value="true">开</option><option value="false">关</option></select></label>' +
-      '<fieldset><legend>检索站点（与下载源的全局允许列表取交集）</legend><span id="search-sites"></span></fieldset>' +
+      '<fieldset><legend>检索站点</legend><span id="search-sites"></span></fieldset>' +
       '<fieldset><legend>身份证据（目录来源才算确认）</legend>' +
       '<label>证据来源<select id="search-identity-kind"><option value="catalog">目录</option><option value="api">接口</option><option value="website">网站</option></select></label>' +
-      '<label>来源名称<input type="text" id="search-identity-source" placeholder="如 musicbrainz" value="musicbrainz"></label>' +
+      '<label>来源名称<input type="text" id="search-identity-source" value="musicbrainz"></label>' +
       '<label>来源条目 ID<input type="text" id="search-identity-subject" placeholder="如 MusicBrainz Release ID"></label>' +
       '<label>备注<input type="text" id="search-identity-payload" placeholder="可选"></label>' +
       '<label><input type="checkbox" id="search-identity-tracklist"> 已核对曲目清单</label>' +
       '<label><input type="checkbox" id="search-identity-confirmed"> 确认这是同一发行（须先核对曲目清单）</label></fieldset>' +
-      '<label>本次临时 Cookie（不保存；留空用已保存的）<input type="password" id="search-cookie" autocomplete="off"></label>' +
+      '<label>本次临时 Cookie（不保存）<input type="password" id="search-cookie" autocomplete="off"></label>' +
       '</div></details>' +
-      '</form></div>';
+      '</div>' +
+      '<div id="acquire-playlist-panel" hidden>' +
+      '<div class="field-grid">' +
+      '<label>平台<select id="remote-platform"><option value="netease">网易云音乐</option><option value="qqmusic">QQ 音乐</option><option value="spotify">Spotify</option><option value="applemusic">Apple Music</option><option value="youtube">YouTube</option><option value="kugou">酷狗</option><option value="kuwo">酷我</option><option value="qishui">汽水</option><option value="migu">咪咕</option></select></label>' +
+      '<label>入库范围<select id="playlist-mode"><option value="all">全部曲目直接入库</option><option value="pick">先预览并勾选曲目</option></select></label>' +
+      '</div>' +
+      '<input type="hidden" id="remote-playlist-id">' +
+      '<div class="option-grid">' +
+      '<label><input type="checkbox" id="playlist-enqueue" checked> 立即创建入库任务</label>' +
+      '<label><input type="checkbox" id="playlist-auto-subscribe" checked> 开启周期自动订阅</label>' +
+      '<label><input type="checkbox" id="playlist-album" checked> 补全缺失的整张专辑</label>' +
+      '</div>' +
+      '<details class="advanced-fold"><summary>歌单调试与链接识别</summary><div class="advanced-fold-body">' +
+      '<label>本机测试地址（留空访问公开接口）<input type="text" id="remote-base" placeholder="留空访问平台公开接口"></label>' +
+      '<label>仅本地解析分享链接<input type="text" id="playlist-link" placeholder="粘贴分享文案解析平台与 ID"></label>' +
+      '<div class="action-row compact"><button type="button" id="locate-playlist">识别链接</button></div><p id="playlist-locate-result" class="meta"></p>' +
+      '</div></details>' +
+      '<p id="playlist-fetch-result" class="meta" aria-live="polite"></p><div id="playlist-pick"></div>' +
+      '</div>' +
+      '</form>' +
+      '<div class="acquire-lists">' +
+      '<article><div class="section-heading"><h2>已存歌单</h2><span class="section-count">' + displayNumber(playlistRows.length) + '</span></div>' +
+      '<div class="saved-list">' + savedHtml + '</div>' +
+      '<details class="composer-group"><summary><span><strong>导入本地文件或文本</strong><small>支持 M3U / CSV / JSON / TXT / XLSX</small></span></summary><div class="composer-group-body">' +
+      '<div class="field-grid"><label>歌单名称<input type="text" id="playlist-name" placeholder="留空使用原文件名"></label><label>文本顺序<select id="playlist-order"><option value="artist-title">歌手 - 歌名</option><option value="title-artist">歌名 - 歌手</option></select></label></div>' +
+      '<label>上传文件<input type="file" id="playlist-file" accept=".m3u,.m3u8,.json,.csv,.tsv,.txt,.xlsx"></label>' +
+      '<label>或粘贴文本<textarea id="playlist-content" rows="3" placeholder="歌手 - 歌名，一行一首"></textarea></label>' +
+      '<div class="action-row compact"><button type="button" id="save-playlist" class="primary">保存歌单</button></div>' +
+      '</div></details></article>' +
+      '<article><div class="section-heading"><h2>自动订阅</h2><span class="section-count">' + displayNumber(subscriptionRows.length) + '</span></div>' +
+      '<div class="saved-list">' + subsHtml + '</div>' +
+      '<details class="composer-group"><summary><span><strong>新增歌单或网易云歌手订阅</strong><small>按周期自动检查新歌入库</small></span></summary><div class="composer-group-body">' +
+      '<div class="field-grid"><label>已存歌单<select id="subscription-playlist"><option value="">选择歌单</option>' + playlistRows.map(function (row) { return '<option value="' + escapeText(row.id) + '">' + escapeText(row.name || row.id) + '</option>'; }).join("") + '</select></label>' +
+      '<label>或网易云歌手<input type="text" id="subscription-artist" placeholder="歌手链接或 ID"></label></div>' +
+      '<div class="option-grid"><label>间隔（小时）<input type="number" id="subscription-hours" min="1" max="168" value="6"></label><label><input type="checkbox" id="subscription-existing"> 现有曲目也入库</label></div>' +
+      '<div class="action-row compact"><button type="button" id="save-subscription" class="primary">添加订阅</button></div>' +
+      '</div></details></article>' +
+      '</div></div>';
+
     list.innerHTML = html;
+    var acquireKind = "search";
+    var qInput = document.getElementById("search-query");
+    var submitBtn = document.getElementById("acquire-submit");
+    var searchPanel = document.getElementById("acquire-search-panel");
+    var playlistPanel = document.getElementById("acquire-playlist-panel");
+    var hintEl = document.getElementById("acquire-detect-hint");
+    function syncAcquireKind(nextKind, detectedPlatform) {
+      acquireKind = nextKind;
+      if (searchPanel) searchPanel.hidden = acquireKind !== "search";
+      if (playlistPanel) playlistPanel.hidden = acquireKind !== "playlist";
+      document.querySelectorAll("button[data-acquire-kind]").forEach(function (b) {
+        b.setAttribute("aria-pressed", b.getAttribute("data-acquire-kind") === acquireKind ? "true" : "false");
+      });
+      if (detectedPlatform) {
+        var pf = document.getElementById("remote-platform");
+        if (pf) pf.value = detectedPlatform;
+      }
+      updateAcquireButtonLabel();
+      if (hintEl) {
+        hintEl.textContent = acquireKind === "playlist" ? "已切为歌单导入模式（自动识别公开链接或歌单 ID）" : "输入链接会自动切到歌单导入";
+      }
+    }
+    function updateAcquireButtonLabel() {
+      if (!submitBtn) return;
+      if (acquireKind === "playlist") {
+        var enq = document.getElementById("playlist-enqueue");
+        var sub = document.getElementById("playlist-auto-subscribe");
+        var modeEl = document.getElementById("playlist-mode");
+        if (modeEl && modeEl.value === "pick") submitBtn.textContent = "读取并挑选曲目";
+        else if (enq && !enq.checked) submitBtn.textContent = "仅保存歌单";
+        else if (sub && sub.checked) submitBtn.textContent = "入库并订阅";
+        else submitBtn.textContent = "拉取并入库";
+      } else {
+        submitBtn.textContent = "搜索并入库";
+      }
+    }
+    document.querySelectorAll("button[data-acquire-kind]").forEach(function (btn) {
+      btn.addEventListener("click", function () { syncAcquireKind(btn.getAttribute("data-acquire-kind"), ""); });
+    });
+    if (qInput) {
+      qInput.addEventListener("input", function () {
+        var val = qInput.value.trim();
+        var pf = detectPlaylistPlatform(val);
+        var rid = document.getElementById("remote-playlist-id");
+        if (rid) rid.value = val;
+        if (pf) syncAcquireKind("playlist", pf);
+      });
+    }
+    ["playlist-enqueue", "playlist-auto-subscribe", "playlist-mode"].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.addEventListener("change", updateAcquireButtonLabel);
+    });
     document.querySelectorAll("button[data-search-mode]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var mode = btn.getAttribute("data-search-mode");
@@ -738,8 +925,19 @@ const appJS = `(function () {
       sitesBox.innerHTML = siteHtml || "还没有站点设置。";
     }
     var form = document.getElementById("search-form");
-    if (form) form.addEventListener("submit", submitSearch);
+    if (form) form.addEventListener("submit", function (ev) {
+      if (acquireKind === "playlist") {
+        ev.preventDefault();
+        var rid = document.getElementById("remote-playlist-id");
+        if (rid && qInput) rid.value = qInput.value.trim();
+        fetchRemotePlaylist();
+        return;
+      }
+      submitSearch(ev);
+    });
+    bindPlaylists();
   }
+  var renderSearch = renderAcquire;
   async function submitSearch(event) {
     event.preventDefault();
     if (loading) return;
@@ -1081,24 +1279,92 @@ const appJS = `(function () {
       '<p class="meta">旧库归档' + (report.cold_archive ? "仍保留" : "还没有") + "。自动安装更新：" + (report.auto_install ? "会" : "不会") + "。</p>" +
       '<p><button type="button" id="rollback-migration">回退迁入的索引</button></p><p id="migration-result" class="meta"></p></article>';
   }
-  function renderSettings() {
-    if (settingsTab !== "logs" && !outboundProxy && !aiSettings && !qbtSettings && !solverSettings && !lyricsSettings && !discogsSettings && !librarySettings && !serverSettings) {
-      setStatus("", "设置没有读到。");
-      list.innerHTML = "";
-      return;
+  function downloadSourcesSection() {
+    var qOn = !!(qobuzStatus && qobuzStatus.enabled && qobuzStatus.saved);
+    var ptCount = siteRows.filter(function (s) { return s.enabled; }).length;
+    var stOn = !!(downloadSettings && downloadSettings.streaming_enabled);
+    var ribbon = '<div class="priority-ribbon" aria-label="下载优先级链路">' +
+      '<span class="priority-node' + (qOn ? ' on' : '') + '">① Qobuz 无损优先' + (qOn ? ' · 已启用' : ' · 未启用') + '</span>' +
+      '<span class="priority-arrow">→</span>' +
+      '<span class="priority-node' + (ptCount > 0 ? ' on' : '') + '">② 四站 PT · ' + (ptCount > 0 ? ('已启 ' + ptCount + ' 站') : '全部禁用') + '</span>' +
+      '<span class="priority-arrow">→</span>' +
+      '<span class="priority-node' + (stOn ? ' on' : '') + '">③ 流媒体回退' + (stOn ? ' · 已启用' : ' · 已关闭') + '</span></div>';
+    var allowCard = '<article><h2>四站 PT 开关</h2><p class="meta">控制允许访问的 PT 站点；全部取消后跳过四站检索与种子下载。</p>';
+    if (!siteRows.length) {
+      allowCard += '<p class="meta">还没有站点设置。</p>';
+    } else {
+      siteRows.forEach(function (site) {
+        allowCard += '<label><input type="checkbox" data-site="' + escapeText(site.name) + '"' + (site.enabled ? " checked" : "") + "> " + escapeText(site.name) + "（" + escapeText(site.host || "") + "）</label>";
+      });
+      allowCard += '<div class="action-row compact"><button type="button" id="save-sites" class="primary">保存站点开关</button></div>';
     }
+    allowCard += '</article>';
+    var preflightCard = '<article><h2>PT 登录与令牌预检</h2><p class="meta">只读检查登录状态与令牌余额，不消耗令牌。</p>' +
+      '<label>站点<select id="preflight-site">' + siteRows.map(function (site) { return '<option value="' + escapeText(site.name) + '">' + escapeText(site.name) + "</option>"; }).join("") + '</select></label>' +
+      '<label>临时 Cookie（留空用已保存值）<input type="password" id="preflight-cookie" autocomplete="off"></label>' +
+      '<div class="action-row compact"><button type="button" id="run-preflight" class="primary">检查登录</button></div><p id="preflight-result" class="meta"></p></article>';
+    return ribbon + qobuzCard() + allowCard + cookieCard() + preflightCard + neteaseCard() + downloadCard();
+  }
+  function bindDownloadSources() {
+    var save = document.getElementById("save-sites");
+    if (save) save.addEventListener("click", saveSites);
+    var saveQobuzButton = document.getElementById("save-qobuz");
+    if (saveQobuzButton) saveQobuzButton.addEventListener("click", saveQobuz);
+    var testQobuzButton = document.getElementById("test-qobuz");
+    if (testQobuzButton) testQobuzButton.addEventListener("click", testQobuz);
+    var clearQobuzButton = document.getElementById("clear-qobuz");
+    if (clearQobuzButton) clearQobuzButton.addEventListener("click", function () {
+      askConfirm("确定清除已保存的 Qobuz 凭据并停用最高优先级下载？", async function () {
+        var result = document.getElementById("qobuz-result");
+        try {
+          var resp = await fetch("/v1/settings/streaming/qobuz", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({clear: true})});
+          var body = await resp.json();
+          if (result) result.textContent = (resp.ok && body && body.ok) ? "已清除 Qobuz 凭据。" : "清除失败。";
+          load(true);
+        } catch (err) {
+          if (result) result.textContent = "清除中断：" + err.message;
+        }
+      });
+    });
+    var saveNeteaseButton = document.getElementById("save-netease");
+    if (saveNeteaseButton) saveNeteaseButton.addEventListener("click", saveNetease);
+    var saveDownloadButton = document.getElementById("save-download");
+    if (saveDownloadButton) saveDownloadButton.addEventListener("click", saveDownload);
+    document.querySelectorAll("[data-order-move]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        var parts = button.getAttribute("data-order-move").split(":");
+        moveOrder(parseInt(parts[0], 10), parseInt(parts[1], 10));
+      });
+    });
+    var checkCookies = document.getElementById("check-cookies");
+    if (checkCookies) checkCookies.addEventListener("click", checkCookieLogins);
+    document.querySelectorAll("[data-cookie-site]").forEach(function (button) {
+      button.addEventListener("click", function () { saveCookie(button.getAttribute("data-cookie-site")); });
+    });
+    var run = document.getElementById("run-preflight");
+    if (run) run.addEventListener("click", preflight);
+  }
+  function renderSettings() {
     setStatus("", "");
-    var tabs = subTabsBar("settings", [
-      {id: "general", label: "基础与网络"},
-      {id: "scrape", label: "刮削与 AI"},
-      {id: "media", label: "媒体服务"},
-      {id: "logs", label: "运行日志"}
-    ], settingsTab);
+    var sections = [
+      {id: "download", label: "下载源"},
+      {id: "general", label: "目录与网络"},
+      {id: "scrape", label: "元数据与 AI"},
+      {id: "media", label: "媒体服务器"},
+      {id: "logs", label: "系统与日志"}
+    ];
+    if (!sections.some(function (s) { return s.id === settingsTab; })) settingsTab = "download";
+    var navHtml = '<nav class="settings-nav" role="tablist" aria-label="设置分类">' + sections.map(function (sec) {
+      var activeSec = sec.id === settingsTab;
+      return '<button type="button" data-subtab="settings:' + sec.id + '" aria-pressed="' + (activeSec ? "true" : "false") + '">' + sec.label + '</button>';
+    }).join("") + '</nav>';
     var bodyHtml = "";
-    if (settingsTab === "general") {
+    if (settingsTab === "download") {
+      bodyHtml = downloadSourcesSection();
+    } else if (settingsTab === "general") {
       bodyHtml = libraryCard() + proxyCard() + qbtCard() + solverCard();
     } else if (settingsTab === "scrape") {
-      bodyHtml = aiCard() + lyricsCard() + discogsCard();
+      bodyHtml = lyricsCard() + discogsCard() + aiCard();
     } else if (settingsTab === "media") {
       bodyHtml = serversCard();
     } else {
@@ -1107,14 +1373,15 @@ const appJS = `(function () {
         bodyHtml += '<article><h2>运行日志</h2><p class="meta">还没有运行记录。</p></article>';
       } else {
         logEvents.forEach(function (event) {
-          bodyHtml += '<article><h2>' + escapeText(event.phase || "事件") + '</h2><p class="meta"><span class="pill">' + escapeText(event.at || "") + "</span><span class=\"pill\">" + escapeText(event.task_id || "") + "</span></p><p>" + escapeText(event.message || "") + "</p></article>";
+          bodyHtml += '<article><h2>' + escapeText(event.phase || "事件") + '</h2><p class="meta"><span class="pill">' + escapeText(event.at || "") + "</span> <span class=\"pill\">" + escapeText(event.task_id || "") + "</span></p><p>" + escapeText(event.message || "") + "</p></article>";
         });
         logRows.forEach(function (task) {
-          bodyHtml += '<article><h2>' + escapeText(task.task_id || "") + '</h2><p class="meta"><span class="pill">' + escapeText(task.state || "") + '</span><span class="pill">' + escapeText(task.command || "") + "</span></p><p>" + escapeText(task.message || "") + "</p></article>";
+          bodyHtml += '<article><h2>' + escapeText(task.task_id || "") + '</h2><p class="meta"><span class="pill">' + escapeText(task.state || "") + '</span> <span class="pill">' + escapeText(task.command || "") + "</span></p><p>" + escapeText(task.message || "") + "</p></article>";
         });
       }
     }
-    list.innerHTML = tabs + '<div class="cards">' + bodyHtml + '</div>';
+    list.innerHTML = '<div class="settings-layout">' + navHtml + '<div class="settings-main">' + bodyHtml + '</div></div>';
+    if (settingsTab === "download") bindDownloadSources();
     var saveProxyButton = document.getElementById("save-proxy");
     if (saveProxyButton) saveProxyButton.addEventListener("click", saveProxy);
     var testProxyButton = document.getElementById("test-proxy");
@@ -1161,7 +1428,6 @@ const appJS = `(function () {
       refreshRoon();
       startRoonPolling();
     }
-    bindPlaylists();
   }
   // bindPlaylists wires the playlist forms wherever they are rendered.
   function bindPlaylists() {
@@ -2003,17 +2269,28 @@ const appJS = `(function () {
     var autoReport = libraryAutomation && libraryAutomation.report ? libraryAutomation.report : {};
     var autoRunning = !!(libraryAutomation && libraryAutomation.running);
     var autoText = libraryAutomationSummary(autoReport, autoRunning);
-    var automationCard = '<article class="automation-card"><div class="section-heading"><div><h2>自动维护</h2><p class="section-copy">索引优先，未变化的音频不重读；扫描、哈希、补图与歌单校验各使用一个低并发通道并主动节流，避免播放时出现整库突发读写。</p></div><span class="run-state ' + (autoRunning ? "running" : "") + '">' + (autoRunning ? "运行中" : "空闲") + '</span></div>' +
+    if (libraryTab !== "maintain" && libraryTab !== "tools") libraryTab = "maintain";
+    var planHtml = '<section class="maintenance-plan automation-card"><div class="section-heading"><div><h2>曲库维护计划</h2><p class="section-copy">未变化文件直接复用索引，后台单通道低并发节流执行。</p></div>' +
+      '<div class="inline-actions"><span class="run-state ' + (autoRunning ? "running" : "") + '">' + (autoRunning ? "运行中" : "空闲") + '</span>' +
+      '<button type="button" id="run-auto-maintenance" class="primary"' + (autoRunning ? " disabled" : "") + '>全部运行</button>' +
+      '<button type="button" id="stop-auto-maintenance" class="quiet"' + (!autoRunning ? " disabled" : "") + '>停止</button></div></div>' +
       '<div class="maintenance-status ' + (autoRunning ? "running" : "") + '" id="auto-maintenance-status" role="status" aria-live="polite">' + escapeText(autoText) + '</div>' +
-      '<div class="option-grid">' +
-      '<label><input type="checkbox" id="auto-maintenance-enabled"' + (auto.enabled ? " checked" : "") + '> 持续自动维护</label>' +
-      '<label><input type="checkbox" id="auto-maintenance-scrape"' + (auto.scrape ? " checked" : "") + '> 刮削补齐</label>' +
-      '<label><input type="checkbox" id="auto-maintenance-dedupe"' + (auto.dedupe ? " checked" : "") + '> 最佳音质去重</label>' +
-      '<label><input type="checkbox" id="auto-maintenance-upgrade"' + (auto.upgrade ? " checked" : "") + '> 音质升级</label>' +
-      '<label><input type="checkbox" id="auto-maintenance-upgrade-hires"' + (auto.upgrade_hires !== false ? " checked" : "") + '> 16-bit 追升 Hi-Res</label>' +
-      '<label><input type="checkbox" id="auto-maintenance-expand"' + (auto.expand ? " checked" : "") + '> 单曲补整专</label>' +
-      '<label>周期（小时）<input type="text" id="auto-maintenance-hours" value="' + escapeText(auto.interval_hours || 6) + '"></label></div>' +
-      '<div class="action-row"><button type="button" id="save-auto-maintenance" class="primary">保存设置</button><button type="button" id="run-auto-maintenance">立即维护全库</button><button type="button" id="run-library-upgrade-now">一键升级全库音质</button><button type="button" id="run-library-expand-now">一键补齐单曲所属专辑</button><button type="button" id="run-library-scrape-now">一键全库刮削（标签·歌手·专辑·封面·歌词）</button><button type="button" id="stop-auto-maintenance" class="quiet">停止</button></div><p id="auto-maintenance-result" class="meta"></p></article>';
+      '<div class="plan-grid">' +
+      '<div class="plan-item"><div><div class="plan-item-head"><label><input type="checkbox" id="auto-maintenance-scrape"' + (auto.scrape ? " checked" : "") + '> 刮削补齐</label></div><span class="plan-stat">已写 ' + displayNumber(autoReport.scrape_written || 0) + ' · 封面歌词 ' + displayNumber(autoReport.artwork_written || 0) + '</span></div>' +
+      '<button type="button"' + (autoRunning ? " disabled" : "") + ' id="run-library-scrape-now">一键全库刮削（标签·歌手·专辑·封面·歌词）</button></div>' +
+      '<div class="plan-item"><div><div class="plan-item-head"><label><input type="checkbox" id="auto-maintenance-dedupe"' + (auto.dedupe ? " checked" : "") + '> 最佳音质去重</label></div><span class="plan-stat">已合并 ' + displayNumber(autoReport.deduplicated || 0) + ' 组</span></div>' +
+      '<button type="button" data-go-libtool="tools">查看重复组</button></div>' +
+      '<div class="plan-item"><div><div class="plan-item-head"><label><input type="checkbox" id="auto-maintenance-upgrade"' + (auto.upgrade ? " checked" : "") + '> 音质升级</label></div>' +
+      '<label class="meta" style="margin:4px 0 0"><input type="checkbox" id="auto-maintenance-upgrade-hires"' + (auto.upgrade_hires !== false ? " checked" : "") + '> 16-bit 追升 Hi-Res</label>' +
+      '<span class="plan-stat">已排升级 ' + displayNumber(autoReport.upgrade_jobs || 0) + ' 项</span></div>' +
+      '<button type="button" id="run-library-upgrade-now"' + (autoRunning ? " disabled" : "") + '>立即升级音质</button></div>' +
+      '<div class="plan-item"><div><div class="plan-item-head"><label><input type="checkbox" id="auto-maintenance-expand"' + (auto.expand ? " checked" : "") + '> 补全专辑</label></div><span class="plan-stat">已排补专 ' + displayNumber(autoReport.expand_jobs || 0) + ' 张</span></div>' +
+      '<button type="button" id="run-library-expand-now"' + (autoRunning ? " disabled" : "") + '>立即补全专辑</button></div>' +
+      '</div>' +
+      '<div class="plan-foot"><div class="option-grid" style="margin:0"><label><input type="checkbox" id="auto-maintenance-enabled"' + (auto.enabled ? " checked" : "") + '> 开启定时维护</label><label>间隔（小时）<input type="text" id="auto-maintenance-hours" value="' + escapeText(auto.interval_hours || 6) + '"></label></div>' +
+      '<button type="button" id="save-auto-maintenance">保存维护计划</button></div>' +
+      '<p id="auto-maintenance-result" class="meta"></p></section>';
+
     var duplicateHtml = "";
     if (duplicateRows.length) {
       duplicateRows.forEach(function (group) {
@@ -2023,74 +2300,82 @@ const appJS = `(function () {
     } else {
       duplicateHtml = '<p class="meta">尚未扫描，或没有可合并的重复项。</p>';
     }
+
     var tabs = subTabsBar("library", [
-      {id: "overview", label: "维护与曲库"},
-      {id: "organize", label: "刮削与整理"},
-      {id: "cleanup", label: "去重与转码"}
+      {id: "maintain", label: "维护计划与文件"},
+      {id: "tools", label: "低频整理工具"}
     ], libraryTab);
+
     var bodyHtml = "";
-    if (libraryTab === "overview") {
-      bodyHtml = automationCard + '<article><div class="section-heading"><div><h2>本地资料库</h2><p class="section-copy">筛选、全选并启动补缺、音质升级或整专补全。</p></div></div>' +
-        '<div class="action-row compact"><button type="button" id="reindex-library" class="primary">重新索引</button><button type="button" id="list-gaps">查看缺轨</button></div>' +
+    if (libraryTab === "maintain") {
+      var filesCard = '<article><div class="section-heading"><div><h2>曲库文件浏览</h2><p class="section-copy">按页勾选或全选曲库，定向执行补缺、音质升级或扩成整专。</p></div>' +
+        '<div class="inline-actions"><button type="button" id="reindex-library">重新索引</button><button type="button" id="list-gaps">查看缺轨</button></div></div>' +
         '<div class="selection-toolbar"><div class="action-row compact"><button type="button" id="library-select-page">选择本页</button><button type="button" id="library-select-all">全选全部</button><button type="button" id="library-clear-selection" class="quiet">清空</button></div><span id="library-selection-label" class="selection-count">已选 0 首</span></div>' +
         '<div class="pagination"><button type="button" id="library-page-prev">上一页</button><button type="button" id="library-page-next">下一页</button><span id="library-page-label" class="meta"></span></div>' +
         '<div id="library-file" class="file-picker"></div>' +
         '<div class="action-row"><button type="button" id="fill-gaps">所选补缺</button><button type="button" id="upgrade-album">所选升级音质</button><button type="button" id="expand-album">所选扩成整专</button></div>' +
         '<p id="library-ops-result" class="meta"></p></article>';
-      libraryRows.forEach(function (entry) {
-        bodyHtml += '<article><h2>' + escapeText(entry.file || entry.source_name || "未命名") + '</h2><p class="meta"><span class="pill">' + escapeText(entry.format || "") + '</span><span class="pill">' + escapeText(entry.decode_state || "") + '</span><span class="pill">' + escapeText(entry.origin || "") + '</span></p><p>' + (entry.file_present ? "文件在库中" : "文件不在库中") + " · " + escapeText((entry.sha256 || "").slice(0, 12)) + "</p></article>";
-      });
-    } else if (libraryTab === "organize") {
-      bodyHtml = '<article><h2>批量刮削与歌词补齐</h2><p class="meta">按目录补写歌名、歌手、专辑、音轨号与分类，并自动补齐封面与同名 .lrc 歌词。</p>' +
+      bodyHtml = planHtml + filesCard;
+      if (libraryRows.length) {
+        bodyHtml += '<div class="cards" style="margin-top:16px">';
+        libraryRows.slice(0, 12).forEach(function (entry) {
+          bodyHtml += '<article><h2>' + escapeText(entry.file || entry.source_name || "未命名") + '</h2><p class="meta"><span class="pill">' + escapeText(entry.format || "") + '</span> <span class="pill">' + escapeText(entry.decode_state || "") + '</span> <span class="pill">' + escapeText(entry.origin || "") + '</span></p><p class="meta">' + (entry.file_present ? "在库" : "缺失") + " · " + escapeText((entry.sha256 || "").slice(0, 12)) + "</p></article>";
+        });
+        bodyHtml += '</div>';
+      }
+      setStatus("", "");
+      list.innerHTML = tabs + bodyHtml;
+    } else {
+      bodyHtml = '<article><h2>定向刮削与歌词补写</h2><p class="meta">对所选文件补写标签、封面与同名 .lrc 歌词。</p>' +
         '<label><input type="checkbox" id="scrape-artwork"> 同时补歌词与封面</label>' +
         '<div class="action-row"><button type="button" id="scrape-preview">预演所选</button><button type="button" id="scrape-apply" class="primary">刮削所选</button><button type="button" id="scrape-whole-library">全库补齐标签·封面·歌词</button></div>' +
-        '<p><button type="button" id="backfill-lrc">补写同名 lrc</button> <button type="button" id="backfill-lrc-preview">先看会改多少</button></p>' +
-        '<p id="backfill-lrc-result" class="meta">补写已有内嵌歌词但缺少同名 .lrc 的音频，不影响已有文件。</p>' +
+        '<div class="action-row compact"><button type="button" id="backfill-lrc">补写同名 lrc</button><button type="button" id="backfill-lrc-preview">预览数量</button></div>' +
+        '<p id="backfill-lrc-result" class="meta"></p>' +
         '<details class="advanced-fold"><summary>单曲手动刮削与覆盖</summary><div class="advanced-fold-body">' +
         '<label>文件路径<input type="text" id="meta-path" placeholder="库内 .flac"></label>' +
         '<label>艺人<input type="text" id="meta-artist"></label><label>专辑<input type="text" id="meta-album"></label><label>曲名<input type="text" id="meta-title"></label>' +
         '<label>目录地址<input type="text" id="meta-catalog" placeholder="本机 MusicBrainz"></label>' +
-        '<label>歌词地址<input type="text" id="meta-lyrics" placeholder="留空用设置里的歌词服务"></label>' +
-        '<label>封面地址<input type="text" id="meta-cover" placeholder="留空用设置里的封面服务"></label>' +
+        '<label>歌词地址<input type="text" id="meta-lyrics" placeholder="留空用默认服务"></label>' +
+        '<label>封面地址<input type="text" id="meta-cover" placeholder="留空用默认服务"></label>' +
         '<label>封面写入<select id="meta-cover-mode"><option value="sidecar">内嵌并保留同名 jpg</option><option value="embedded">只写入 FLAC 内嵌图片</option></select></label>' +
-        '<label><input type="checkbox" id="meta-overwrite"> 覆盖与目录不同的字段（含分类）</label>' +
-        '<p><button type="button" id="complete-metadata">补齐标签封面歌词</button> <button type="button" id="lookup-sources">查其它来源</button></p>' +
+        '<label><input type="checkbox" id="meta-overwrite"> 覆盖与目录不同的字段</label>' +
+        '<div class="action-row compact"><button type="button" id="complete-metadata">补齐标签封面歌词</button><button type="button" id="lookup-sources">查其它来源</button></div>' +
         '<p id="metadata-result" class="meta"></p><div id="sources-result" class="meta"></div>' +
         '</div></details></article>' +
-        '<article><h2>合辑整理</h2><p class="meta">预览不移动文件；合并仅将合辑或 Various Artists 文件夹移入 Compilations。</p>' +
-        '<p><button type="button" id="preview-compilations">预览合辑</button> <button type="button" id="merge-compilations">合并合辑</button></p><p id="compilation-result" class="meta"></p></article>' +
-        '<article><h2>艺人目录与 NCM 解密</h2><p class="meta">整理专辑为“艺人/专辑”结构；NCM 解密不改源文件。</p>' +
-        '<p><button type="button" id="plan-artist-folders">查看艺人目录</button> <button type="button" id="apply-artist-folders" class="primary">一键补全歌手目录</button></p>' +
-        '<label>NCM 路径<input type="text" id="ncm-source" placeholder="库内 .ncm 路径"></label><p><button type="button" id="decrypt-ncm">解密 NCM</button></p><p id="library-tools-result" class="meta"></p></article>';
-    } else {
-      bodyHtml = '<article><h2>重复歌曲</h2><p class="meta">按真实解码音质保留最高版本，不同母带与声道不合并，旧文件移入可恢复隔离区。</p>' +
+        '<article><h2>重复歌曲复核</h2><p class="meta">按真实解码音质保留最高版本，旧文件移入隔离区可恢复。</p>' +
         '<div class="maintenance-status ' + (duplicateScanStatus && duplicateScanStatus.running ? "running" : "") + '" id="duplicate-scan-status" role="status" aria-live="polite">' + escapeText(duplicateScanLabel()) + '</div>' +
-        '<p><button type="button" id="scan-duplicates" class="primary"' + (duplicateScanStatus && duplicateScanStatus.running ? " disabled" : "") + '>低频扫描重复</button> <button type="button" id="stop-duplicate-scan" class="quiet"' + (duplicateScanStatus && duplicateScanStatus.running ? "" : " disabled") + '>停止扫描</button></p>' + duplicateHtml +
+        '<div class="action-row compact"><button type="button" id="scan-duplicates" class="primary"' + (duplicateScanStatus && duplicateScanStatus.running ? " disabled" : "") + '>低频扫描重复</button><button type="button" id="stop-duplicate-scan" class="quiet"' + (duplicateScanStatus && duplicateScanStatus.running ? "" : " disabled") + '>停止扫描</button></div>' + duplicateHtml +
         '<details class="advanced-fold"><summary>恢复历史合并</summary><div class="advanced-fold-body">' +
-        '<label>恢复编号<input type="text" id="restore-merge-id" placeholder="合并后返回的编号"></label><p><button type="button" id="restore-duplicates">恢复这次合并</button></p>' +
+        '<label>恢复编号<input type="text" id="restore-merge-id" placeholder="合并后返回的编号"></label><div class="action-row compact"><button type="button" id="restore-duplicates">恢复合并</button></div>' +
         '</div></details></article>' +
-        '<article><form id="transcode-form"><h2>WAV 无损转 FLAC</h2>' +
-        '<p class="meta">整数 PCM 无损转为 FLAC 并校验 MD5，自动迁移标签与内嵌封面。</p>' +
-        '<label><input type="checkbox" id="wav-auto" checked> 下载进入待入库或重新索引时自动转为 FLAC（推荐）</label>' +
-        '<label>原 WAV<select id="wav-disposal"><option value="keep">保留原文件</option><option value="recycle">移入可恢复回收目录</option><option value="delete">校验通过后删除</option></select></label>' +
-        '<p><button type="button" id="save-wav" class="primary">保存转换设置</button></p><p id="wav-setting-note" class="meta"></p>' +
+        '<article><form id="transcode-form"><h2>WAV 无损转 FLAC</h2><p class="meta">整数 PCM 无损转 FLAC 并校验 MD5。</p>' +
+        '<label><input type="checkbox" id="wav-auto" checked> 入库或索引时自动将 WAV 转为 FLAC</label>' +
+        '<label>原 WAV 处理<select id="wav-disposal"><option value="keep">保留原文件</option><option value="recycle">移入可恢复回收目录</option><option value="delete">校验通过后删除</option></select></label>' +
+        '<div class="action-row compact"><button type="button" id="save-wav" class="primary">保存转换设置</button></div><p id="wav-setting-note" class="meta"></p>' +
         '<details class="advanced-fold"><summary>手动批量转换 WAV</summary><div class="advanced-fold-body">' +
         '<label>单个 WAV<input type="text" id="transcode-source" placeholder="库内或待入库 .wav"></label>' +
-        '<label>批量目录<input type="text" id="transcode-dir" placeholder="留空则只转上面一个文件"></label>' +
-        '<label>多个文件，一行一个<textarea id="transcode-paths" rows="3" placeholder="可选"></textarea></label>' +
-        '<p><button type="submit" class="primary">开始批量转换</button> <button type="button" id="transcode-pause">暂停</button> <button type="button" id="transcode-cancel">取消</button></p>' +
+        '<label>批量目录<input type="text" id="transcode-dir" placeholder="留空则只转单个文件"></label>' +
+        '<label>多文件路径（每行一个）<textarea id="transcode-paths" rows="3"></textarea></label>' +
+        '<div class="action-row compact"><button type="submit" class="primary">开始转换</button><button type="button" id="transcode-pause">暂停</button><button type="button" id="transcode-cancel">取消</button></div>' +
         '<p id="transcode-result" class="meta"></p></div></details></form></article>' +
+        '<article><h2>目录整理与 NCM 解密</h2><p class="meta">整理“艺人/专辑”目录结构、合并合辑或解密 NCM。</p>' +
+        '<div class="action-row compact"><button type="button" id="plan-artist-folders">查看艺人目录</button><button type="button" id="apply-artist-folders" class="primary">一键补全歌手目录</button></div>' +
+        '<div class="action-row compact"><button type="button" id="preview-compilations">预览合辑</button><button type="button" id="merge-compilations">合并合辑</button></div><p id="compilation-result" class="meta"></p>' +
+        '<label>NCM 路径<input type="text" id="ncm-source" placeholder="库内 .ncm 路径"></label><div class="action-row compact"><button type="button" id="decrypt-ncm">解密 NCM</button></div><p id="library-tools-result" class="meta"></p></article>' +
         guardCard();
       if (transcodeRows.length) {
         bodyHtml += '<article><h2>转码记录</h2>';
         transcodeRows.forEach(function (receipt) {
-          bodyHtml += '<p>' + escapeText(receipt.request_id || "") + " · " + escapeText(receipt.format || "") + " · " + escapeText((receipt.sha256 || "").slice(0, 12)) + "<br>" + escapeText(receipt.output || "") + "</p>";
+          bodyHtml += '<p class="meta">' + escapeText(receipt.request_id || "") + " · " + escapeText(receipt.format || "") + " · " + escapeText(receipt.output || "") + "</p>";
         });
         bodyHtml += "</article>";
       }
+      setStatus("", "");
+      list.innerHTML = tabs + '<div class="cards">' + bodyHtml + "</div>";
     }
-    setStatus("", "");
-    list.innerHTML = tabs + '<div class="cards">' + bodyHtml + "</div>";
+    document.querySelectorAll("[data-go-libtool]").forEach(function (b) {
+      b.addEventListener("click", function () { libraryTab = b.getAttribute("data-go-libtool"); renderLibrary(); });
+    });
     bindLibrary();
   }
   function bindLibrary() {
@@ -2796,9 +3081,10 @@ const appJS = `(function () {
       var summary = body.summary || job;
       var actionID = summary.job_id || job.job_id;
       var reviewID = summary.stage === "needs_review" ? actionID : job.job_id;
-      list.hidden = true;
       note.hidden = true;
       detail.hidden = false;
+      var drawerBd = document.getElementById("drawer-backdrop");
+      if (drawerBd) drawerBd.hidden = false;
       document.getElementById("detail-title").textContent = job.label || "未命名";
       detailFields.replaceChildren();
       field("整体状态", executionLabel(summary.execution_state, summary.paused, summary.retry_after_ns) || "未知");
@@ -2986,7 +3272,14 @@ const appJS = `(function () {
   }
   async function controlJob(action, message) {
     if (!currentJob || loading) return;
-    if (message && !window.confirm(message)) return;
+    if (message) {
+      askConfirm(message, function () { runControlJobConfirmed(action); });
+      return;
+    }
+    await runControlJobConfirmed(action);
+  }
+  async function runControlJobConfirmed(action) {
+    if (!currentJob || loading) return;
     setBusy(true);
     setStatus("info", "正在处理");
     try {
@@ -3013,23 +3306,24 @@ const appJS = `(function () {
   }
   async function retryJob() {
     if (!currentJob || loading) return;
-    if (!window.confirm("重试这条任务吗？")) return;
-    setBusy(true);
-    setStatus("info", "正在重试");
-    try {
-      var response = await fetch("/v1/jobs/" + encodeURIComponent(currentActionJobID) + "/review", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "retry"})});
-      var body = await response.json();
-      if (!response.ok || !body || !body.ok) {
-        setStatus("fail", "重试失败。" + (body && body.code ? "（" + body.code + "）" : ""));
-        return;
+    askConfirm("重新执行这条任务？", async function () {
+      setBusy(true);
+      setStatus("info", "正在重试");
+      try {
+        var response = await fetch("/v1/jobs/" + encodeURIComponent(currentActionJobID) + "/review", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "retry"})});
+        var body = await response.json();
+        if (!response.ok || !body || !body.ok) {
+          setStatus("fail", "重试失败。" + (body && body.code ? "（" + body.code + "）" : ""));
+          return;
+        }
+        setStatus("ok", "已重试。");
+      } catch (err) {
+        setStatus("fail", "重试中断。");
+      } finally {
+        setBusy(false);
       }
-      setStatus("ok", "已重试。");
-    } catch (err) {
-      setStatus("fail", "重试中断。");
-    } finally {
-      setBusy(false);
-    }
-    openJob(currentJob.job_id);
+      openJob(currentJob.job_id);
+    });
   }
   async function reloadThen(kind, text) {
     setBusy(false);
@@ -3064,29 +3358,14 @@ const appJS = `(function () {
         setStatus("info", "正在读取");
       }
     }
+    if (viewAliases[reqView]) reqView = viewAliases[reqView];
     try {
-      if (reqView === "search") {
-        var searchRes = await Promise.all([fetchJSON("/v1/sites"), fetchJSON("/v1/playlists")]);
+      if (reqView === "acquire") {
+        var acqRes = await Promise.all([fetchJSON("/v1/sites"), fetchJSON("/v1/playlists"), fetchJSON("/v1/subscriptions")]);
         if (seq !== loadSeq) return;
-        if (searchRes[0] && Array.isArray(searchRes[0].sites)) siteRows = searchRes[0].sites;
-        if (searchRes[1] && Array.isArray(searchRes[1].playlists)) playlistRows = searchRes[1].playlists;
-      } else if (reqView === "sites") {
-        var siteRes = await Promise.all([
-          fetchJSON("/v1/sites"),
-          fetchJSON("/v1/settings/download"),
-          fetchJSON("/v1/settings/cookies"),
-          fetchJSON("/v1/settings/streaming/netease"),
-          fetchJSON("/v1/settings/streaming/qobuz")
-        ]);
-        if (seq !== loadSeq) return;
-        if (siteRes[0] && Array.isArray(siteRes[0].sites)) siteRows = siteRes[0].sites;
-        if (siteRes[1] && siteRes[1].ok) {
-          downloadSettings = siteRes[1];
-          streamingOrder = (downloadSettings.streaming_order && downloadSettings.streaming_order.length) ? downloadSettings.streaming_order.slice() : (downloadSettings.streaming_sources || []).map(function (step) { return step.name; });
-        }
-        if (siteRes[2] && Array.isArray(siteRes[2].sites)) cookieSettings = siteRes[2].sites;
-        if (siteRes[3] && siteRes[3].ok) neteaseStatus = siteRes[3];
-        if (siteRes[4] && siteRes[4].ok) qobuzStatus = siteRes[4];
+        if (acqRes[0] && Array.isArray(acqRes[0].sites)) siteRows = acqRes[0].sites;
+        if (acqRes[1] && Array.isArray(acqRes[1].playlists)) playlistRows = acqRes[1].playlists;
+        if (acqRes[2] && Array.isArray(acqRes[2].subscriptions)) subscriptionRows = acqRes[2].subscriptions;
       } else if (reqView === "settings") {
         var setCalls = [
           fetchJSON("/v1/sites"),
@@ -3098,7 +3377,11 @@ const appJS = `(function () {
           fetchJSON("/v1/settings/discogs"),
           fetchJSON("/v1/settings/library"),
           fetchJSON("/v1/settings/servers"),
-          fetchJSON("/v1/migration")
+          fetchJSON("/v1/migration"),
+          fetchJSON("/v1/settings/download"),
+          fetchJSON("/v1/settings/cookies"),
+          fetchJSON("/v1/settings/streaming/netease"),
+          fetchJSON("/v1/settings/streaming/qobuz")
         ];
         if (settingsTab === "logs") setCalls.push(fetchJSON("/v1/logs"));
         var setRes = await Promise.all(setCalls);
@@ -3113,9 +3396,16 @@ const appJS = `(function () {
         if (setRes[7] && setRes[7].ok) librarySettings = setRes[7].library;
         if (setRes[8] && setRes[8].ok) serverSettings = setRes[8].servers;
         if (setRes[9] && setRes[9].ok) migrationReport = setRes[9];
-        if (setRes[10]) {
-          logRows = Array.isArray(setRes[10].tasks) ? setRes[10].tasks : [];
-          logEvents = Array.isArray(setRes[10].events) ? setRes[10].events : [];
+        if (setRes[10] && setRes[10].ok) {
+          downloadSettings = setRes[10];
+          streamingOrder = (downloadSettings.streaming_order && downloadSettings.streaming_order.length) ? downloadSettings.streaming_order.slice() : (downloadSettings.streaming_sources || []).map(function (step) { return step.name; });
+        }
+        if (setRes[11] && Array.isArray(setRes[11].sites)) cookieSettings = setRes[11].sites;
+        if (setRes[12] && setRes[12].ok) neteaseStatus = setRes[12];
+        if (setRes[13] && setRes[13].ok) qobuzStatus = setRes[13];
+        if (setRes[14]) {
+          logRows = Array.isArray(setRes[14].tasks) ? setRes[14].tasks : [];
+          logEvents = Array.isArray(setRes[14].events) ? setRes[14].events : [];
         }
       } else if (reqView === "library") {
         var dupPath = "/v1/library/duplicates/status" + (duplicateRows.length ? "" : "?include=result");
@@ -3133,19 +3423,11 @@ const appJS = `(function () {
           duplicateScanStatus = libRes[3].status || duplicateScanStatus;
           if (libRes[3].result && Array.isArray(libRes[3].result.groups)) duplicateRows = libRes[3].result.groups;
         }
-      } else if (reqView === "logs") {
-        var logBody = await fetchJSON("/v1/logs");
-        if (seq !== loadSeq) return;
-        if (logBody) {
-          logRows = Array.isArray(logBody.tasks) ? logBody.tasks : [];
-          logEvents = Array.isArray(logBody.events) ? logBody.events : [];
-        }
       } else {
-        var jobsURL = reqView === "review" ? "/v1/jobs?review=1&counts=1" : (reqView === "tasks" ? "/v1/jobs?roots=1&counts=1&live=1" : "/v1/jobs?live=1&counts=1");
+        var jobsURL = reqView === "review" ? "/v1/jobs?review=1&counts=1" : "/v1/jobs?roots=1&counts=1&live=1";
         var tasks = [fetchTimeout(jobsURL, {}, 15000).then(function (r) { return r.json(); })];
-        if (reqView === "tasks" && !quiet) {
-          tasks.push(fetchJSON("/v1/playlists"));
-          tasks.push(fetchJSON("/v1/subscriptions"));
+        if (reqView === "overview") {
+          tasks.push(fetchJSON("/v1/library/automation"));
         }
         var settled = await Promise.all(tasks);
         if (seq !== loadSeq) return;
@@ -3157,8 +3439,7 @@ const appJS = `(function () {
         pipelinePaused = !!body.pipeline_paused;
         autoReviewStatus = body.auto_review || autoReviewStatus;
         lastLoadedAt = Date.now();
-        if (settled[1] && Array.isArray(settled[1].playlists)) playlistRows = settled[1].playlists;
-        if (settled[2] && Array.isArray(settled[2].subscriptions)) subscriptionRows = settled[2].subscriptions;
+        if (settled[1] && settled[1].ok) libraryAutomation = settled[1];
       }
       if (seq !== loadSeq) return;
       viewLoaded[reqView] = true;
@@ -3210,18 +3491,133 @@ const appJS = `(function () {
   function arm() {
     clearTimeout(timer);
     if (document.hidden) return;
-    if (view !== "tasks" && view !== "queue" && view !== "review") return;
+    if (view !== "overview" && view !== "tasks" && view !== "queue" && view !== "review") return;
     var queued = checkCount(globalJobCounts || {}, "queued");
     if (activeCount <= 0 && queued <= 0) return;
-    timer = setTimeout(function () { load(true); }, view === "tasks" ? (activeCount > 0 ? 5000 : 30000) : (activeCount > 0 ? 2500 : 15000));
+    timer = setTimeout(function () { load(true); }, (view === "overview" || view === "tasks") ? (activeCount > 0 ? 5000 : 30000) : (activeCount > 0 ? 2500 : 15000));
   }
   function switchView(nextView) {
     if (!nextView) return;
+    if (viewAliases[nextView]) nextView = viewAliases[nextView];
     view = nextView;
-    detail.hidden = true;
+    closeDrawer();
+    closeConfirm();
     lastTasksSig = "";
     load();
   }
+  var paletteItems = [
+    {label: "去往：概览（流水线与维护实时总览）", hint: "页面 · 1", run: function () { switchView("overview"); }},
+    {label: "去往：获取（歌单导入 / 搜索 / 订阅）", hint: "页面 · 2 /", run: function () { switchView("acquire"); setTimeout(function () { var q = document.getElementById("search-query"); if (q) q.focus(); }, 30); }},
+    {label: "去往：任务（筛选与批量队列）", hint: "页面 · 3", run: function () { switchView("tasks"); }},
+    {label: "去往：曲库（维护计划与本地文件）", hint: "页面 · 4", run: function () { libraryTab = "maintain"; switchView("library"); }},
+    {label: "去往：曲库低频工具（去重复核 / WAV 转码 / 合辑 / NCM）", hint: "曲库", run: function () { libraryTab = "tools"; switchView("library"); }},
+    {label: "设置：下载源（Qobuz / 四站 PT / 流媒体回退）", hint: "设置", run: function () { settingsTab = "download"; switchView("settings"); }},
+    {label: "设置：目录与网络（音乐库目录 / 出站代理 / qBittorrent）", hint: "设置", run: function () { settingsTab = "general"; switchView("settings"); }},
+    {label: "设置：元数据与 AI（歌词封面 LrcApi / Discogs / AI）", hint: "设置", run: function () { settingsTab = "scrape"; switchView("settings"); }},
+    {label: "设置：媒体服务器（Plex / Navidrome / Roon）", hint: "设置", run: function () { settingsTab = "media"; switchView("settings"); }},
+    {label: "设置：系统与运行日志", hint: "设置", run: function () { settingsTab = "logs"; switchView("settings"); }},
+    {label: "动作：全部运行曲库维护计划", hint: "曲库养护", run: function () { libraryTab = "maintain"; switchView("library"); setTimeout(runLibraryAutomationNow, 80); }},
+    {label: "动作：一键全库刮削（标签·歌手·专辑·封面·歌词）", hint: "曲库养护", run: function () { libraryTab = "maintain"; switchView("library"); setTimeout(runWholeLibraryScrape, 80); }},
+    {label: "动作：一键全库音质升级", hint: "曲库养护", run: function () { libraryTab = "maintain"; switchView("library"); setTimeout(runWholeLibraryUpgrade, 80); }},
+    {label: "动作：一键补全单曲所属专辑", hint: "曲库养护", run: function () { libraryTab = "maintain"; switchView("library"); setTimeout(runWholeLibraryExpansion, 80); }},
+    {label: "动作：AI 核对全部待定任务", hint: "任务队列", run: function () { taskFilter = "review"; switchView("tasks"); setTimeout(reviewAllAI, 80); }},
+    {label: "动作：切换浅色 / 暗色 / 跟随系统主题", hint: "外观", run: function () { cycleTheme(); }}
+  ];
+  var paletteIndex = 0;
+  var paletteFiltered = [];
+  function renderPaletteList() {
+    var ul = document.getElementById("palette-list");
+    if (!ul) return;
+    if (!paletteFiltered.length) {
+      ul.innerHTML = '<li class="palette-item"><small>没有匹配的命令</small></li>';
+      return;
+    }
+    if (paletteIndex >= paletteFiltered.length) paletteIndex = 0;
+    ul.innerHTML = paletteFiltered.map(function (item, idx) {
+      return '<li class="palette-item" role="option" data-palette-idx="' + idx + '" aria-selected="' + (idx === paletteIndex ? "true" : "false") + '"><span>' + escapeText(item.label) + '</span><small>' + escapeText(item.hint || "") + '</small></li>';
+    }).join("");
+  }
+  function openPalette() {
+    var bd = document.getElementById("palette-backdrop");
+    var inp = document.getElementById("palette-input");
+    if (!bd || !inp) return;
+    bd.hidden = false;
+    inp.value = "";
+    paletteFiltered = paletteItems.slice();
+    paletteIndex = 0;
+    renderPaletteList();
+    setTimeout(function () { inp.focus(); }, 10);
+  }
+  function closePalette() {
+    var bd = document.getElementById("palette-backdrop");
+    if (bd) bd.hidden = true;
+  }
+  function applyThemePref(pref) {
+    var root = document.documentElement;
+    var btn = document.getElementById("toggle-theme");
+    if (pref === "light" || pref === "dark") root.setAttribute("data-theme", pref);
+    else root.removeAttribute("data-theme");
+    if (btn) btn.textContent = pref === "light" ? "浅色" : (pref === "dark" ? "暗色" : "跟随系统");
+  }
+  function cycleTheme() {
+    var cur = "";
+    try { cur = localStorage.getItem("musicops-theme") || ""; } catch (e) {}
+    var next = cur === "" ? "light" : (cur === "light" ? "dark" : "");
+    try {
+      if (next) localStorage.setItem("musicops-theme", next);
+      else localStorage.removeItem("musicops-theme");
+    } catch (e) {}
+    applyThemePref(next);
+  }
+  (function initThemeAndOverlays() {
+    var saved = "";
+    try { saved = localStorage.getItem("musicops-theme") || ""; } catch (e) {}
+    applyThemePref(saved);
+    var tBtn = document.getElementById("toggle-theme");
+    if (tBtn) tBtn.addEventListener("click", cycleTheme);
+    var pBtn = document.getElementById("open-palette");
+    if (pBtn) pBtn.addEventListener("click", openPalette);
+    var pBd = document.getElementById("palette-backdrop");
+    if (pBd) pBd.addEventListener("click", function (ev) { if (ev.target === pBd) closePalette(); });
+    var pInp = document.getElementById("palette-input");
+    if (pInp) {
+      pInp.addEventListener("input", function () {
+        var q = pInp.value.trim().toLowerCase();
+        paletteFiltered = !q ? paletteItems.slice() : paletteItems.filter(function (it) {
+          return (it.label + " " + (it.hint || "")).toLowerCase().indexOf(q) >= 0;
+        });
+        paletteIndex = 0;
+        renderPaletteList();
+      });
+      pInp.addEventListener("keydown", function (ev) {
+        if (ev.key === "ArrowDown") { ev.preventDefault(); paletteIndex = Math.min(paletteFiltered.length - 1, paletteIndex + 1); renderPaletteList(); }
+        else if (ev.key === "ArrowUp") { ev.preventDefault(); paletteIndex = Math.max(0, paletteIndex - 1); renderPaletteList(); }
+        else if (ev.key === "Enter") {
+          ev.preventDefault();
+          var chosen = paletteFiltered[paletteIndex];
+          closePalette();
+          if (chosen && chosen.run) chosen.run();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          closePalette();
+        }
+      });
+    }
+    var pList = document.getElementById("palette-list");
+    if (pList) pList.addEventListener("click", function (ev) {
+      var li = ev.target.closest("[data-palette-idx]");
+      if (!li) return;
+      var chosen = paletteFiltered[Number(li.getAttribute("data-palette-idx"))];
+      closePalette();
+      if (chosen && chosen.run) chosen.run();
+    });
+    var dBd = document.getElementById("drawer-backdrop");
+    if (dBd) dBd.addEventListener("click", closeDrawer);
+    var cYes = document.getElementById("confirm-yes");
+    var cNo = document.getElementById("confirm-no");
+    if (cYes) cYes.addEventListener("click", function () { var fn = pendingConfirm; closeConfirm(); if (fn) fn(); });
+    if (cNo) cNo.addEventListener("click", closeConfirm);
+  })();
   document.getElementById("nav").addEventListener("click", function (event) {
     var button = event.target.closest("button");
     if (!button || !button.getAttribute("data-view")) return;
@@ -3231,29 +3627,36 @@ const appJS = `(function () {
     if (document.hidden) {
       clearTimeout(timer);
       if (queueTimer) { clearTimeout(queueTimer); queueTimer = null; }
-    } else if (view === "tasks" || view === "queue" || view === "review") {
+    } else if (view === "overview" || view === "tasks" || view === "queue" || view === "review") {
       load(true);
     }
   });
   document.addEventListener("keydown", function (event) {
+    if ((event.ctrlKey || event.metaKey) && (event.key === "k" || event.key === "K")) {
+      event.preventDefault();
+      var pBd = document.getElementById("palette-backdrop");
+      if (pBd && !pBd.hidden) closePalette(); else openPalette();
+      return;
+    }
     if (event.ctrlKey || event.metaKey || event.altKey) return;
+    var pBdOpen = document.getElementById("palette-backdrop");
+    if (pBdOpen && !pBdOpen.hidden) return;
     var activeTag = document.activeElement ? (document.activeElement.tagName || "").toUpperCase() : "";
     if (event.key === "Escape") {
+      if (pendingConfirm) { closeConfirm(); return; }
+      if (!detail.hidden) { closeDrawer(); return; }
       if (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT") {
         document.activeElement.blur();
-      } else if (!detail.hidden) {
-        detail.hidden = true;
-        render();
       }
       return;
     }
     if (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT") return;
     if (event.key === "/") {
       event.preventDefault();
-      if (view !== "search") switchView("search");
+      if (view !== "acquire") switchView("acquire");
       setTimeout(function () { var q = document.getElementById("search-query"); if (q) q.focus(); }, 30);
     } else if (event.key >= "1" && event.key <= "5") {
-      var order = ["tasks", "search", "library", "sites", "settings"];
+      var order = ["overview", "acquire", "tasks", "library", "settings"];
       var target = order[Number(event.key) - 1];
       if (target && target !== view) switchView(target);
     }
@@ -3273,6 +3676,10 @@ const appJS = `(function () {
     if (bar) bar.addEventListener("dblclick", function (e) { if (!e.target.closest("button, a, input")) rt.WindowToggleMaximise(); });
   })();
   list.addEventListener("click", function (event) {
+    var goViewBtn = event.target.closest("button[data-go-view]");
+    if (goViewBtn) { switchView(goViewBtn.getAttribute("data-go-view")); return; }
+    var goTasksBtn = event.target.closest("button[data-go-tasks]");
+    if (goTasksBtn) { taskFilter = goTasksBtn.getAttribute("data-go-tasks") || "all"; switchView("tasks"); return; }
     var subTabButton = event.target.closest("button[data-subtab]");
     if (subTabButton) {
       var parts = (subTabButton.getAttribute("data-subtab") || "").split(":");
@@ -3311,8 +3718,7 @@ const appJS = `(function () {
   });
   document.getElementById("back").addEventListener("click", function () {
     if (loading) return;
-    detail.hidden = true;
-    render();
+    closeDrawer();
   });
   document.getElementById("pause-job").addEventListener("click", function () { controlJob("pause", ""); });
   document.getElementById("resume-job").addEventListener("click", function () { controlJob("resume", ""); });

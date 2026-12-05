@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
@@ -2188,22 +2189,51 @@ func (a *App) albumNeedsExpansion(ctx context.Context, client *musicbrainz.Clien
 	return expand, err
 }
 
+func trimCatalogField(value string, maxBytes int) string {
+	value = strings.TrimSpace(value)
+	if len(value) <= maxBytes {
+		return value
+	}
+	for len(value) > maxBytes {
+		_, size := utf8.DecodeLastRuneInString(value)
+		if size <= 0 {
+			return value[:maxBytes]
+		}
+		value = value[:len(value)-size]
+	}
+	return strings.TrimSpace(value)
+}
+
 func (a *App) albumExpansionState(ctx context.Context, client *musicbrainz.Client, tracks []localWorkflowTrack) (bool, int, error) {
-	if len(tracks) == 0 {
+	if len(tracks) == 0 || len(tracks) > catalogMaxTracks {
+		return false, 0, nil
+	}
+	artist := trimCatalogField(localWorkflowAlbumArtist(tracks), 500)
+	album := trimCatalogField(tracks[0].Album, 500)
+	if artist == "" || album == "" {
 		return false, 0, nil
 	}
 	requestTracks := make([]catalogTrackRequest, 0, len(tracks))
 	for _, track := range tracks {
+		title := trimCatalogField(track.Title, 500)
+		if title == "" {
+			base := filepath.Base(track.Path)
+			title = trimCatalogField(strings.TrimSuffix(base, filepath.Ext(base)), 500)
+		}
+		if title == "" {
+			// 缺少曲名无法核验完整曲目表，安全跳过扩专而非报错
+			return false, 0, nil
+		}
 		duration := track.Duration
-		requestTrack := catalogTrackRequest{Title: track.Title, Artists: []string{track.Artist}}
+		requestTrack := catalogTrackRequest{Title: title, Artists: []string{trimCatalogField(track.Artist, 200)}}
 		if duration > 0 && duration <= 24*3600 {
 			requestTrack.Duration = &duration
 		}
 		requestTracks = append(requestTracks, requestTrack)
 	}
 	lookup, err := identifyCatalogLookup(ctx, client, a.engine, catalogIdentifyRequest{
-		Artist: localWorkflowAlbumArtist(tracks),
-		Album:  tracks[0].Album,
+		Artist: artist,
+		Album:  album,
 		Tracks: requestTracks,
 	}, catalogBudget, catalogTTL)
 	if err != nil {

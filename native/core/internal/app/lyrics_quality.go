@@ -20,6 +20,12 @@ import (
 const defaultLyricsFallbackURL = "https://lrclib.net/api/search"
 
 var maskedLyricsPattern = regexp.MustCompile(`(?i)(?:\*{2,}|[[:alpha:]]\*+[[:alpha:]]*)`)
+var lrcTimestampPattern = regexp.MustCompile(`\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]`)
+
+// hasLRCTimestamps 判断歌词是否包含标准时间轴（如 [00:12.34]）。
+func hasLRCTimestamps(text string) bool {
+	return lrcTimestampPattern.MatchString(text)
+}
 
 // hasMaskedLyrics rejects common catalogue placeholders such as "****",
 // "f***", "p*ssy" and "s**t". A single decorative asterisk is not enough to
@@ -80,14 +86,21 @@ func lyricsSidecarUsable(audioPath string) bool {
 // exists, it returns empty so a placeholder is never newly written.
 func (a *App) cleanFetchedLyrics(ctx context.Context, artist, album, title, lyrics string) string {
 	lyrics = strings.TrimSpace(lyrics)
+	// 若已拿到可用且带时间轴的 LRC 歌词，直接采用
+	if lyricsTextUsable(lyrics) && hasLRCTimestamps(lyrics) {
+		return lyrics
+	}
+	// 若为空、含屏蔽词或缺少时间轴，尝试向 LRCLIB 获取带时间轴的同步歌词
+	fallback, err := a.fetchLRCLIBCleanLyrics(ctx, artist, album, title)
+	if err == nil && lyricsTextUsable(fallback) {
+		if hasLRCTimestamps(fallback) || !lyricsTextUsable(lyrics) {
+			return fallback
+		}
+	}
 	if lyricsTextUsable(lyrics) {
 		return lyrics
 	}
-	fallback, err := a.fetchLRCLIBCleanLyrics(ctx, artist, album, title)
-	if err != nil || !lyricsTextUsable(fallback) {
-		return ""
-	}
-	return fallback
+	return ""
 }
 
 type lrclibSearchResult struct {

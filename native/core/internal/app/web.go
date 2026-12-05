@@ -1266,6 +1266,12 @@ const appJS = `(function () {
       '<div class="option-grid composer-options"><label><input type="checkbox" id="playlist-enqueue" checked> 拉取后直接创建入库任务</label><label><input type="checkbox" id="playlist-auto-subscribe" checked> 同时开启周期自动订阅</label><label><input type="checkbox" id="playlist-album" checked> 同时补全缺失的整张专辑</label><label>入库范围<select id="playlist-mode"><option value="all">全部曲目</option><option value="pick">先选择部分曲目</option></select></label></div>' +
       '<details class="advanced-fold"><summary>调试选项</summary><div class="advanced-fold-body"><label>本机测试地址（留空访问公开接口）<input type="text" id="remote-base" placeholder="留空访问平台公开接口"></label></div></details>' +
       '<div class="action-row"><button type="button" id="fetch-playlist" class="primary">拉取并创建入库任务</button><span class="form-note">不会直接打开歌单文件里的链接</span></div><p id="playlist-fetch-result" class="meta" aria-live="polite"></p><div id="playlist-pick"></div></section>' +
+      '<section class="composer-section"><div class="section-heading"><div><h2>快速入库与周期订阅</h2><p class="section-copy">与 TG Bot 能力完全一致：支持全平台歌单 / 专辑 / 单曲链接、MusicBrainz 歌手正规专辑/EP 与指定专辑入库。</p></div><span class="section-badge">全平台</span></div>' +
+      '<div class="field-grid"><label>全平台链接（歌单 / 专辑 / 单曲）<input type="text" id="intake-url" placeholder="Qobuz / Deezer / Apple / Spotify / 网易云 / QQ / 汽水 / 酷我 / 酷狗 / YouTube"></label><label>订阅间隔（小时）<input type="number" id="intake-hours" min="1" max="168" value="6"></label></div>' +
+      '<div class="action-row"><button type="button" id="intake-url-once" class="primary">单次入库</button><button type="button" id="intake-url-sub">周期订阅</button></div><p id="intake-url-result" class="meta" aria-live="polite"></p>' +
+      '<div class="field-grid" style="margin-top:12px"><label>歌手名（MusicBrainz 正规专辑 / EP）<input type="text" id="intake-artist-q" placeholder="如 Avicii / 周杰伦"></label><div class="action-row" style="align-items:flex-end"><button type="button" id="intake-artist-search">搜索歌手</button></div></div><div id="intake-artist-results" class="saved-list"></div>' +
+      '<div class="field-grid" style="margin-top:12px"><label>专辑歌手<input type="text" id="intake-album-artist" placeholder="歌手名"></label><label>专辑名<input type="text" id="intake-album-name" placeholder="专辑名"></label><label>年份（可选）<input type="text" id="intake-album-year" placeholder="如 2013"></label></div>' +
+      '<div class="action-row"><button type="button" id="intake-album-submit">单次入库整张专辑</button></div><p id="intake-album-result" class="meta" aria-live="polite"></p></section>' +
       '<section class="composer-section"><div class="section-heading"><div><h2>已存歌单</h2><p class="section-copy">' + (playlistRows.length ? '可在检索页作为流媒体回退来源。' : '还没有已存歌单。') + '</p></div><span class="section-count">' + displayNumber(playlistRows.length) + '</span></div><div class="saved-list">' + (saved || '<div class="inline-empty">保存歌单后会显示在这里。</div>') + '</div></section>' +
       '<details class="composer-group"><summary><span><strong>导入文件或文本</strong><small>M3U、CSV、JSON、TSV、TXT 或 XLSX</small></span><span class="summary-disclosure" aria-hidden="true"></span></summary><div class="composer-group-body"><div class="field-grid"><label>歌单名称<input type="text" id="playlist-name" placeholder="留空使用文件里的名称"></label><label>文本顺序<select id="playlist-order"><option value="artist-title">歌手 - 歌名</option><option value="title-artist">歌名 - 歌手</option></select></label></div><label>上传文件<input type="file" id="playlist-file" accept=".m3u,.m3u8,.json,.csv,.tsv,.txt,.xlsx"></label><label>或粘贴内容<textarea id="playlist-content" rows="4" placeholder="歌手 - 歌名，或带表头的 CSV / JSON"></textarea></label><div class="action-row"><button type="button" id="save-playlist" class="primary">保存歌单</button></div></div></details>' +
       '<details class="composer-group"><summary><span><strong>识别链接</strong><small>只在本地解析平台与歌单 ID</small></span><span class="summary-disclosure" aria-hidden="true"></span></summary><div class="composer-group-body"><label>分享链接或歌单 ID<input type="text" id="playlist-link" placeholder="https://music.163.com/playlist?id=123"></label><div class="action-row"><button type="button" id="locate-playlist">识别链接</button></div><p id="playlist-locate-result" class="meta"></p></div></details>' +
@@ -1464,6 +1470,14 @@ const appJS = `(function () {
     if (fetchPlaylistButton) fetchPlaylistButton.addEventListener("click", fetchRemotePlaylist);
     var saveSubscriptionButton = document.getElementById("save-subscription");
     if (saveSubscriptionButton) saveSubscriptionButton.addEventListener("click", saveSubscription);
+    var intakeOnceBtn = document.getElementById("intake-url-once");
+    if (intakeOnceBtn) intakeOnceBtn.addEventListener("click", function () { submitIntakeURL(false); });
+    var intakeSubBtn = document.getElementById("intake-url-sub");
+    if (intakeSubBtn) intakeSubBtn.addEventListener("click", function () { submitIntakeURL(true); });
+    var intakeArtistBtn = document.getElementById("intake-artist-search");
+    if (intakeArtistBtn) intakeArtistBtn.addEventListener("click", searchIntakeArtist);
+    var intakeAlbumBtn = document.getElementById("intake-album-submit");
+    if (intakeAlbumBtn) intakeAlbumBtn.addEventListener("click", submitIntakeAlbum);
     document.querySelectorAll("[data-sub-check]").forEach(function (button) {
       button.addEventListener("click", function () { checkSubscription(button.getAttribute("data-sub-check")); });
     });
@@ -2133,6 +2147,94 @@ const appJS = `(function () {
         apply.disabled = false;
       }
     });
+  }
+  async function submitIntakeURL(subscribe) {
+    if (loading) return;
+    var urlInput = document.getElementById("intake-url");
+    var resEl = document.getElementById("intake-url-result");
+    var raw = urlInput ? urlInput.value.trim() : "";
+    if (!raw) { setStatus("fail", "请先粘贴音乐平台链接。"); return; }
+    var hours = parseInt((document.getElementById("intake-hours") || {}).value, 10) || 6;
+    setBusy(true);
+    if (resEl) resEl.textContent = "正在解析链接并提交入库...";
+    try {
+      var body = await postSetting("/v1/intake/url", {url: raw, subscribe: !!subscribe, interval_hours: hours});
+      var msg = body.subscribed ? ("已订阅：" + (body.name || body.playlist_id) + "（" + (body.tracks || 0) + " 首）") : ("已入队：" + (body.album || body.name || body.title || raw) + "（" + (body.queued || 1) + " 项）");
+      if (resEl) resEl.textContent = msg;
+      await reloadThen("ok", msg);
+    } catch (err) {
+      var errMsg = (err && err.message) ? err.message : "解析或入库失败";
+      if (resEl) resEl.textContent = errMsg;
+      setStatus("fail", errMsg);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function searchIntakeArtist() {
+    if (loading) return;
+    var qEl = document.getElementById("intake-artist-q");
+    var box = document.getElementById("intake-artist-results");
+    var q = qEl ? qEl.value.trim() : "";
+    if (!q) { setStatus("fail", "请输入歌手名称。"); return; }
+    setBusy(true);
+    if (box) box.innerHTML = '<div class="inline-empty">正在查询 MusicBrainz...</div>';
+    try {
+      var body = await postSetting("/v1/intake/artist/search", {query: q});
+      var list = body.artists || [];
+      if (!list.length) {
+        if (box) box.innerHTML = '<div class="inline-empty">未找到匹配歌手。</div>';
+      } else if (box) {
+        box.innerHTML = list.map(function (a) {
+          var meta = [a.country, a.disambiguation].filter(Boolean).join(" · ");
+          return '<div class="saved-playlist"><div><strong>' + escapeText(a.name) + '</strong><span>' + escapeText(meta || "MusicBrainz 歌手") + '</span></div><div class="inline-actions"><button type="button" data-mb-once="' + escapeText(a.mbid) + '" data-mb-name="' + escapeText(a.name) + '">单次入库</button><button type="button" class="primary" data-mb-sub="' + escapeText(a.mbid) + '" data-mb-name="' + escapeText(a.name) + '">周期订阅</button></div></div>';
+        }).join("");
+        box.querySelectorAll("[data-mb-once]").forEach(function (btn) {
+          btn.addEventListener("click", function () { applyIntakeArtist(btn.getAttribute("data-mb-once"), btn.getAttribute("data-mb-name"), false); });
+        });
+        box.querySelectorAll("[data-mb-sub]").forEach(function (btn) {
+          btn.addEventListener("click", function () { applyIntakeArtist(btn.getAttribute("data-mb-sub"), btn.getAttribute("data-mb-name"), true); });
+        });
+      }
+    } catch (err) {
+      if (box) box.innerHTML = '<div class="inline-empty">查询失败：' + escapeText(err && err.message ? err.message : "网络错误") + '</div>';
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function applyIntakeArtist(mbid, name, subscribe) {
+    if (loading || !mbid) return;
+    setBusy(true);
+    setStatus("info", "正在拉取 " + name + " 的正规专辑/EP 目录...");
+    try {
+      var body = await postSetting("/v1/intake/artist/apply", {mbid: mbid, name: name, subscribe: !!subscribe, interval_hours: 24});
+      var msg = (subscribe ? "已订阅歌手 " : "已单次入库歌手 ") + name + "：共 " + (body.releases || 0) + " 张正规专辑/EP，已入队 " + (body.queued || 0) + " 张。";
+      await reloadThen("ok", msg);
+    } catch (err) {
+      setStatus("fail", "歌手入库失败：" + (err && err.message ? err.message : "未知错误"));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function submitIntakeAlbum() {
+    if (loading) return;
+    var artist = (document.getElementById("intake-album-artist") || {}).value || "";
+    var album = (document.getElementById("intake-album-name") || {}).value || "";
+    var year = (document.getElementById("intake-album-year") || {}).value || "";
+    var resEl = document.getElementById("intake-album-result");
+    if (!artist.trim() || !album.trim()) { setStatus("fail", "请填写歌手名和专辑名。"); return; }
+    setBusy(true);
+    try {
+      var body = await postSetting("/v1/intake/album", {artist: artist.trim(), album: album.trim(), year: year.trim()});
+      var msg = "已入队整张专辑：" + body.artist + " - " + body.album;
+      if (resEl) resEl.textContent = msg;
+      await reloadThen("ok", msg);
+    } catch (err) {
+      var errMsg = err && err.message ? err.message : "专辑入库失败";
+      if (resEl) resEl.textContent = errMsg;
+      setStatus("fail", errMsg);
+    } finally {
+      setBusy(false);
+    }
   }
   async function saveSubscription() {
     if (loading) return;

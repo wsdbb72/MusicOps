@@ -480,7 +480,7 @@ func TestPhase2WebUIFragments(t *testing.T) {
 	script := getAuth(t, application, "/app.js")
 	page := home.Body.String() + script.Body.String()
 	for _, fragment := range []string{
-		`data-view="search"`, `data-view="settings"`, `id="retry-job"`, `id="review-box"`,
+		`data-view="acquire"`, `data-view="settings"`, `id="retry-job"`, `id="review-box"`,
 		"setStatus(", "/v1/jobs/batch", "/v1/sites/preflight", "/v1/settings/download",
 		"review-candidate", "data-batch-action", "search-form", "preflight-site",
 		"run-library-scrape-now", "scrape-whole-library", "stop-auto-maintenance", "/v1/library/scrape/whole",

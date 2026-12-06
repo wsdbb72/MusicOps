@@ -372,8 +372,31 @@ type mbArtistCandidate struct {
 	Score          int    `json:"score"`
 }
 
+// itunesCountriesFor 按语种选择海外无审查 iTunes 区域（中文优先 TW+HK 绕过大陆平台屏蔽，日文优先 JP）。
+func itunesCountriesFor(text string) []string {
+	hasKana, hasHan := false, false
+	for _, r := range text {
+		if (r >= 0x3040 && r <= 0x30FF) {
+			hasKana = true
+		} else if (r >= 0x4E00 && r <= 0x9FFF) {
+			hasHan = true
+		}
+	}
+	if hasKana {
+		return []string{"JP", "US"}
+	}
+	if hasHan {
+		return []string{"TW", "HK", "US"}
+	}
+	return []string{"US"}
+}
+
 func mbSearchArtists(ctx context.Context, query string) ([]mbArtistCandidate, error) {
-	endpoint := "https://musicbrainz.org/ws/2/artist/?query=" + url.QueryEscape(query) + "&fmt=json&limit=8"
+	out := make([]mbArtistCandidate, 0, 10)
+	seen := map[string]bool{}
+
+	// 1. MusicBrainz（宽松查询，兼容简繁别名）
+	endpoint := "https://musicbrainz.org/ws/2/artist/?query=" + url.QueryEscape(query) + "&fmt=json&limit=6"
 	var resp struct {
 		Artists []struct {
 			ID             string `json:"id"`
@@ -383,21 +406,68 @@ func mbSearchArtists(ctx context.Context, query string) ([]mbArtistCandidate, er
 			Score          int    `json:"score"`
 		} `json:"artists"`
 	}
-	if err := httpGetJSON(ctx, endpoint, &resp); err != nil {
-		return nil, err
+	if err := httpGetJSON(ctx, endpoint, &resp); err == nil {
+		for _, item := range resp.Artists {
+			if strings.TrimSpace(item.ID) == "" || strings.TrimSpace(item.Name) == "" {
+				continue
+			}
+			if seen["mb:"+item.ID] {
+				continue
+			}
+			seen["mb:"+item.ID] = true
+			out = append(out, mbArtistCandidate{
+				MBID:           item.ID,
+				Name:           item.Name,
+				Country:        item.Country,
+				Disambiguation: item.Disambiguation,
+				Score:          item.Score,
+			})
+		}
 	}
-	out := make([]mbArtistCandidate, 0, len(resp.Artists))
-	for _, item := range resp.Artists {
-		if strings.TrimSpace(item.ID) == "" || strings.TrimSpace(item.Name) == "" {
+
+	// 2. 海外 iTunes（中文自动查 TW/HK 港台区，收录被大陆屏蔽的独立/敏感歌手）
+	countries := itunesCountriesFor(query)
+	if len(countries) > 2 {
+		countries = countries[:2]
+	}
+	for _, cc := range countries {
+		u := "https://itunes.apple.com/search?term=" + url.QueryEscape(query) + "&entity=musicArtist&country=" + cc + "&limit=5"
+		var ir struct {
+			Results []struct {
+				ArtistID         int64  `json:"artistId"`
+				ArtistName       string `json:"artistName"`
+				PrimaryGenreName string `json:"primaryGenreName"`
+			} `json:"results"`
+		}
+		if httpGetJSON(ctx, u, &ir) != nil {
 			continue
 		}
-		out = append(out, mbArtistCandidate{
-			MBID:           item.ID,
-			Name:           item.Name,
-			Country:        item.Country,
-			Disambiguation: item.Disambiguation,
-			Score:          item.Score,
-		})
+		for _, a := range ir.Results {
+			name := strings.TrimSpace(a.ArtistName)
+			if a.ArtistID <= 0 || name == "" {
+				continue
+			}
+			k := "itunes:" + strings.ToLower(name)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			disamb := strings.TrimSpace(a.PrimaryGenreName)
+			if disamb == "" {
+				disamb = "Apple Music " + cc
+			}
+			out = append(out, mbArtistCandidate{
+				MBID:           fmt.Sprintf("itunes-artist:%d", a.ArtistID),
+				Name:           name,
+				Country:        cc,
+				Disambiguation: disamb,
+				Score:          90,
+			})
+		}
+	}
+
+	if len(out) > 8 {
+		out = out[:8]
 	}
 	return out, nil
 }
@@ -410,8 +480,78 @@ type mbReleaseGroup struct {
 	FirstReleaseDate string   `json:"first-release-date"`
 }
 
-// mbArtistOfficialReleases 拉取歌手在 MusicBrainz 上的正规专辑与 EP（过滤合辑/混音/现场等杂烩）。
-func mbArtistOfficialReleases(ctx context.Context, mbid string) ([]mbReleaseGroup, error) {
+func fetchITunesArtistReleases(ctx context.Context, artistName, itunesArtistID string) []mbReleaseGroup {
+	var out []mbReleaseGroup
+	seen := map[string]bool{}
+	countries := itunesCountriesFor(artistName)
+	if itunesArtistID != "" {
+		countries = []string{"TW", "HK", "US"}
+	}
+	if len(countries) > 2 {
+		countries = countries[:2]
+	}
+	for _, cc := range countries {
+		var u string
+		if itunesArtistID != "" {
+			u = "https://itunes.apple.com/lookup?id=" + url.QueryEscape(itunesArtistID) + "&entity=album&country=" + cc + "&limit=40"
+		} else {
+			u = "https://itunes.apple.com/search?term=" + url.QueryEscape(artistName) + "&entity=album&country=" + cc + "&limit=25"
+		}
+		var d struct {
+			Results []struct {
+				WrapperType    string `json:"wrapperType"`
+				CollectionID   int64  `json:"collectionId"`
+				ArtistName     string `json:"artistName"`
+				CollectionName string `json:"collectionName"`
+				ReleaseDate    string `json:"releaseDate"`
+			} `json:"results"`
+		}
+		if httpGetJSON(ctx, u, &d) != nil {
+			continue
+		}
+		for _, it := range d.Results {
+			if it.WrapperType != "collection" {
+				continue
+			}
+			title := strings.TrimSpace(it.CollectionName)
+			if title == "" {
+				continue
+			}
+			if itunesArtistID == "" && artistName != "" {
+				an := strings.ToLower(strings.TrimSpace(it.ArtistName))
+				qa := strings.ToLower(strings.TrimSpace(artistName))
+				if an != qa && !strings.Contains(an, qa) && !strings.Contains(qa, an) {
+					continue
+				}
+			}
+			key := strings.ToLower(title)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			yr := ""
+			if len(it.ReleaseDate) >= 4 {
+				yr = it.ReleaseDate[:4]
+			}
+			out = append(out, mbReleaseGroup{
+				ID:               fmt.Sprintf("itunes-%d", it.CollectionID),
+				Title:            title,
+				PrimaryType:      "Album",
+				FirstReleaseDate: yr,
+			})
+		}
+	}
+	return out
+}
+
+// mbArtistOfficialReleases 拉取歌手权威发行目录：优先 MusicBrainz Album/EP；若不足 3 张自动补齐 Single 及海外 iTunes 港台发行。
+func mbArtistOfficialReleases(ctx context.Context, mbid, artistName string) ([]mbReleaseGroup, error) {
+	if strings.HasPrefix(mbid, "itunes-artist:") {
+		aid := strings.TrimPrefix(mbid, "itunes-artist:")
+		all := fetchITunesArtistReleases(ctx, artistName, aid)
+		sort.Slice(all, func(i, j int) bool { return all[i].FirstReleaseDate > all[j].FirstReleaseDate })
+		return all, nil
+	}
 	excludedSecondary := map[string]bool{
 		"Compilation": true, "Remix": true, "DJ-mix": true,
 		"Mixtape/Street": true, "Live": true, "Interview": true,
@@ -419,34 +559,55 @@ func mbArtistOfficialReleases(ctx context.Context, mbid string) ([]mbReleaseGrou
 	}
 	var all []mbReleaseGroup
 	seen := map[string]bool{}
-	for _, rtype := range []string{"album", "ep"} {
-		endpoint := fmt.Sprintf("https://musicbrainz.org/ws/2/release-group?artist=%s&type=%s&fmt=json&limit=100", url.QueryEscape(mbid), rtype)
-		var resp struct {
-			ReleaseGroups []mbReleaseGroup `json:"release-groups"`
-		}
-		if err := httpGetJSON(ctx, endpoint, &resp); err != nil {
-			if len(all) > 0 {
-				break
+	collect := func(rtypes []string) error {
+		var lastErr error
+		for _, rtype := range rtypes {
+			endpoint := fmt.Sprintf("https://musicbrainz.org/ws/2/release-group?artist=%s&type=%s&fmt=json&limit=100", url.QueryEscape(mbid), rtype)
+			var resp struct {
+				ReleaseGroups []mbReleaseGroup `json:"release-groups"`
 			}
-			return nil, err
+			if err := httpGetJSON(ctx, endpoint, &resp); err != nil {
+				lastErr = err
+				continue
+			}
+			for _, rg := range resp.ReleaseGroups {
+				skip := false
+				for _, st := range rg.SecondaryTypes {
+					if excludedSecondary[st] {
+						skip = true
+						break
+					}
+				}
+				if skip {
+					continue
+				}
+				key := strings.ToLower(strings.TrimSpace(rg.Title))
+				if key == "" || seen[key] {
+					continue
+				}
+				seen[key] = true
+				all = append(all, rg)
+			}
 		}
-		for _, rg := range resp.ReleaseGroups {
-			skip := false
-			for _, st := range rg.SecondaryTypes {
-				if excludedSecondary[st] {
-					skip = true
-					break
+		if len(all) == 0 && lastErr != nil {
+			return lastErr
+		}
+		return nil
+	}
+	if err := collect([]string{"album", "ep"}); err != nil {
+		return nil, err
+	}
+	// 若正规专辑/EP 少于 3 张（例如网络/独立/被封禁歌手以单曲为主），自动补充 Single 及海外 iTunes 港台区发行
+	if len(all) < 3 {
+		_ = collect([]string{"single"})
+		if strings.TrimSpace(artistName) != "" {
+			for _, it := range fetchITunesArtistReleases(ctx, artistName, "") {
+				key := strings.ToLower(strings.TrimSpace(it.Title))
+				if key != "" && !seen[key] {
+					seen[key] = true
+					all = append(all, it)
 				}
 			}
-			if skip {
-				continue
-			}
-			key := strings.ToLower(strings.TrimSpace(rg.Title))
-			if key == "" || seen[key] {
-				continue
-			}
-			seen[key] = true
-			all = append(all, rg)
 		}
 	}
 	sort.Slice(all, func(i, j int) bool {
@@ -649,7 +810,7 @@ func (a *App) intakeArtistApplyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	releases, err := mbArtistOfficialReleases(ctx, strings.TrimSpace(body.MBID))
+	releases, err := mbArtistOfficialReleases(ctx, strings.TrimSpace(body.MBID), strings.TrimSpace(body.Name))
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "获取歌手专辑目录失败：" + err.Error()})
 		return

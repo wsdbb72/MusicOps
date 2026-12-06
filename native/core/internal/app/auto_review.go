@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	autoReviewInterval = 30 * time.Second
-	autoReviewBatch    = 40
-	autoReviewCooldown = 15 * time.Minute
+	autoReviewInterval    = 30 * time.Second
+	autoReviewBatch       = 40
+	autoReviewCooldown    = 15 * time.Minute
+	autoReviewMaxAttempts = 3
 )
 
 type autoReviewStats struct {
@@ -119,7 +120,20 @@ func (a *App) autoReviewPass(ctx context.Context) autoReviewStats {
 		if !a.aiReviewEligible(job) || a.autoReviewCoolingDown(job.ID, a.now()) {
 			continue
 		}
+		// 防止同一任务在多次自动 AI 核对后仍反复回退到 needs_review 造成无限死循环
+		if a.autoReviewAttemptCount(job.ID) >= autoReviewMaxAttempts {
+			requestID := "auto-loop-skip-" + job.ID + "-" + strconv.FormatInt(a.now().UnixNano(), 10)
+			result, skipErr := a.flows.Review(requestID, job.ID, workflow.ReviewDecision{Action: "skip"}, a.now().UnixNano())
+			if skipErr == nil && result.Job != nil && result.Job.Stage == "skipped" {
+				stats.Settled++
+				a.clearAutoReviewCooldown(job.ID)
+			} else {
+				a.setAutoReviewCooldown(job.ID, a.now())
+			}
+			continue
+		}
 		stats.Candidates++
+		a.bumpAutoReviewAttempt(job.ID)
 		code, body := a.autoReviewJob(ctx, job.ID)
 		if code == http.StatusOK {
 			inspection, inspectErr := a.flows.Inspect(job.ID)
@@ -135,11 +149,8 @@ func (a *App) autoReviewPass(ctx context.Context) autoReviewStats {
 				a.clearAutoReviewCooldown(job.ID)
 			default:
 				stats.Accepted++
-				if job.ReviewKind == "metadata" {
-					a.setAutoReviewCooldown(job.ID, a.now())
-				} else {
-					a.clearAutoReviewCooldown(job.ID)
-				}
+				// 统一写入冷却窗口：防止未真正离开 blocked 队列或反复回退的任务每 30 秒死循环重审
+				a.setAutoReviewCooldown(job.ID, a.now())
 			}
 		} else if autoReviewNoMatch(code, body) {
 			requestID := "auto-skip-" + job.ID + "-" + strconv.FormatInt(a.now().UnixNano(), 10)
@@ -231,10 +242,25 @@ func (a *App) setAutoReviewCooldown(id string, now time.Time) {
 	a.autoReviewRetryAt[id] = now.Add(autoReviewCooldown)
 }
 
+var autoReviewAttempts = map[string]int{}
+
+func (a *App) autoReviewAttemptCount(id string) int {
+	a.autoReviewMu.Lock()
+	defer a.autoReviewMu.Unlock()
+	return autoReviewAttempts[id]
+}
+
+func (a *App) bumpAutoReviewAttempt(id string) {
+	a.autoReviewMu.Lock()
+	defer a.autoReviewMu.Unlock()
+	autoReviewAttempts[id]++
+}
+
 func (a *App) clearAutoReviewCooldown(id string) {
 	a.autoReviewMu.Lock()
 	defer a.autoReviewMu.Unlock()
 	delete(a.autoReviewRetryAt, id)
+	delete(autoReviewAttempts, id)
 }
 
 func (a *App) setAutoReviewRuntime(update func(*autoReviewRuntime)) {

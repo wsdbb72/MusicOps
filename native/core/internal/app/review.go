@@ -262,7 +262,8 @@ func (a *App) reviewJob(w http.ResponseWriter, r *http.Request) {
 
 func metadataAIRecoveryAction(job workflow.Job) string {
 	if job.ReviewKind == "metadata" && job.TaskType == "identification" &&
-		job.ErrorClass == "IDENTITY_UNCONFIRMED" && job.SourceTrackCount > 1 {
+		job.ErrorClass == "IDENTITY_UNCONFIRMED" &&
+		(job.SourceTrackCount > 1 || job.Revision >= 4) {
 		return "skip"
 	}
 	return "retry"

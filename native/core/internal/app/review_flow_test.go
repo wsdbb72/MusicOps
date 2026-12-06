@@ -137,6 +137,11 @@ func TestMetadataAIRecoveryStopsMixedIdentityLoop(t *testing.T) {
 	if got := metadataAIRecoveryAction(single); got != "retry" {
 		t.Fatalf("single identity action=%q, want retry", got)
 	}
+	repeated := single
+	repeated.Revision = 4
+	if got := metadataAIRecoveryAction(repeated); got != "skip" {
+		t.Fatalf("repeated single identity action=%q, want skip", got)
+	}
 	transient := mixed
 	transient.ErrorClass = "TRANSIENT_ERROR"
 	if got := metadataAIRecoveryAction(transient); got != "retry" {

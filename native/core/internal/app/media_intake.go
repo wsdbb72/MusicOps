@@ -627,10 +627,15 @@ func (a *App) intakeURLHandler(w http.ResponseWriter, r *http.Request) {
 		URL           string `json:"url"`
 		Subscribe     bool   `json:"subscribe"`
 		IntervalHours int    `json:"interval_hours"`
+		CompleteAlbum *bool  `json:"complete_album"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求格式不正确"})
 		return
+	}
+	completeAlbum := false
+	if body.CompleteAlbum != nil {
+		completeAlbum = *body.CompleteAlbum
 	}
 	rawURL := strings.TrimSpace(body.URL)
 	if rawURL == "" {
@@ -761,19 +766,20 @@ func (a *App) intakeURLHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		_, label := subscriptionTrackGroup(trList[0])
 		jobID := subscriptionJobID(playlistID, label, now, i)
-		if err := a.queueSubscriptionAlbum(jobID, playlistID, label, trList, true); err == nil {
+		if err := a.queueSubscriptionAlbum(jobID, playlistID, label, trList, completeAlbum); err == nil {
 			queued++
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"media_kind":  "playlist",
-		"platform":    loc.Platform,
-		"playlist_id": playlistID,
-		"name":        name,
-		"tracks":      len(remote.Tracks),
-		"queued":      queued,
-		"subscribed":  false,
+		"ok":             true,
+		"media_kind":     "playlist",
+		"platform":       loc.Platform,
+		"playlist_id":    playlistID,
+		"name":           name,
+		"tracks":         len(remote.Tracks),
+		"queued":         queued,
+		"subscribed":     false,
+		"complete_album": completeAlbum,
 	})
 }
 

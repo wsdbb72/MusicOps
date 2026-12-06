@@ -177,3 +177,48 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 
 - 当前版本精简说明见 [docs/发布说明.md](docs/发布说明.md)
 - 完整历史版本更新日志见 [CHANGELOG.md](CHANGELOG.md)
+
+
+## HTTP 接口文档：Qobuz 直下无损音频（不走入库流程）
+
+MusicOps 暴露了两个轻量直连接口，**直接复用 WebUI 的 Basic Auth 密码认证**（用户名任意或 `musicops`，密码为 WebUI 密码），可在客户端通过 `curl` 直接调用 MusicOps 已配置的 Qobuz 账号下载无损 / Hi-Res FLAC 文件，**不写入本地曲库、不创建任务队列、不触发刮削**。
+
+### 1. 检索 Qobuz 无损曲目候选
+
+```bash
+curl -sS -u "musicops:<你的WebUI密码>" \
+  "http://<MusicOps地址:端口>/v1/qobuz/search?q=Avicii%20Wake%20Me%20Up&limit=5"
+```
+
+返回 JSON 中的 `items` 包含每首曲目的 `id`（`track_id`）、`title`、`artist`、`album`、`hires`、`bit_depth`、`sample_rate`。
+
+### 2. 直接下载音频文件流（GET / POST）
+
+**方式 A：GET 一行按关键词直下到当前目录（自动按 `歌手 - 歌名.flac` 命名）**
+
+```bash
+curl -fL -O -J -u "musicops:<你的WebUI密码>" \
+  --get --data-urlencode "q=Avicii Wake Me Up" \
+  "http://<MusicOps地址:端口>/v1/qobuz/direct-download"
+```
+
+**方式 B：GET 按精确 `track_id` 直下（可指定最高音质 `format_id`：`27`=24bit/192kHz、`7`=24bit/96kHz、`6`=16bit/44.1kHz）**
+
+```bash
+curl -fL -O -J -u "musicops:<你的WebUI密码>" \
+  "http://<MusicOps地址:端口>/v1/qobuz/direct-download?track_id=12345678&format_id=27"
+```
+
+**方式 C：POST JSON 直下**
+
+```bash
+curl -fL -O -J -u "musicops:<你的WebUI密码>" \
+  -H "Content-Type: application/json" \
+  -d '{"artist":"Beyond","title":"長城","format_id":27}' \
+  "http://<MusicOps地址:端口>/v1/qobuz/direct-download"
+```
+
+响应头说明：
+- `Content-Type`: `audio/flac`（或 `audio/mpeg`）
+- `Content-Disposition`: `attachment; filename="qobuz-<id>.flac"; filename*=UTF-8''<歌手 - 歌名.flac>`
+- `X-MusicOps-Track-ID` / `X-MusicOps-Bit-Depth` / `X-MusicOps-Sample-Rate`: 返回实际下发的音轨 ID 与位深/采样率。

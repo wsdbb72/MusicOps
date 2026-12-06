@@ -791,7 +791,7 @@ const appJS = `(function () {
     var html = '<div class="acquire-stage">' +
       '<article class="overview-card" style="margin-bottom:16px"><div class="section-heading"><div><h2>快速入库与周期订阅</h2><p class="section-copy">按歌手名搜索订阅全部正规专辑/EP（MusicBrainz），或直接粘贴全平台歌单 / 专辑 / 单曲链接。</p></div><span class="section-badge">全平台</span></div>' +
       '<div class="field-grid"><label>歌手名（搜歌手订阅全部正规专辑 / EP）<input type="text" id="intake-artist-q" placeholder="如 The Weeknd / Avicii / 周杰伦"></label><div class="action-row" style="align-items:flex-end"><button type="button" id="intake-artist-search" class="primary">搜索歌手</button></div></div><div id="intake-artist-results" class="saved-list"></div>' +
-      '<div class="field-grid" style="margin-top:10px"><label>全平台链接（歌单 / 专辑 / 单曲）<input type="text" id="intake-url" placeholder="Qobuz / Deezer / Apple / Spotify / 网易云 / QQ / 汽水 / 酷我 / 酷狗 / YouTube"></label><label>订阅间隔（小时）<input type="number" id="intake-hours" min="1" max="168" value="6"></label></div>' +
+      '<div class="field-grid" style="margin-top:10px"><label>全平台链接（歌单 / 专辑 / 单曲）<input type="text" id="intake-url" placeholder="Qobuz / Deezer / Apple / Spotify / 网易云 / QQ / 汽水 / 酷我 / 酷狗 / YouTube"></label><label>歌单下载范围<select id="intake-scope"><option value="single" selected>仅下载歌单里的单曲</option><option value="album">下载每首歌所属的整张专辑</option></select></label><label>订阅间隔（小时）<input type="number" id="intake-hours" min="1" max="168" value="6"></label></div>' +
       '<div class="action-row"><button type="button" id="intake-url-once">链接单次入库</button><button type="button" id="intake-url-sub">链接周期订阅</button></div><p id="intake-url-result" class="meta" aria-live="polite"></p>' +
       '<details class="advanced-fold" style="margin-top:8px"><summary>按歌手 + 专辑名 + 年份直接入库整张专辑</summary><div class="advanced-fold-body"><div class="field-grid"><label>歌手名<input type="text" id="intake-album-artist" placeholder="歌手名"></label><label>专辑名<input type="text" id="intake-album-name" placeholder="专辑名"></label><label>年份（可选）<input type="text" id="intake-album-year" placeholder="如 2020"></label></div><div class="action-row"><button type="button" id="intake-album-submit">单次入库整张专辑</button></div><p id="intake-album-result" class="meta" aria-live="polite"></p></div></details></article>' +
       '<form id="search-form">' +
@@ -2174,10 +2174,12 @@ const appJS = `(function () {
     var raw = urlInput ? urlInput.value.trim() : "";
     if (!raw) { setStatus("fail", "请先粘贴音乐平台链接。"); return; }
     var hours = parseInt((document.getElementById("intake-hours") || {}).value, 10) || 6;
+    var scopeEl = document.getElementById("intake-scope");
+    var completeAlbum = !!(scopeEl && scopeEl.value === "album");
     setBusy(true);
     if (resEl) resEl.textContent = "正在解析链接并提交入库...";
     try {
-      var body = await postSetting("/v1/intake/url", {url: raw, subscribe: !!subscribe, interval_hours: hours});
+      var body = await postSetting("/v1/intake/url", {url: raw, subscribe: !!subscribe, interval_hours: hours, complete_album: completeAlbum});
       var msg = body.subscribed ? ("已订阅：" + (body.name || body.playlist_id) + "（" + (body.tracks || 0) + " 首）") : ("已入队：" + (body.album || body.name || body.title || raw) + "（" + (body.queued || 1) + " 项）");
       if (resEl) resEl.textContent = msg;
       await reloadThen("ok", msg);

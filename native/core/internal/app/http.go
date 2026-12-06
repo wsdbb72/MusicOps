@@ -249,6 +249,9 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/intake/artist/search", a.intakeArtistSearchHandler)
 	mux.HandleFunc("POST /v1/intake/artist/apply", a.intakeArtistApplyHandler)
 	mux.HandleFunc("POST /v1/intake/album", a.intakeAlbumHandler)
+	mux.HandleFunc("GET /v1/qobuz/search", a.qobuzDirectSearchHandler)
+	mux.HandleFunc("GET /v1/qobuz/direct-download", a.qobuzDirectDownloadHandler)
+	mux.HandleFunc("POST /v1/qobuz/direct-download", a.qobuzDirectDownloadHandler)
 	mux.HandleFunc("GET /v1/jobs/{id}/playlist", a.jobPlaylistHandler)
 	mux.HandleFunc("POST /v1/jobs/{id}/playlist", a.saveJobPlaylist)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

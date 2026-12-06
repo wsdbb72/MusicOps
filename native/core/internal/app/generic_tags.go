@@ -87,18 +87,19 @@ func probeGenericAudio(ctx context.Context, path string) (genericAudioInfo, erro
 }
 
 func finalizeGenericAudioInfo(info *genericAudioInfo, path string) error {
-	info.Artist = firstNonEmpty(info.Tags["artist"], info.Tags["artists"])
-	info.AlbumArtist = firstNonEmpty(info.Tags["album_artist"], info.Tags["albumartist"], info.Tags["album artist"])
-	info.Album = info.Tags["album"]
-	info.Title = info.Tags["title"]
+	rawArtist := firstNonEmpty(info.Tags["artist"], info.Tags["artists"])
+	rawAlbumArtist := firstNonEmpty(info.Tags["album_artist"], info.Tags["albumartist"], info.Tags["album artist"])
+	rawAlbum := info.Tags["album"]
+	rawTitle := info.Tags["title"]
 	info.Date = firstNonEmpty(info.Tags["date"], info.Tags["year"])
 	info.Genre = info.Tags["genre"]
 	info.Track = firstNonEmpty(info.Tags["track"], info.Tags["tracknumber"])
 	info.Disc = firstNonEmpty(info.Tags["disc"], info.Tags["discnumber"])
 	inferredArtist, inferredAlbum, inferredTitle := scrapeIdentityFromPath(path)
-	info.Artist = firstNonEmpty(info.Artist, inferredArtist)
-	info.Album = firstNonEmpty(info.Album, inferredAlbum)
-	info.Title = firstNonEmpty(info.Title, inferredTitle)
+	info.Artist = cleanTagOrFallback("ARTIST", rawArtist, inferredArtist)
+	info.AlbumArtist = cleanTagOrFallback("ALBUMARTIST", rawAlbumArtist, info.Artist)
+	info.Album = cleanTagOrFallback("ALBUM", rawAlbum, inferredAlbum)
+	info.Title = cleanTagOrFallback("TITLE", rawTitle, inferredTitle)
 	if info.Duration <= 0 {
 		return errors.New("音频时长无法读取")
 	}
@@ -106,13 +107,13 @@ func finalizeGenericAudioInfo(info *genericAudioInfo, path string) error {
 }
 
 func maintenanceNeedsGenericTags(info genericAudioInfo) bool {
-	if info.Artist == "" || info.Album == "" || info.Title == "" {
+	if genericFieldEmpty(info, "ARTIST") || genericFieldEmpty(info, "ALBUM") || genericFieldEmpty(info, "TITLE") {
 		return true
 	}
 	if info.TagWriteUnsupported {
 		return false
 	}
-	if info.Tags["album_artist"] == "" && info.Tags["albumartist"] == "" && info.Tags["album artist"] == "" {
+	if genericFieldEmpty(info, "ALBUMARTIST") {
 		return true
 	}
 	if info.Track == "" || info.Date == "" || info.Genre == "" {
@@ -123,13 +124,13 @@ func maintenanceNeedsGenericTags(info genericAudioInfo) bool {
 
 func genericMissingFields(info genericAudioInfo) map[string]bool {
 	out := map[string]bool{}
-	if strings.TrimSpace(info.Title) == "" {
+	if genericFieldEmpty(info, "TITLE") {
 		out["TITLE"] = true
 	}
-	if strings.TrimSpace(info.Artist) == "" {
+	if genericFieldEmpty(info, "ARTIST") {
 		out["ARTIST"] = true
 	}
-	if strings.TrimSpace(info.Album) == "" {
+	if genericFieldEmpty(info, "ALBUM") {
 		out["ALBUM"] = true
 	}
 	if info.TagWriteUnsupported {
@@ -322,6 +323,9 @@ func (a *App) scrapeGenericFiles(ctx context.Context, paths []string, client *mu
 			desired := desiredTags(lookup.MusicBrainz, track)
 			updates := map[string][]string{}
 			for field, value := range desired {
+				if allTagValuesGarbage(field, value) {
+					continue
+				}
 				if overwrite || genericFieldEmpty(info, field) {
 					updates[field] = value
 				}
@@ -370,16 +374,30 @@ func (a *App) scrapeGenericFiles(ctx context.Context, paths []string, client *mu
 func genericFieldEmpty(info genericAudioInfo, field string) bool {
 	switch field {
 	case "TITLE":
-		return info.Title == ""
+		if info.Tags != nil {
+			if raw, ok := info.Tags["title"]; ok {
+				return isGarbageTagValue("TITLE", raw)
+			}
+			return true
+		}
+		return isGarbageTagValue("TITLE", info.Title)
 	case "ARTIST":
-		return info.Artist == ""
+		if info.Tags != nil {
+			raw := firstNonEmpty(info.Tags["artist"], info.Tags["artists"])
+			return isGarbageTagValue("ARTIST", raw)
+		}
+		return isGarbageTagValue("ARTIST", info.Artist)
 	case "ALBUM":
-		return info.Album == ""
+		if info.Tags != nil {
+			return isGarbageTagValue("ALBUM", info.Tags["album"])
+		}
+		return isGarbageTagValue("ALBUM", info.Album)
 	case "ALBUMARTIST":
 		if info.TagWriteUnsupported {
 			return false
 		}
-		return firstNonEmpty(info.Tags["album_artist"], info.Tags["albumartist"], info.Tags["album artist"]) == ""
+		raw := firstNonEmpty(info.Tags["album_artist"], info.Tags["albumartist"], info.Tags["album artist"])
+		return isGarbageTagValue("ALBUMARTIST", raw)
 	case "DATE":
 		if info.TagWriteUnsupported {
 			return false

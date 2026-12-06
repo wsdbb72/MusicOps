@@ -1,3 +1,9 @@
+MusicOps 1.0.65
+
+- 修复 `audiorelease.RefreshPathDigests` 遇到历史陈旧二级路径索引时报 `library release conflict: release record does not match edited path` 并导致整轮曲库增量索引与四大自动维护中止的致命缺陷，并补充批量摘要刷新单文件降级容错。
+- 增量索引单文件限速由 `10ms` 调优至 `2ms`（提速 5–6 倍），并在遍历曲库时自动跳过 `RoonBackup`、`.ndignore`、`.plexignore` 与 NAS 回收站目录。
+- 新增统一脏标签识别（空串、`[Unknown Artist/Album]`、`[unknown]`、`??+` 编码乱码、非曲名纯点号占位，精确保留合法《？》/《...》作品名），修复非 FLAC（MP3/M4A）空白标签被路径推断掩盖导致不写回的缺陷，支持刮削自动覆写脏占位符、拒绝写回垃圾目录值，并在写入 `ALBUMARTIST` 时自动清理残留的脏 `ALBUM ARTIST` / `ALBUM_ARTIST` 别名键。
+
 MusicOps 1.0.64
 
 - 修复反复 `IDENTITY_UNCONFIRMED` 的待核对任务在手动点击「AI 核对全部」或后台自动核对时无限原地重试无法消除的问题，重试仍无法确认身份后自动安全跳过结束。

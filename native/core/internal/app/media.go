@@ -433,6 +433,13 @@ func writeFLACTags(path string, updates map[string][]string) error {
 			delete(merged, key)
 		} else {
 			merged[key] = append([]string(nil), values...)
+			if key == "ALBUMARTIST" && !allTagValuesGarbage("ALBUMARTIST", values) {
+				for _, alias := range []string{"ALBUM ARTIST", "ALBUM_ARTIST"} {
+					if cur, ok := merged[alias]; ok && allTagValuesGarbage("ALBUMARTIST", cur) {
+						delete(merged, alias)
+					}
+				}
+			}
 		}
 	}
 	// Keep the backup beside the file (same filesystem) so a restore is a

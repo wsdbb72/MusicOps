@@ -17,7 +17,7 @@ const (
 	libraryAutomationDefaultInterval   = 6 * time.Hour
 	libraryAutomationReindexInterval   = 24 * time.Hour
 	libraryAutomationFailureRetry      = 5 * time.Minute
-	libraryAutomationReindexFileDelay  = 10 * time.Millisecond
+	libraryAutomationReindexFileDelay  = 2 * time.Millisecond
 )
 
 var libraryAutomationCheckpointKey = []byte("app/library/automation-checkpoint-v1")

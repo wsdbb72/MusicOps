@@ -263,9 +263,9 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 		album := strings.TrimSpace(tags.Album)
 		title := strings.TrimSpace(tags.Title)
 		inferredArtist, inferredAlbum, inferredTitle := scrapeIdentityFromPath(full)
-		artist = firstNonEmpty(artist, inferredArtist)
-		album = firstNonEmpty(album, inferredAlbum)
-		title = firstNonEmpty(title, inferredTitle)
+		artist = cleanTagOrFallback("ARTIST", artist, inferredArtist)
+		album = cleanTagOrFallback("ALBUM", album, inferredAlbum)
+		title = cleanTagOrFallback("TITLE", title, inferredTitle)
 		if artist == "" || album == "" || title == "" {
 			result.Status, result.Code, result.Note = "skipped", "NO_TAGS", "缺艺人、专辑或曲名，且路径不足以推断"
 			continue

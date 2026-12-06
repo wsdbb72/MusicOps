@@ -109,7 +109,10 @@ func (a *App) indexLibraryTreeWithDelay(ctx context.Context, root string, progre
 			return nil
 		}
 		if _, err := audiorelease.RefreshPathDigests(a.engine, digestBatch); err != nil {
-			return err
+			// 批量刷新若因个别文件并发改动或陈旧记录冲突失败，自动降级逐文件刷新，避免中断整库增量索引
+			for _, p := range digestBatch {
+				_, _ = audiorelease.RefreshPathDigests(a.engine, []string{p})
+			}
 		}
 		digestBatch = digestBatch[:0]
 		return nil
@@ -135,6 +138,9 @@ func (a *App) indexLibraryTreeWithDelay(ctx context.Context, root string, progre
 			return walkErr
 		}
 		if entry.IsDir() {
+			if shouldSkipLibraryDir(root, path, entry.Name()) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
@@ -870,9 +876,12 @@ func planTagWrite(current *flactags.Tags, desired map[string][]string, overwrite
 	sort.Strings(keys)
 	for _, key := range keys {
 		want := desired[key]
+		if allTagValuesGarbage(key, want) {
+			continue
+		}
 		have := current.Raw[key]
 		switch {
-		case len(have) == 0:
+		case allTagValuesGarbage(key, have):
 			updates[key] = want
 			result.Written = append(result.Written, strings.ToLower(key))
 		case sameTagValue(key, have, want):
@@ -1019,6 +1028,9 @@ func (a *App) compilationMoves(apply bool) ([]compilationMove, error) {
 			return walkErr
 		}
 		if entry.IsDir() {
+			if shouldSkipLibraryDir(root, path, entry.Name()) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")

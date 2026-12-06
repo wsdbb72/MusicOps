@@ -1517,10 +1517,10 @@ func maintenanceNeedsCatalogTags(tags *flactags.Tags) bool {
 	if tags == nil {
 		return false
 	}
-	if strings.TrimSpace(tags.Title) == "" || strings.TrimSpace(tags.Artist) == "" || strings.TrimSpace(tags.Album) == "" {
+	if isGarbageTagValue("TITLE", tags.Title) || isGarbageTagValue("ARTIST", tags.Artist) || isGarbageTagValue("ALBUM", tags.Album) {
 		return true
 	}
-	if strings.TrimSpace(tags.AlbumArtist) == "" || tags.TrackNumber <= 0 || strings.TrimSpace(tags.Date) == "" || strings.TrimSpace(tags.Genre) == "" {
+	if isGarbageTagValue("ALBUMARTIST", tags.AlbumArtist) || tags.TrackNumber <= 0 || strings.TrimSpace(tags.Date) == "" || strings.TrimSpace(tags.Genre) == "" {
 		return true
 	}
 	return false

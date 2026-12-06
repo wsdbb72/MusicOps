@@ -57,6 +57,12 @@ func RefreshPathDigests(engine *dataengine.Engine, paths []string) (int, error) 
 	planned := map[string]bool{}
 	lateIndexes := map[string]pathIndexEntry{}
 	addUpdate := func(key, raw []byte, target pathDigest) error {
+		// 历史记录在去重合并、重命名或迁移后可能不再处于 published 状态或指向新路径，
+		// 二级路径索引若残余旧指向，安全跳过而不阻断同路径活跃记录与整批刷新。
+		var rec record
+		if json.Unmarshal(raw, &rec) != nil || rec.State != "published" || !rec.Verified || !rec.LibraryPublished || !sameReleasePath(rec.Path, target.Path) {
+			return nil
+		}
 		updated, changed, err := refreshedRecord(raw, target)
 		if err != nil || !changed || planned[string(key)] {
 			return err
@@ -134,7 +140,7 @@ func RefreshPathDigests(engine *dataengine.Engine, paths []string) (int, error) 
 			// scan; normal writes keep this fallback out of the hot path.
 			if err := scan([]byte("library/audio/"), func(key, raw []byte) error {
 				var rec record
-				if json.Unmarshal(raw, &rec) != nil || !sameReleasePath(rec.Path, target.Path) {
+				if json.Unmarshal(raw, &rec) != nil || rec.State != "published" || !rec.Verified || !rec.LibraryPublished || !sameReleasePath(rec.Path, target.Path) {
 					return nil
 				}
 				lateIndexes[string(pathReleaseIndexKey(rec.Path, rec.RequestID))] = pathReleaseIndexEntry(rec.Path, rec.RequestID)
@@ -144,7 +150,7 @@ func RefreshPathDigests(engine *dataengine.Engine, paths []string) (int, error) 
 			}
 			if err := scan([]byte("library/album-audio/"), func(key, raw []byte) error {
 				var rec record
-				if json.Unmarshal(raw, &rec) != nil || !sameReleasePath(rec.Path, target.Path) {
+				if json.Unmarshal(raw, &rec) != nil || rec.State != "published" || !rec.Verified || !rec.LibraryPublished || !sameReleasePath(rec.Path, target.Path) {
 					return nil
 				}
 				lateIndexes[string(pathAlbumIndexKey(rec.Path, rec.RequestID, key))] = pathAlbumIndexEntry(rec.Path, rec.RequestID, key)

@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 )
 
 func TestRefreshPathDigestsUpdatesEveryReceiptForOnePath(t *testing.T) {
@@ -123,5 +125,56 @@ func TestRefreshPathDigestsIndexesReceiptsPublishedAfterBackfill(t *testing.T) {
 		if _, err := Verify(engine, id); err != nil {
 			t.Fatalf("verify %s: %v", id, err)
 		}
+	}
+}
+
+func TestRefreshPathDigestsSkipsStaleSecondaryIndexRecord(t *testing.T) {
+	engine, _, library := openRelease(t)
+	folder := filepath.Join(library, "Artist", "Album")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(folder, "01 Title.wav")
+	if err := os.WriteFile(path, wav(16), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []Existing{
+		{RequestID: "active-receipt", RootID: "active-root", Track: 1, Path: path, Library: library, Format: "wav"},
+		{RequestID: "stale-receipt", RootID: "stale-root", Track: 1, Path: path, Library: library, Format: "wav"},
+	} {
+		if added, err := IndexExisting(engine, item); err != nil || !added {
+			t.Fatalf("index %s added=%v err=%v", item.RequestID, added, err)
+		}
+	}
+	// 模拟历史记录已失效或已迁移到别处，但旧二级路径索引仍残留
+	var raw []byte
+	var found bool
+	if err := engine.View(func(v *dataengine.View) error {
+		var getErr error
+		raw, found, getErr = v.Get(releaseKey("stale-receipt"))
+		return getErr
+	}); err != nil || !found {
+		t.Fatalf("get stale-receipt found=%v err=%v", found, err)
+	}
+	staleMoved := bytes.Replace(raw, []byte("01 Title.wav"), []byte("01 Moved.wav"), 1)
+	ok, err := engine.CompareAndSwap(
+		[]dataengine.Condition{{Key: releaseKey("stale-receipt"), Value: raw}},
+		[]dataengine.Mutation{{Key: releaseKey("stale-receipt"), Value: staleMoved}},
+	)
+	if err != nil || !ok {
+		t.Fatalf("mutate stale-receipt ok=%v err=%v", ok, err)
+	}
+	if err := os.WriteFile(path, wav(64), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := RefreshPathDigests(engine, []string{path})
+	if err != nil {
+		t.Fatalf("RefreshPathDigests failed on stale secondary index: %v", err)
+	}
+	if updated == 0 {
+		t.Fatal("expected active receipt to be refreshed despite stale sibling index")
+	}
+	if _, err := Verify(engine, "active-receipt"); err != nil {
+		t.Fatalf("verify active-receipt: %v", err)
 	}
 }

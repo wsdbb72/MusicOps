@@ -643,7 +643,7 @@ func (a *App) intakeURLHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind, platform := detectMediaURLKind(rawURL)
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
 
 	// 专辑或单曲链接：解析元数据并直接入队
@@ -703,7 +703,7 @@ func (a *App) intakeURLHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	loc := locs[0]
-	remote, err := a.fetchRemotePlaylist(ctx, loc.Platform, loc.PlaylistID, loc.URL)
+	remote, err := a.fetchRemotePlaylist(ctx, loc.Platform, loc.PlaylistID, a.playlistBase(loc.Platform))
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "歌单拉取失败：" + err.Error()})
 		return

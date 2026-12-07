@@ -247,6 +247,14 @@ func syncDesktopProxy(ctx context.Context, handle *CoreHandle) error {
 	return err
 }
 
+func isUpdateInstallConfirmed(answer string) bool {
+	trimmed := strings.TrimSpace(answer)
+	return trimmed == "下载并安装" ||
+		trimmed == "是" ||
+		strings.EqualFold(trimmed, "Yes") ||
+		strings.EqualFold(trimmed, "Ok")
+}
+
 // checkForUpdates runs one manual update check: Check, ask the user, then
 // Stage (with progress in the log), Verify, Launch (waiting for this
 // process), and quit so the installer can take over.
@@ -262,14 +270,16 @@ func checkForUpdates(ctx context.Context, logger *log.Logger, handle *CoreHandle
 		return
 	}
 	u := &updater.Updater{
-		HTTP:      &http.Client{Timeout: 30 * time.Second},
+		HTTP:      &http.Client{Timeout: 10 * time.Minute},
 		Directory: filepath.Join(UserDataRoot(), "MusicOps", "updates"),
 		Current:   version.Version,
 		// System and Machine are left empty: the updater resolves them
 		// from runtime ("win32"/"darwin", "amd64"/"arm64").
 		TrustedHosts: []string{"api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"},
 	}
-	rel, err := u.Check(ctx)
+	checkCtx, cancelCheck := context.WithTimeout(ctx, 30*time.Second)
+	rel, err := u.Check(checkCtx)
+	cancelCheck()
 	if err != nil {
 		logger.Printf("update check failed: %v", err)
 		_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
@@ -297,9 +307,11 @@ func checkForUpdates(ctx context.Context, logger *log.Logger, handle *CoreHandle
 		DefaultButton: "下载并安装",
 		CancelButton:  "稍后",
 	})
-	if err != nil || answer != "下载并安装" {
+	if err != nil || !isUpdateInstallConfirmed(answer) {
+		logger.Printf("update %s dismissed (answer=%q, err=%v)", rel.Version, answer, err)
 		return
 	}
+	logger.Printf("user confirmed update %s (answer=%q), starting download", rel.Version, answer)
 	staged, err := u.Stage(ctx, rel, func(percent int) {
 		logger.Printf("downloading update %s: %d%%", rel.Version, percent)
 	})

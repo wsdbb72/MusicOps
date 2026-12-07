@@ -402,10 +402,19 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 		return scheduler.Outcome{}, err
 	}
 	if alias, ok := a.researchAlias(ctx, *job, plan, decision); ok {
-		decision.Action = searchdecision.ActionResearch
-		plan.Query = alias
-		if encoded, err := json.Marshal(plan); err == nil {
-			payload = encoded
+		// 同步把 AI 别名证据写回 report 并经由 searchdecision.Decide 复核，
+		// 避免仅改 decision.Action 导致 workflow.Complete 的 gateSearch 报 invalid data request 引发无限恢复循环。
+		candidateReport := report
+		candidateReport.AIEnabled = true
+		candidateReport.AIGrounded = true
+		candidateReport.AIProposedQuery = alias
+		if redecided, reErr := searchdecision.Decide(candidateReport); reErr == nil && redecided.Action == searchdecision.ActionResearch {
+			report = candidateReport
+			decision = redecided
+			plan.Query = alias
+			if encoded, err := json.Marshal(plan); err == nil {
+				payload = encoded
+			}
 		}
 	}
 	complete, err := completion(decision)

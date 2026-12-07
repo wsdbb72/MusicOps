@@ -1,3 +1,7 @@
+MusicOps 1.0.67
+
+- 修复开启 AI 助手后，检索未命中触发 `researchAlias` 别名搜索时仅修改 `decision.Action = ActionResearch` 而未将 `AIEnabled / AIGrounded / AIProposedQuery` 同步写回 `report`，导致 `workflow.Complete` 门控持续拒绝返回 `complete search workflow: invalid data request`、任务掉入 `RECOVERY_REQUIRED` 并被 `auto_review` 反复重启死循环占满并发槽位的致命缺陷。
+
 MusicOps 1.0.66
 
 - 修复第三方外部客户端（如 `OpAmpHarmony`）通过 `POST /v1/search` 投递未确认单曲任务时直接被判 `IDENTITY_UNCONFIRMED` 滞留待核对、随后被自动跳过且未下载的问题：在 `identify` 阶段新增 `confirmExternalSearchIdentity`，优先调用网易云检索自动补齐曲目/专辑/时长身份，未命中但启用流媒体时凭明确曲名与艺人放行至 Qobuz 优先及多源流媒体无损核验下载链路。

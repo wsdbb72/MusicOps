@@ -138,6 +138,14 @@ func (a *App) identify(ctx context.Context, execution *scheduler.Execution, payl
 			}
 		}
 	}
+	if !plan.Identity.IdentityConfirmed && !plan.Synthetic && strings.TrimSpace(plan.BaseURL) == "" && len(plan.LibraryTracks) == 0 {
+		if a.confirmExternalSearchIdentity(ctx, token, &plan) {
+			payload, err = json.Marshal(plan)
+			if err != nil {
+				return scheduler.Outcome{}, err
+			}
+		}
+	}
 	evidence := plan.evidence()
 	// A playlist track job has no catalogue identity to attach; its row
 	// evidence was written when the job started, so passing the empty one
@@ -176,6 +184,82 @@ func (a *App) identify(ctx context.Context, execution *scheduler.Execution, payl
 		return scheduler.Outcome{}, err
 	}
 	return scheduler.Outcome{State: "completed", Message: "已交给检索"}, nil
+}
+
+// confirmExternalSearchIdentity 为外部客户端（如 OpAmpHarmony）或 WebUI 直接调用
+// POST /v1/search 提交的未确认搜索任务自动完成在线曲目身份识别，避免停滞在
+// IDENTITY_UNCONFIRMED 后被自动跳过。合成测试（Synthetic / 带 BaseURL）不进入此路径。
+func (a *App) confirmExternalSearchIdentity(ctx context.Context, token taskrepo.Token, plan *SearchPlan) bool {
+	if plan == nil {
+		return false
+	}
+	wantTitle := strings.TrimSpace(firstNonEmpty(plan.PlaylistTrack, plan.ExpectedTitle, plan.Query))
+	if wantTitle == "" {
+		return false
+	}
+	lookupPlan := SearchPlan{
+		Query:          strings.TrimSpace(firstNonEmpty(plan.Query, strings.TrimSpace(plan.ExpectedArtist+" "+wantTitle))),
+		ExpectedTitle:  wantTitle,
+		ExpectedArtist: strings.TrimSpace(plan.ExpectedArtist),
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	song, err := a.neteaseSearchSong(lookupCtx, lookupPlan)
+	cancel()
+	if err == nil && song != nil && song.ID > 0 {
+		plan.NeteaseSongID = song.ID
+		plan.NeteaseAlbumID = song.AlbumID
+		plan.PlaylistTrack = strings.TrimSpace(song.Name)
+		if alb := strings.TrimSpace(song.Album); alb != "" {
+			plan.ExpectedTitle = alb
+		} else {
+			plan.ExpectedTitle = plan.PlaylistTrack
+		}
+		if strings.TrimSpace(plan.ExpectedArtist) == "" && len(song.Artists) > 0 {
+			plan.ExpectedArtist = strings.Join(song.Artists, " / ")
+		}
+		if song.DurationMS > 0 {
+			plan.ExpectedDuration = (song.DurationMS + 500) / 1000
+		}
+		plan.NeteaseTrackOnly = true
+		if plan.Scene == "" || plan.Scene == "upgrade" {
+			plan.Scene = "playlist"
+		}
+		identityPayload, _ := json.Marshal(map[string]any{
+			"source": "netease", "title": plan.PlaylistTrack, "artist": plan.ExpectedArtist,
+			"album": plan.ExpectedTitle, "netease_song_id": plan.NeteaseSongID,
+			"netease_album_id": plan.NeteaseAlbumID,
+		})
+		plan.Identity = Identity{
+			ID: evidenceID(token.ID, token.Fence, "search-identity"), Kind: "api", Source: "netease",
+			SubjectID:         fmt.Sprintf("netease:%d:%d", plan.NeteaseSongID, plan.NeteaseAlbumID),
+			TracklistVerified: true, IdentityConfirmed: true,
+			Payload: string(identityPayload),
+		}
+		return true
+	}
+	if !plan.StreamingEnabled {
+		return false
+	}
+	// 海外或冷门曲目未命中网易云时，仍凭调用方明确曲名/艺人放行，交由 Qobuz 与多源流媒体做严格时长/曲名核验下载
+	plan.PlaylistTrack = wantTitle
+	if strings.TrimSpace(plan.ExpectedTitle) == "" {
+		plan.ExpectedTitle = wantTitle
+	}
+	plan.NeteaseTrackOnly = true
+	if plan.Scene == "" || plan.Scene == "upgrade" {
+		plan.Scene = "playlist"
+	}
+	identityPayload, _ := json.Marshal(map[string]any{
+		"source": "search-request", "title": plan.PlaylistTrack,
+		"artist": plan.ExpectedArtist, "query": plan.Query,
+	})
+	plan.Identity = Identity{
+		ID: evidenceID(token.ID, token.Fence, "search-identity"), Kind: "api", Source: "search-request",
+		SubjectID:         plan.RootJobID,
+		TracklistVerified: true, IdentityConfirmed: true,
+		Payload: string(identityPayload),
+	}
+	return true
 }
 
 func (a *App) search(ctx context.Context, execution *scheduler.Execution, payload []byte) (scheduler.Outcome, error) {

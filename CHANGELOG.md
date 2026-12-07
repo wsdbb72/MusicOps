@@ -1,3 +1,10 @@
+MusicOps 1.0.66
+
+- 修复第三方外部客户端（如 `OpAmpHarmony`）通过 `POST /v1/search` 投递未确认单曲任务时直接被判 `IDENTITY_UNCONFIRMED` 滞留待核对、随后被自动跳过且未下载的问题：在 `identify` 阶段新增 `confirmExternalSearchIdentity`，优先调用网易云检索自动补齐曲目/专辑/时长身份，未命中但启用流媒体时凭明确曲名与艺人放行至 Qobuz 优先及多源流媒体无损核验下载链路。
+- 修复外部客户端调用 `POST /v1/search` 默认传入 `scene=upgrade` 且不带本地替换基线 `LibraryTracks`、也不带 `source_track_ids` 时，分别触发下载阶段 `missing verified upgrade baseline` 或入队阶段 `409 WORKFLOW_REJECTED` 的问题：自动将此类外部实时搜索归一化为 `playlist` 单曲场景并补齐 `source_track_ids` 占位项。
+
+- 优化调度优先级分层：即时单曲/外部客户端投递（`POST /v1/search`）保持最高优先级 `1`，批量歌单导入与周期订阅展开调整为 `10`（仍高于后台曲库自动维护 `50`），避免后台大歌单长时间阻塞即时点歌与外部软件自动补曲。
+
 MusicOps 1.0.65
 
 - 修复 `audiorelease.RefreshPathDigests` 遇到历史陈旧二级路径索引时报 `library release conflict: release record does not match edited path` 并导致整轮曲库增量索引与四大自动维护中止的致命缺陷，并补充批量摘要刷新单文件降级容错。

@@ -659,7 +659,7 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 	}
 	_, err = a.flows.Start("start-"+jobID, workflow.Start{
 		JobID: jobID, BatchID: jobID, Scene: "playlist", Stage: "identifying", Label: label,
-		SourceTrackIDs: ids, MatchedCount: uint64(len(ids)), Payload: raw,
+		Priority: 10, SourceTrackIDs: ids, MatchedCount: uint64(len(ids)), Payload: raw,
 		NowNS: a.now().UnixNano(),
 	})
 	if err != nil {

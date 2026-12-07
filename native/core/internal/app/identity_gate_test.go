@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/taskrepo"
 )
 
 // An unconfirmed identity is the default state of a search started from a bare
@@ -68,5 +70,56 @@ func TestUnconfirmedIdentityReviewCanBeSkipped(t *testing.T) {
 	job := waitJob(t, application, "album-unconfirmed-skip", "skipped")
 	if job.ReviewKind != "" {
 		t.Fatal(job.ReviewKind, job.Message)
+	}
+}
+
+func TestConfirmExternalSearchIdentityAllowsStreamingSingleTrackFallback(t *testing.T) {
+	application := newApp(t)
+	application.neteaseBases = map[string]string{"api": "http://127.0.0.1:1"}
+
+	plan := SearchPlan{
+		RootJobID:        "opamp-test-track",
+		Scene:            "upgrade",
+		Query:            "五月天 玫瑰少年",
+		ExpectedTitle:    "玫瑰少年",
+		ExpectedArtist:   "五月天",
+		StreamingEnabled: true,
+	}
+	if !application.confirmExternalSearchIdentity(t.Context(), taskrepo.Token{ID: "opamp-test-track", Fence: 1}, &plan) {
+		t.Fatal("expected external search with streaming enabled to confirm identity")
+	}
+	if !plan.Identity.IdentityConfirmed || !plan.Identity.TracklistVerified {
+		t.Fatalf("identity not confirmed: %+v", plan.Identity)
+	}
+	if plan.Scene != "playlist" || !plan.NeteaseTrackOnly || plan.PlaylistTrack != "玫瑰少年" {
+		t.Fatalf("unexpected normalized plan: scene=%q trackOnly=%v track=%q", plan.Scene, plan.NeteaseTrackOnly, plan.PlaylistTrack)
+	}
+}
+
+func TestExternalUpgradeSearchAcceptedWithoutSourceTrackIDs(t *testing.T) {
+	application := newApp(t)
+	application.neteaseBases = map[string]string{"api": "http://127.0.0.1:1"}
+
+	body := map[string]any{
+		"job_id":            "opamp-http-accept-1",
+		"scene":             "upgrade",
+		"query":             "五月天 玫瑰少年",
+		"expected_title":    "玫瑰少年",
+		"expected_artist":   "五月天",
+		"enabled_sites":     []string{},
+		"streaming_enabled": false,
+		"identity": map[string]any{
+			"evidence_id":        "opamp-ev-accept-1",
+			"kind":               "catalog",
+			"source":             "musicbrainz",
+			"tracklist_verified": false,
+			"identity_confirmed": false,
+			"payload":            "",
+		},
+	}
+	post(t, application, "/v1/search", body)
+	job := waitJob(t, application, "opamp-http-accept-1", "needs_review")
+	if job.Scene != "playlist" || job.SourceTrackCount != 1 || job.MatchedCount != 1 {
+		t.Fatalf("unexpected normalized job: scene=%q count=%d matched=%d", job.Scene, job.SourceTrackCount, job.MatchedCount)
 	}
 }

@@ -2096,7 +2096,7 @@ func (a *App) startPlaylistAlbumJob(ctx context.Context, client *musicbrainz.Cli
 	}
 	if _, err := a.flows.Start("start-"+jobID, workflow.Start{
 		JobID: jobID, BatchID: playlistJobID, Scene: "expand", Stage: "identifying", Label: label,
-		Payload: raw, Evidence: []workflow.EvidenceInput{evidence}, NowNS: a.now().UnixNano(),
+		Priority: 10, Payload: raw, Evidence: []workflow.EvidenceInput{evidence}, NowNS: a.now().UnixNano(),
 	}); err != nil {
 		return "", err
 	}

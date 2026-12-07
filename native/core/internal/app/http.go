@@ -1162,6 +1162,17 @@ func (a *App) startSearch(w http.ResponseWriter, r *http.Request) {
 	} else if settings, err := a.loadDownloadSettings(); err == nil {
 		streaming = settings.StreamingEnabled
 	}
+	// POST /v1/search 不携带本地替换基线 LibraryTracks；真实外部客户端（如 OpAmp）
+	// 若默认传入 scene=upgrade 请求新歌入库，自动归一化为 playlist 以避免下载阶段报缺基线，
+	// 并在缺少 source_track_ids 时自动补齐占位项以满足 workflow.Start 对 playlist 场景的校验。
+	if !body.Synthetic && strings.TrimSpace(body.BaseURL) == "" {
+		if body.Scene == "upgrade" {
+			body.Scene = "playlist"
+		}
+		if body.Scene == "playlist" && len(body.SourceTrackIDs) == 0 {
+			body.SourceTrackIDs = []string{body.JobID}
+		}
+	}
 	plan := SearchPlan{
 		RootJobID: body.JobID, Scene: body.Scene, Query: body.Query, ExpectedTitle: body.ExpectedTitle, ExpectedArtist: body.ExpectedArtist, EnabledSites: body.EnabledSites,
 		StreamingEnabled: streaming, Synthetic: body.Synthetic, BaseURL: body.BaseURL, Identity: body.Identity,

@@ -465,7 +465,7 @@ func (a *App) startPlaylistJob(slug string, remote remotePlaylist, mode string) 
 	}
 	if _, err := a.flows.Start("start-"+jobID, workflow.Start{
 		JobID: jobID, BatchID: jobID, Scene: "playlist", Stage: "identifying", Label: remote.Name,
-		SourceTrackIDs: ids, MatchedCount: uint64(len(ids)), Payload: raw, NowNS: a.now().UnixNano(),
+		Priority: 10, SourceTrackIDs: ids, MatchedCount: uint64(len(ids)), Payload: raw, NowNS: a.now().UnixNano(),
 	}); err != nil {
 		_ = os.Remove(filepath.Join(dir, playlistFileName(jobID)))
 		return "", err

@@ -4,11 +4,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
 func configureAliasAI(t *testing.T, application *App, suggestion string) *httptest.Server {
 	t.Helper()
+	if os.Getenv("MUSICOPS_VAULT_KEY_FILE") == "" {
+		t.Setenv("MUSICOPS_VAULT_KEY_FILE", filepath.Join(t.TempDir(), "vault.key"))
+	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/responses" || r.Header.Get("Authorization") != "Bearer alias-key" {
 			http.Error(w, "unexpected AI request", http.StatusUnauthorized)

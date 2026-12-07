@@ -759,6 +759,9 @@ func TestActiveTaskReferenceProtectsPublishedCacheCopy(t *testing.T) {
 }
 
 func TestConfiguredOfflineQBittorrentBlocksDownloadCachePrune(t *testing.T) {
+	if os.Getenv("MUSICOPS_VAULT_KEY_FILE") == "" {
+		t.Setenv("MUSICOPS_VAULT_KEY_FILE", filepath.Join(t.TempDir(), "vault.key"))
+	}
 	application := newApp(t)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -793,6 +796,9 @@ func TestConfiguredOfflineQBittorrentBlocksDownloadCachePrune(t *testing.T) {
 	}
 }
 func TestActiveQBittorrentSeedProtectsPublishedCacheCopyRegardlessOfTag(t *testing.T) {
+	if os.Getenv("MUSICOPS_VAULT_KEY_FILE") == "" {
+		t.Setenv("MUSICOPS_VAULT_KEY_FILE", filepath.Join(t.TempDir(), "vault.key"))
+	}
 	application := newApp(t)
 	incoming := application.workPath("incoming")
 	sourceWAV := filepath.Join(incoming, "qbt-seed-source.wav")

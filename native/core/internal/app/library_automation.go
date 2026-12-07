@@ -2019,9 +2019,20 @@ func (a *App) enqueueLibraryMaintenanceWorkflows(ctx context.Context, byDir map[
 		dirs = append(dirs, dir)
 	}
 	sort.Strings(dirs)
-	jobs := 0
+	upgradeLimit := 0
+	expandLimit := 0
+	if settings.Upgrade && settings.Expand {
+		upgradeLimit = libraryAutomationMaxJobs / 2
+		expandLimit = libraryAutomationMaxJobs - upgradeLimit
+	} else if settings.Upgrade {
+		upgradeLimit = libraryAutomationMaxJobs
+	} else if settings.Expand {
+		expandLimit = libraryAutomationMaxJobs
+	}
+	upgradeJobs := 0
+	expandJobs := 0
 	for _, dir := range dirs {
-		if ctx.Err() != nil || jobs >= libraryAutomationMaxJobs {
+		if ctx.Err() != nil || (upgradeJobs >= upgradeLimit && expandJobs >= expandLimit) {
 			break
 		}
 		state.touch("library_workflows", dir)
@@ -2042,7 +2053,7 @@ func (a *App) enqueueLibraryMaintenanceWorkflows(ctx context.Context, byDir map[
 		if len(tracks) == 0 {
 			continue
 		}
-		if settings.Upgrade {
+		if settings.Upgrade && upgradeJobs < upgradeLimit {
 			lossy := make([]localWorkflowTrack, 0)
 			for _, track := range tracks {
 				if isLossyUpgradeSource(track.Codec) {
@@ -2050,20 +2061,20 @@ func (a *App) enqueueLibraryMaintenanceWorkflows(ctx context.Context, byDir map[
 				}
 			}
 			for _, track := range lossy {
-				if jobs >= libraryAutomationMaxJobs {
+				if upgradeJobs >= upgradeLimit {
 					break
 				}
 				// Each maintenance workflow carries one track so the single-track
 				// streaming plan cannot silently leave the other 31 tracks behind.
 				if a.enqueueMaintenanceWorkflow(ctx, "upgrade", []localWorkflowTrack{track}, dir) {
-					jobs++
+					upgradeJobs++
 					state.update(func(report *libraryAutomationReport) { report.UpgradeJobs++ })
 				}
 			}
 		}
-		if settings.Expand && jobs < libraryAutomationMaxJobs {
+		if settings.Expand && expandJobs < expandLimit {
 			for _, albumTracks := range groupWorkflowTracksByAlbum(tracks) {
-				if ctx.Err() != nil || jobs >= libraryAutomationMaxJobs {
+				if ctx.Err() != nil || expandJobs >= expandLimit {
 					break
 				}
 				auditKey := albumAuditIdentity(dir, albumTracks)
@@ -2103,13 +2114,13 @@ func (a *App) enqueueLibraryMaintenanceWorkflows(ctx context.Context, byDir map[
 					auditDirty = true
 				}
 				if expand && a.enqueueMaintenanceWorkflow(ctx, "expand", albumTracks, dir) {
-					jobs++
+					expandJobs++
 					state.update(func(report *libraryAutomationReport) { report.ExpandJobs++ })
 				}
 			}
 		}
 	}
-	if jobs >= libraryAutomationMaxJobs {
+	if (settings.Upgrade && upgradeJobs >= upgradeLimit) || (settings.Expand && expandJobs >= expandLimit) {
 		state.update(func(report *libraryAutomationReport) { report.Backlog = true })
 	}
 	if auditDirty {

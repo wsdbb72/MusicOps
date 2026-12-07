@@ -1,3 +1,8 @@
+MusicOps 1.0.68
+
+- 修复全库自动维护中「音质升级」与「补全专辑」共用同一个 200 任务配额池导致待升级有损曲目过多时把整专补全（`expand`）完全饿死为 0 的缺陷：同时开启两项时自动拆分为独立配额（各 100 项），单开一项时仍独占全部 200 配额，保证每轮自动维护均可双线并行推进。
+- 修复 Linux CI 测试环境缺少 `MUSICOPS_VAULT_KEY_FILE` 导致 AI 别名与 qBittorrent 缓存保护单测返回 `503 SETTINGS_UNAVAILABLE` 的问题。
+
 MusicOps 1.0.67
 
 - 修复开启 AI 助手后，检索未命中触发 `researchAlias` 别名搜索时仅修改 `decision.Action = ActionResearch` 而未将 `AIEnabled / AIGrounded / AIProposedQuery` 同步写回 `report`，导致 `workflow.Complete` 门控持续拒绝返回 `complete search workflow: invalid data request`、任务掉入 `RECOVERY_REQUIRED` 并被 `auto_review` 反复重启死循环占满并发槽位的致命缺陷。

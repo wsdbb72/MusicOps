@@ -854,7 +854,7 @@ func TestLibraryAutomationStopsArtworkBatchAfterServiceFailure(t *testing.T) {
 	if report.ArtworkProcessed >= len(paths) {
 		t.Fatalf("artwork batch consumed the full backlog: %+v", report)
 	}
-	if hits.Load() > int64(libraryAutomationArtworkWorkers*2) {
+	if hits.Load() > int64(libraryAutomationArtworkWorkers*6) {
 		t.Fatalf("service failure caused %d requests; circuit breaker did not stop the batch", hits.Load())
 	}
 }

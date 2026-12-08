@@ -1210,6 +1210,8 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 		defer stopArtwork()
 		var workers sync.WaitGroup
 		var otherProcessed, otherSkipped, otherFailed, otherWritten atomic.Int64
+		const artworkTransientTripThreshold = 3
+		var consecutiveTransient atomic.Int64
 		var stopOnce sync.Once
 		var retryAfterNS atomic.Int64
 		stopForService := func(err error) {
@@ -1217,10 +1219,13 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 			if !transient {
 				return
 			}
+			if consecutiveTransient.Add(1) < artworkTransientTripThreshold {
+				return
+			}
 			stopOnce.Do(func() {
 				retryAfterNS.Store(int64(delay))
 				state.update(func(report *libraryAutomationReport) {
-					report.deferFor(int(delay/time.Second), fmt.Sprintf("歌词封面服务暂不可用，已停止本轮后续请求，约 %d 分钟后自动继续", (int(delay/time.Second)+59)/60))
+					report.deferFor(int(delay/time.Second), fmt.Sprintf("歌词封面服务连续失败 %d 次，已停止本轮后续请求，约 %d 分钟后自动继续", artworkTransientTripThreshold, (int(delay/time.Second)+59)/60))
 				})
 				state.addError(fmt.Errorf("歌词封面服务暂不可用，已停止本轮后续请求: %w", err))
 				stopArtwork()
@@ -1241,10 +1246,12 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 						wrote, err := a.writeAutomationArtworkMode(workCtx, path, artworkOverwrite[path])
 						if wrote {
 							otherWritten.Add(1)
+							consecutiveTransient.Store(0)
 						} else if err != nil {
 							otherFailed.Add(1)
 						} else {
 							otherSkipped.Add(1)
+							consecutiveTransient.Store(0)
 						}
 						if err != nil {
 							// A service-wide failure must not consume the whole

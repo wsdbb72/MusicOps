@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform as platform_mod
 import shutil
 import subprocess
 import stat
@@ -18,7 +19,8 @@ PINS = {'go-music-dl': ('guohuiyuan/go-music-dl', 'b4aa4c2e00032ff5f636310834168
 CHROME = '155.0.8059.84'
 BROWSER_SHA256={
     'win64':{'chrome':'507f2a031441d10c62b5e3d4e863f09ac1198a571c1419976cbd8387f639afde','chromedriver':'0e629a3ef7f2be8562b857253053ebb0f871f55240f80124cd31974380ad1f3a'},
-    'mac-arm64':{'chrome':'13b9e98ce56f5ce18e100a009f455c9285f399e7c9dc8a76fdf2f3a9755bb5f2','chromedriver':'6db09f1272851bdcd5137d04797b5506993291e8499e8fa8153ab1c571bba20c'}}
+    'mac-arm64':{'chrome':'13b9e98ce56f5ce18e100a009f455c9285f399e7c9dc8a76fdf2f3a9755bb5f2','chromedriver':'6db09f1272851bdcd5137d04797b5506993291e8499e8fa8153ab1c571bba20c'},
+    'mac-x64':{'chrome':'d805a173118daa5f6f5cf464500789e1e00022a9a6aed8abfec821ab828fa862','chromedriver':'70cd983d37e887a76fcdedf479a2959f0b41d1161f813c6c442ab094395e9bdb'}}
 
 
 def run(*args, **kwargs):
@@ -44,7 +46,11 @@ def patch(path, before, after):
 
 
 def browser(cache, output, part):
-    platform = 'win64' if os.name == 'nt' else 'mac-arm64'
+    if os.name == 'nt':
+        platform = 'win64'
+    else:
+        machine = platform_mod.machine().lower()
+        platform = 'mac-x64' if machine in ('x86_64', 'amd64') else 'mac-arm64'
     archive = cache / (part + '-' + platform + '-' + CHROME + '.zip')
     if not archive.exists():
         url = f'https://storage.googleapis.com/chrome-for-testing-public/{CHROME}/{platform}/{part}-{platform}.zip'

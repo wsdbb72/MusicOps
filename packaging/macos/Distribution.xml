@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
   <title>MusicOps __MUSICOPS_VERSION__</title>
-  <options customize="never" hostArchitectures="arm64" require-scripts="false"/>
+  <options customize="never" hostArchitectures="__MUSICOPS_HOST_ARCH__" require-scripts="false"/>
   <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
   <volume-check>
     <allowed-os-versions>

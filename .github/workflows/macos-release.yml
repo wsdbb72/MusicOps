@@ -46,6 +46,10 @@ jobs:
         include:
           - runner: macos-15
             arch: arm64
+            python_arch: arm64
+          - runner: macos-15-intel
+            arch: amd64
+            python_arch: x64
     env:
       PYTHONIOENCODING: utf-8
       MACOSX_DEPLOYMENT_TARGET: '15.0'
@@ -59,7 +63,7 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-          architecture: arm64
+          architecture: ${{ matrix.python_arch }}
       - name: Set up pinned Go for bundled engines
         uses: actions/setup-go@v6
         with:

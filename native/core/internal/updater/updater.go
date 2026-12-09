@@ -157,8 +157,8 @@ func defaultUserDataRoot() (string, error) {
 }
 
 // InstallerName returns the installer file name for a version on a
-// platform, matching Python's installer_name. Only win32/amd64 and
-// darwin/arm64 have auto-update installers.
+// platform, matching Python's installer_name. win32/amd64, darwin/arm64,
+// and darwin/amd64 have auto-update installers.
 func InstallerName(version, system, machine string) (string, error) {
 	if !versionPattern.MatchString(version) {
 		return "", errors.New("更新版本格式无效")
@@ -169,6 +169,8 @@ func InstallerName(version, system, machine string) (string, error) {
 		return "MusicOps-" + version + "-Setup.exe", nil
 	case system == "darwin" && (machine == "arm64" || machine == "aarch64"):
 		return "MusicOps-" + version + "-macOS-arm64.pkg", nil
+	case system == "darwin" && (machine == "amd64" || machine == "x86_64"):
+		return "MusicOps-" + version + "-macOS-amd64.pkg", nil
 	default:
 		return "", errors.New("当前系统没有自动更新安装包")
 	}

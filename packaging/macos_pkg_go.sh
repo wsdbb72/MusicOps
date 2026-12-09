@@ -24,6 +24,7 @@ die() { echo "macos_pkg_go: $*" >&2; exit 1; }
 VERSION=""
 APP=""
 OUTPUT="dist/macos"
+ARCH=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="$2"; shift 2 ;;
@@ -32,8 +33,10 @@ while [ $# -gt 0 ]; do
     --app=*) APP="${1#--app=}"; shift ;;
     --output) OUTPUT="$2"; shift 2 ;;
     --output=*) OUTPUT="${1#--output=}"; shift ;;
+    --arch) ARCH="$2"; shift 2 ;;
+    --arch=*) ARCH="${1#--arch=}"; shift ;;
     -h|--help)
-      echo "usage: $0 --app <MusicOps.app> --output <dir> --version <X.Y.Z>"
+      echo "usage: $0 --app <MusicOps.app> --output <dir> --version <X.Y.Z> [--arch arm64|amd64]"
       exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -42,7 +45,19 @@ done
 [ -n "$APP" ] || die "--app <MusicOps.app> is required"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "invalid version: $VERSION (want strict X.Y.Z)"
 [ "$(uname -s)" = Darwin ] || die "the native installer must be built on macOS"
-[ "$(uname -m)" = arm64 ] || die "only Apple Silicon arm64 is published"
+if [ -z "$ARCH" ]; then
+  case "$(uname -m)" in
+    arm64) ARCH="arm64" ;;
+    x86_64) ARCH="amd64" ;;
+    *) die "unsupported host architecture: $(uname -m)" ;;
+  esac
+fi
+case "$ARCH" in
+  arm64) HOST_ARCH="arm64" ;;
+  amd64) HOST_ARCH="x86_64" ;;
+  *) die "unsupported --arch: $ARCH (want arm64 or amd64)" ;;
+esac
+[ "$(uname -m)" = "$HOST_ARCH" ] || die "host architecture $(uname -m) does not match --arch $ARCH (want $HOST_ARCH)"
 for tool in pkgbuild productbuild /usr/sbin/installer /usr/bin/ditto python3; do
   command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool"
 done
@@ -54,7 +69,7 @@ APP="$(cd "$APP" && pwd)"
 [ -f "$APP/Contents/Info.plist" ] || die "app has no Contents/Info.plist: $APP"
 mkdir -p "$OUTPUT"
 OUTPUT="$(cd "$OUTPUT" && pwd)"
-STEM="MusicOps-${VERSION}-macOS-arm64"
+STEM="MusicOps-${VERSION}-macOS-${ARCH}"
 PKG="$OUTPUT/${STEM}.pkg"
 
 BUILD_DIR="$OUTPUT/installer-build"
@@ -64,7 +79,7 @@ SCRIPTS="$BUILD_DIR/scripts"
 mkdir -p "$RESOURCES" "$SCRIPTS"
 
 # Distribution, resources and component list from the checked-in templates.
-sed "s/__MUSICOPS_VERSION__/$VERSION/g" "$TEMPLATES/Distribution.xml" > "$BUILD_DIR/Distribution.xml"
+sed -e "s/__MUSICOPS_VERSION__/$VERSION/g" -e "s/__MUSICOPS_HOST_ARCH__/$HOST_ARCH/g" "$TEMPLATES/Distribution.xml" > "$BUILD_DIR/Distribution.xml"
 sed "s/__MUSICOPS_VERSION__/$VERSION/g" "$TEMPLATES/resources/Welcome.html" > "$RESOURCES/Welcome.html"
 cp "$TEMPLATES/resources/ReadMe.html" "$RESOURCES/ReadMe.html"
 cp "$TEMPLATES/components.plist" "$BUILD_DIR/components.plist"

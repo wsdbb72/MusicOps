@@ -133,7 +133,8 @@ func TestInstallerName(t *testing.T) {
 		{"0.4.33", "darwin", "aarch64", "MusicOps-0.4.33-macOS-arm64.pkg", false},
 		{"0.4.33", "linux", "amd64", "", true},
 		{"0.4.33", "win32", "arm64", "", true},
-		{"0.4.33", "darwin", "amd64", "", true},
+		{"0.4.33", "darwin", "amd64", "MusicOps-0.4.33-macOS-amd64.pkg", false},
+		{"0.4.33", "darwin", "x86_64", "MusicOps-0.4.33-macOS-amd64.pkg", false},
 		{"1.2", "darwin", "arm64", "", true},
 		{"0.4.33", "darwin", "arm64", "MusicOps-0.4.33-macOS-arm64.pkg", false},
 	}

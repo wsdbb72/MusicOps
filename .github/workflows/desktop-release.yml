@@ -232,7 +232,7 @@ jobs:
           retention-days: 14
 
   macos:
-    name: Apple Silicon native installer
+    name: macOS native installers (arm64 & amd64)
     needs: [windows]
     permissions:
       contents: read
@@ -275,7 +275,12 @@ jobs:
         with:
           name: MusicOps-macOS-arm64
           path: release-assets
-      - name: Validate all six assets, create draft, upload, verify and publish
+      - name: Download Intel macOS release assets
+        uses: actions/download-artifact@v8
+        with:
+          name: MusicOps-macOS-amd64
+          path: release-assets
+      - name: Validate all nine assets, create draft, upload, verify and publish
         shell: python
         run: |
           import hashlib, json, os, pathlib, re, subprocess, urllib.error, urllib.request, zipfile
@@ -286,7 +291,7 @@ jobs:
           root = pathlib.Path('release-assets'); tag = 'v'+version
           core = {f'MusicOps-{version}-Setup.exe', f'MusicOps-{version}-Windows.zip', f'MusicOps-{version}-source.zip'}
           expected = set(core); covered = set(); windows = None
-          for platform in ('Windows', 'macOS-arm64'):
+          for platform in ('Windows', 'macOS-arm64', 'macOS-amd64'):
               manifest_name = f'MusicOps-{version}-{platform}-build.json'; expected.add(manifest_name)
               data = json.loads((root/manifest_name).read_text('utf-8'))
               if data.get('managed_engines_passed') is not True or not data.get('managed_engine_checks') or not all(data['managed_engine_checks'].values()):raise SystemExit('Native bundled engines acceptance is incomplete')
@@ -326,7 +331,7 @@ jobs:
                           raise SystemExit('Artifact checksum mismatch: '+name)
                   covered.add(name)
           expected.update(core)
-          if len(core) != 6 or covered != core or {path.name for path in root.iterdir()} != expected:
+          if len(core) != 9 or covered != core or {path.name for path in root.iterdir()} != expected:
               raise SystemExit('Release is missing required files or contains unexpected files')
           with zipfile.ZipFile(root/f'MusicOps-{version}-source.zip') as source:
               if source.comment.decode('ascii') != commit:

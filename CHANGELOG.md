@@ -1,3 +1,8 @@
+MusicOps 1.0.71
+
+- 新增 macOS Intel (`amd64` / `x86_64`) 原生桌面端构建、签名、验收测试与自动发布流程：今后所有正式版本均同时发布 `macOS-arm64`（Apple Silicon）与 `macOS-amd64`（Intel Mac）的 `.pkg` / `.dmg` / `.zip` 安装包及对应校验文件。
+- 为 macOS Intel (`darwin/amd64` / `x86_64`) 桌面端新增自动更新支持（自动匹配 `MusicOps-<version>-macOS-amd64.pkg`）。
+
 MusicOps 1.0.70
 
 - 优化全库歌词封面补齐的服务熔断策略：由「单次上游超时即立即中断整轮」调整为「连续 3 次瞬时失败才触发熔断，任意一次成功或跳过即重置计数」，避免个别冷门曲目在 `lrcapi` 上游（如 `api.lrc.cx`）偶发 10 秒超时就导致整轮剩余曲目提前中止。

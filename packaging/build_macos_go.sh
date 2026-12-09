@@ -66,9 +66,13 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$VERSION" ] || die "--version X.Y.Z is required (passed in by the release workflow; never read from version files)"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "invalid version: $VERSION (want strict X.Y.Z)"
-[ "$ARCH" = arm64 ] || die "only Apple Silicon arm64 is published"
+case "$ARCH" in
+  arm64) EXPECTED_UNAME_M="arm64"; LIPO_ARCH="arm64" ;;
+  amd64) EXPECTED_UNAME_M="x86_64"; LIPO_ARCH="x86_64" ;;
+  *) die "unsupported --arch: $ARCH (want arm64 or amd64)" ;;
+esac
 [ "$(uname -s)" = Darwin ] || die "macOS bundles must be built and smoke-tested on macOS"
-[ "$(uname -m)" = arm64 ] || die "use a native arm64 runner; cross-builds are not accepted"
+[ "$(uname -m)" = "$EXPECTED_UNAME_M" ] || die "use a native $EXPECTED_UNAME_M runner for --arch $ARCH; cross-builds are not accepted"
 for tool in go python3 /usr/bin/codesign /usr/bin/lipo /usr/bin/ditto /usr/bin/hdiutil /usr/bin/sips /usr/bin/iconutil git; do
   command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool"
 done
@@ -91,7 +95,7 @@ RUNNER_MACOS="$(sw_vers -productVersion)"
 
 export MACOSX_DEPLOYMENT_TARGET='15.0'
 export GOOS=darwin
-export GOARCH=arm64
+export GOARCH="$ARCH"
 LDFLAGS="-s -w -X github.com/wsdbb72/MusicOps/native/core/internal/version.Version=${VERSION}"
 
 # ---- 1. Build core + desktop shell -------------------------------------
@@ -119,8 +123,8 @@ CGO_ENABLED=1 CGO_LDFLAGS="-framework UniformTypeIdentifiers" go build -tags des
 if grep -q 'will not build without the correct build tags' "$DESKTOP"; then die "desktop shell was built without the Wails production tag"; fi
 cd "$ROOT"
 [ -x "$CORE" ] && [ -x "$DESKTOP" ] || die "packaged executables missing or not executable"
-/usr/bin/lipo "$CORE" -verify_arch "$ARCH"
-/usr/bin/lipo "$DESKTOP" -verify_arch "$ARCH"
+/usr/bin/lipo "$CORE" -verify_arch "$LIPO_ARCH"
+/usr/bin/lipo "$DESKTOP" -verify_arch "$LIPO_ARCH"
 # Both binaries report their version by executing them (this runs on the
 # macOS runner, where darwin/arm64 binaries execute natively).
 CORE_VERSION="$(python3 -c 'import json,subprocess,sys; print(json.loads(subprocess.check_output([sys.argv[1], "version"], text=True))["version"])' "$CORE")"
@@ -304,7 +308,7 @@ if /usr/bin/codesign --verify --deep --strict "$MOUNT/MusicOps.app" \
     && [ "$(readlink "$MOUNT/Applications")" = "/Applications" ] \
     && python3 -c 'import plistlib,sys; assert plistlib.loads(open(sys.argv[1],"rb").read()).get("CFBundleShortVersionString")==sys.argv[2]' \
         "$MOUNT/MusicOps.app/Contents/Info.plist" "$VERSION" \
-    && /usr/bin/lipo "$MOUNT/MusicOps.app/Contents/MacOS/MusicOps" -verify_arch "$ARCH"; then
+    && /usr/bin/lipo "$MOUNT/MusicOps.app/Contents/MacOS/MusicOps" -verify_arch "$LIPO_ARCH"; then
   DMG_OK=1
 fi
 /usr/bin/hdiutil detach "$MOUNT" || die "could not detach DMG mount $MOUNT"
@@ -318,7 +322,7 @@ fi
 # deterministic - macos_pkg_go.sh computes the same
 # "$OUTPUT/${STEM}.pkg" - so build it here and let the inner script's
 # stdout stay in the log.
-"$ROOT/packaging/macos_pkg_go.sh" --app "$APP" --output "$OUTPUT" --version "$VERSION"
+"$ROOT/packaging/macos_pkg_go.sh" --app "$APP" --output "$OUTPUT" --version "$VERSION" --arch "$ARCH"
 INSTALLER="$OUTPUT/${STEM}.pkg"
 [ -s "$INSTALLER" ] || die "PKG build produced no installer"
 

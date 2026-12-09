@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	playlistSubscriptionMissingCooldown = 7 * 24 * time.Hour
+	playlistSubscriptionMissingCooldown = 6 * time.Hour
 	playlistSubscriptionIncompleteRetry = 30 * time.Minute
 	playlistSubscriptionAlbumBatch      = 100
 	artistSubscriptionBaseline          = "baseline"

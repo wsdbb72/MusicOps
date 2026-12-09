@@ -89,7 +89,7 @@ style = '<meta charset="utf-8"><style>body{font:15px -apple-system,sans-serif;co
 text = open(sys.argv[1], encoding='utf-8').read()
 open(sys.argv[2], 'w', encoding='utf-8').write(style + '<pre>' + html.escape(text) + '</pre>')
 PYEOF
-cp "$TEMPLATES/scripts/preinstall" "$SCRIPTS/preinstall"
+sed "s/__MUSICOPS_HOST_ARCH__/$HOST_ARCH/g" "$TEMPLATES/scripts/preinstall" > "$SCRIPTS/preinstall"
 chmod 0755 "$SCRIPTS/preinstall"
 # The Distribution must reference exactly the component package built below.
 grep -q 'MusicOps-component.pkg' "$BUILD_DIR/Distribution.xml" || die "Distribution.xml does not reference MusicOps-component.pkg"

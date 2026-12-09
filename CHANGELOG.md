@@ -2,6 +2,7 @@ MusicOps 1.0.71
 
 - 新增 macOS Intel (`amd64` / `x86_64`) 原生桌面端构建、签名、验收测试与自动发布流程：今后所有正式版本均同时发布 `macOS-arm64`（Apple Silicon）与 `macOS-amd64`（Intel Mac）的 `.pkg` / `.dmg` / `.zip` 安装包及对应校验文件。
 - 为 macOS Intel (`darwin/amd64` / `x86_64`) 桌面端新增自动更新支持（自动匹配 `MusicOps-<version>-macOS-amd64.pkg`）。
+- 缩短歌单周期订阅的缺失曲目重试冷却时间：由 `7 天` 调整为 `6 小时`，避免因偶发网络波动或临时未命中导致缺失曲目长时间无法重新入队补齐。
 
 MusicOps 1.0.70
 

@@ -67,11 +67,11 @@ func TestDesktopReleasePublishesOnlyAfterAllThreePlatforms(t *testing.T) {
 	if strings.Contains(desktop, "Could not identify the newly created draft") {
 		t.Fatal("draft identity must come from the create response, not an eventual-consistency lookup")
 	}
+	requireText(t, desktop, "name: MusicOps-macOS-arm64")
+	requireText(t, desktop, "name: MusicOps-macOS-amd64")
 	requireText(t, macos, "arch: arm64")
-	requireText(t, macos, "architecture: arm64")
-	if strings.Contains(macos, "arch: amd64") || strings.Contains(macos, "architecture: x86_64") {
-		t.Fatal("new macOS release matrix includes Intel")
-	}
+	requireText(t, macos, "arch: amd64")
+	requireText(t, macos, "architecture: ${{ matrix.python_arch }}")
 	requireText(t, docker, "platforms: linux/amd64")
 	requireText(t, docker, "refusing to overwrite")
 	requireText(t, docker, "push_image:")

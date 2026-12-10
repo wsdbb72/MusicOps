@@ -1136,64 +1136,171 @@ func crc16(data []byte) uint16 {
 }
 
 func verifyFLAC(wavPath, flacPath string, info Info) error {
-	decoded, err := decodePCM(flacPath)
+	flacFile, err := os.Open(flacPath)
 	if err != nil {
 		return err
 	}
-	if decoded.channels != info.Channels || decoded.bits != info.Bits || decoded.rate != info.Rate {
+	defer flacFile.Close()
+
+	audio, md5sum, err := readFLACStreamInfo(flacFile)
+	if err != nil {
+		return err
+	}
+	if audio.channels != info.Channels || audio.bits != info.Bits || audio.rate != info.Rate {
 		return refuse("VERIFY", "转码后的声道、位宽或采样率和源文件不一致")
 	}
-	file, err := os.Open(wavPath)
+
+	wavFile, err := os.Open(wavPath)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	if _, err := file.Seek(info.DataOffset, io.SeekStart); err != nil {
+	defer wavFile.Close()
+	if _, err := wavFile.Seek(info.DataOffset, io.SeekStart); err != nil {
 		return err
 	}
-	pos := 0
+
+	sum := md5.New()
 	left := info.Samples
-	for left > 0 {
-		n := int64(4096)
-		if n > left {
-			n = left
+	frame := 0
+	buf := make([]byte, 0, 256*1024)
+	eof := false
+	for {
+		if !eof && len(buf) < 16 {
+			var rerr error
+			buf, eof, rerr = fillVerifyBuf(flacFile, buf, 16)
+			if rerr != nil {
+				return rerr
+			}
 		}
-		raw, err := readPCMBlock(file, info, n, noopHash{}, noopHash{})
+		if len(buf) == 0 {
+			break
+		}
+		need := estimateFLACFrameBytes(buf, audio)
+		if !eof && len(buf) < need {
+			var rerr error
+			buf, eof, rerr = fillVerifyBuf(flacFile, buf, need)
+			if rerr != nil {
+				return rerr
+			}
+		}
+		used, samples, err := decodeFrame(buf, audio, frame)
 		if err != nil {
 			return err
 		}
-		if pos+len(raw) > len(decoded.samples) {
+		frameSamples := int64(len(samples) / info.Channels)
+		if frameSamples > left {
+			return refuse("VERIFY", "转码前后 PCM 样本数量不一致")
+		}
+		raw, err := readPCMBlock(wavFile, info, frameSamples, sum, noopHash{})
+		if err != nil {
+			return err
+		}
+		if len(raw) != len(samples) {
 			return refuse("VERIFY", "转码前后 PCM 样本数量不一致")
 		}
 		for i, sample := range raw {
-			if decoded.samples[pos+i] != sample {
+			if samples[i] != sample {
 				return refuse("VERIFY", "转码前后 PCM 样本不一致，没有替换原文件")
 			}
 		}
-		pos += len(raw)
-		left -= n
+		left -= frameSamples
+		remaining := len(buf) - used
+		copy(buf[:remaining], buf[used:])
+		buf = buf[:remaining]
+		frame++
 	}
-	if pos != len(decoded.samples) {
+	if left != 0 {
 		return refuse("VERIFY", "转码前后 PCM 样本数量不一致")
 	}
-	body, err := os.ReadFile(flacPath)
-	if err != nil {
-		return err
-	}
-	sum := md5.New()
-	file.Seek(info.DataOffset, io.SeekStart)
-	if err := streamPCM(file, info, func(block []byte) error {
-		_, _ = sum.Write(block)
-		return nil
-	}); err != nil {
-		return err
-	}
 	want := sum.Sum(nil)
-	got := streamMD5(body)
-	if got == nil || !bytes.Equal(got, want) {
+	if len(md5sum) == 0 || !bytes.Equal(md5sum, want) {
 		return refuse("VERIFY", "FLAC 里的 MD5 和 PCM 不一致，没有替换原文件")
 	}
 	return nil
+}
+
+func readFLACStreamInfo(r io.Reader) (decodedAudio, []byte, error) {
+	var magic [4]byte
+	if _, err := io.ReadFull(r, magic[:]); err != nil || string(magic[:]) != "fLaC" {
+		return decodedAudio{}, nil, refuse("VERIFY", "转码输出不是 FLAC")
+	}
+	var audio decodedAudio
+	var md5sum []byte
+	for {
+		var hdr [4]byte
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			return decodedAudio{}, nil, refuse("VERIFY", "FLAC 元数据不完整")
+		}
+		last := hdr[0]&0x80 != 0
+		typ := hdr[0] & 0x7f
+		n := int(hdr[1])<<16 | int(hdr[2])<<8 | int(hdr[3])
+		if typ == 0 && n == 34 {
+			var block [34]byte
+			if _, err := io.ReadFull(r, block[:]); err != nil {
+				return decodedAudio{}, nil, refuse("VERIFY", "FLAC 元数据不完整")
+			}
+			v := binary.BigEndian.Uint64(block[10:18])
+			audio.rate = int(v >> 44)
+			audio.channels = int((v>>41)&0x7) + 1
+			audio.bits = int((v>>36)&0x1f) + 1
+			md5sum = append([]byte(nil), block[18:34]...)
+		} else if n > 0 {
+			if _, err := io.CopyN(io.Discard, r, int64(n)); err != nil {
+				return decodedAudio{}, nil, refuse("VERIFY", "FLAC 元数据不完整")
+			}
+		}
+		if last {
+			break
+		}
+	}
+	if audio.channels == 0 || audio.bits == 0 {
+		return decodedAudio{}, nil, refuse("VERIFY", "FLAC 缺少流信息")
+	}
+	return audio, md5sum, nil
+}
+
+func fillVerifyBuf(r io.Reader, buf []byte, target int) ([]byte, bool, error) {
+	if target < 64*1024 {
+		target = 64 * 1024
+	}
+	if cap(buf) < target {
+		grown := make([]byte, len(buf), target)
+		copy(grown, buf)
+		buf = grown
+	}
+	for len(buf) < target {
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		if n > 0 {
+			buf = buf[:len(buf)+n]
+		}
+		if err == io.EOF {
+			return buf, true, nil
+		}
+		if err != nil {
+			return buf, false, err
+		}
+	}
+	return buf, false, nil
+}
+
+func estimateFLACFrameBytes(frame []byte, info decodedAudio) int {
+	if len(frame) < 6 {
+		return 64 * 1024
+	}
+	blockCode := int(frame[2] >> 4)
+	blockSize := blockSizeFromCode(blockCode)
+	if blockCode == 7 {
+		_, pos, err := readUTF8Number(frame, 4)
+		if err == nil && pos+2 <= len(frame) {
+			blockSize = int(binary.BigEndian.Uint16(frame[pos:pos+2])) + 1
+		}
+	}
+	if blockSize <= 0 {
+		return 64 * 1024
+	}
+	// 帧头 + 每声道 1 字节子帧头 + 样本总比特数向上取整 + 2 字节 CRC16 + 余量
+	sampleBytes := (blockSize*info.channels*info.bits + 7) / 8
+	return 32 + info.channels + sampleBytes + 64
 }
 
 type noopHash struct{}

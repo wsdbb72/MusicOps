@@ -189,7 +189,7 @@ func TestScrapeBatchInfersUntaggedPathAndReportsUnsupportedFiles(t *testing.T) {
 		entry, _ := item.(map[string]any)
 		codes[entry["code"].(string)] = true
 	}
-	if !codes["TRACK_NOT_FOUND"] || !codes["UNSUPPORTED"] {
+	if !codes["CATALOG_UNCONFIRMED"] || !codes["UNSUPPORTED"] {
 		t.Fatal(codes)
 	}
 }

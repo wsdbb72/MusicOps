@@ -45,7 +45,7 @@ func (l *Ledger) ImportHistorical(now time.Time, site, resourceID, requestID, st
 		if err != nil {
 			return Result{}, err
 		}
-		if existing, ok, err := l.replay(Quote{Site: site, ResourceID: resourceID, RequestID: requestID, BudgetRef: "migrated", Cost: cost}); err != nil || ok {
+		if existing, ok, err := l.replay(Quote{Site: site, JobID: requestID, ResourceID: resourceID, RequestID: requestID, BudgetRef: "migrated", Cost: cost}); err != nil || ok {
 			return existing, err
 		}
 		snap.Items = compactIndex(snap.Items)

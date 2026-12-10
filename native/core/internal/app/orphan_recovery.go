@@ -31,7 +31,24 @@ func (a *App) recoverOrphanedTasks(currentOwner string, log StartupLogger) {
 			log("task_recovery", fmt.Sprintf("processed %d/%d recoverable task(s)", index, len(tasks)))
 		}
 		if task.State == "recovery_required" {
-			if task.Execution != "interrupted" || task.WorkflowJobID == "" {
+			if task.Execution != "interrupted" {
+				continue
+			}
+			if task.WorkflowJobID == "" {
+				if task.Command != "transcode_audio" {
+					continue
+				}
+				action := "recover"
+				reqPrefix := "orphan-recover-"
+				if task.CancelRequested {
+					action = "cancel"
+					reqPrefix = "orphan-cancel-"
+				}
+				if _, err = a.tasks.Control(reqPrefix+task.ID+"-"+strconv.FormatUint(task.Fence, 10), task.ID, action, a.now().UnixNano()); err == nil {
+					recovered++
+				} else if log != nil {
+					log("task_recovery", action+" "+task.ID+" failed: "+scrub(err.Error()))
+				}
 				continue
 			}
 			if task.CancelRequested {
@@ -71,7 +88,33 @@ func (a *App) recoverOrphanedTasks(currentOwner string, log StartupLogger) {
 			}
 			continue
 		}
-		if task.Execution != "started" || task.WorkflowJobID == "" || !autoRecoverableCommand(task.Command) {
+		if task.Execution != "started" {
+			continue
+		}
+		if task.WorkflowJobID == "" {
+			if task.Command != "transcode_audio" {
+				continue
+			}
+			if _, err = a.tasks.Interrupt("orphan-interrupt-"+task.ID+"-"+task.Owner, token, now, "旧进程已退出，正在自动恢复转码任务"); err != nil {
+				if log != nil {
+					log("task_recovery", "interrupt "+task.ID+" failed: "+scrub(err.Error()))
+				}
+				continue
+			}
+			action := "recover"
+			reqPrefix := "orphan-recover-"
+			if task.CancelRequested {
+				action = "cancel"
+				reqPrefix = "orphan-cancel-"
+			}
+			if _, err = a.tasks.Control(reqPrefix+task.ID+"-"+task.Owner, task.ID, action, a.now().UnixNano()); err == nil {
+				recovered++
+			} else if log != nil {
+				log("task_recovery", action+" "+task.ID+" failed: "+scrub(err.Error()))
+			}
+			continue
+		}
+		if !autoRecoverableCommand(task.Command) {
 			continue
 		}
 		if task.Command == workflow.CommandDownload && !a.restoreDownloadCredentials(task.WorkflowJobID) {

@@ -348,7 +348,7 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 			summary = append(summary, map[string]any{"artist": group.artist, "album": group.album, "confirmed": false, "note": "目录查询失败"})
 			continue
 		}
-		if view == nil {
+		if view == nil || !hasConfirmedCatalogResult(lookup) {
 			applyArtworkOnly("CATALOG_UNCONFIRMED", "目录没有确认这张专辑")
 			summary = append(summary, map[string]any{"artist": group.artist, "album": group.album, "confirmed": false, "note": "目录没有确认"})
 			continue
@@ -359,8 +359,11 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 		}
 		for i, entry := range group.entries {
 			result := results[entry.apiPath]
-			confirmedTrack := i >= len(lookup.Results) || lookup.Results[i].IdentityConfirmed
-			track, found := matchCatalogTrackForResult(view, entry.title, entry.duration, confirmedTrack)
+			if i >= len(lookup.Results) || !lookup.Results[i].IdentityConfirmed {
+				result.Status, result.Code, result.Note = "failed", "CATALOG_UNCONFIRMED", "目录没有确认这首曲目"
+				continue
+			}
+			track, found := matchCatalogTrackForResult(view, entry.title, entry.duration, true)
 			if !found {
 				result.Status, result.Code, result.Note = "failed", "TRACK_NOT_FOUND", "目录里没有找到对应曲目"
 				continue

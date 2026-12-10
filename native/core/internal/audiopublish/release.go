@@ -9,12 +9,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -95,10 +95,7 @@ func Publish(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		return Result{}, err
 	}
-	name := strconv.Itoa(input.Track) + " " + title + ".wav"
-	if input.Track < 100 {
-		name = "0" + name
-	}
+	name := fmt.Sprintf("%02d %s.wav", input.Track, title)
 	dest := filepath.Join(folder, name)
 	temp := filepath.Join(folder, ".musicops-"+input.RequestID+".publish")
 	if err := writeNew(temp, body); err != nil {
@@ -119,27 +116,67 @@ func Publish(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 		os.Remove(temp)
 		return Result{}, err
 	}
+	rollbackDest := func() {
+		if sameFile(dest, digest) == nil {
+			_ = os.Remove(dest)
+		}
+	}
 	if err := sameFile(dest, digest); err != nil {
+		rollbackDest()
 		return Result{}, err
 	}
 	rec := record{RequestID: input.RequestID, Path: dest, SHA256: digest, Origin: "controlled_audio", State: "published"}
 	encoded, err := json.Marshal(rec)
 	if err != nil {
+		rollbackDest()
 		return Result{}, err
 	}
-	pathKey := []byte("library/path/" + hex.EncodeToString(sha256.New().Sum([]byte(dest))[:]))
-	// The line above hashes an empty digest. Use the path bytes explicitly.
 	pathSum := sha256.Sum256([]byte(dest))
-	pathKey = []byte("library/path/" + hex.EncodeToString(pathSum[:]))
+	pathKey := []byte("library/path/" + hex.EncodeToString(pathSum[:]))
+	releaseKey := []byte("library/release/" + input.RequestID)
 	ok, err := engine.CompareAndSwap(
-		[]dataengine.Condition{{Key: []byte("library/release/" + input.RequestID), Absent: true}, {Key: pathKey, Absent: true}},
-		[]dataengine.Mutation{{Key: []byte("library/release/" + input.RequestID), Value: encoded}, {Key: pathKey, Value: []byte(input.RequestID)}},
+		[]dataengine.Condition{{Key: releaseKey, Absent: true}, {Key: pathKey, Absent: true}},
+		[]dataengine.Mutation{{Key: releaseKey, Value: encoded}, {Key: pathKey, Value: []byte(input.RequestID)}},
 	)
 	if err != nil {
+		rollbackDest()
 		return Result{}, err
 	}
 	if !ok {
-		return Publish(ctx, engine, input)
+		// 先检查是否同 RequestID 已并发落库。
+		if existing, found, readErr := read(engine, input.RequestID); readErr != nil {
+			rollbackDest()
+			return Result{}, readErr
+		} else if found && existing.State == "published" {
+			if existing.Path != dest {
+				rollbackDest()
+			}
+			if err := sameFile(existing.Path, existing.SHA256); err != nil {
+				return Result{}, err
+			}
+			return resultFrom(existing, true), nil
+		}
+		// 若 pathKey 指向已失效的旧路径（原文件已被外部清理/移动），允许接管该路径键。
+		oldOwner, pathFound, pathErr := readRaw(engine, pathKey)
+		if pathErr != nil {
+			rollbackDest()
+			return Result{}, pathErr
+		}
+		if pathFound {
+			ok, err = engine.CompareAndSwap(
+				[]dataengine.Condition{{Key: releaseKey, Absent: true}, {Key: pathKey, Value: oldOwner}},
+				[]dataengine.Mutation{{Key: releaseKey, Value: encoded}, {Key: pathKey, Value: []byte(input.RequestID)}},
+			)
+			if err != nil {
+				rollbackDest()
+				return Result{}, err
+			}
+			if ok {
+				return resultFrom(rec, false), nil
+			}
+		}
+		rollbackDest()
+		return Result{}, ErrConflict
 	}
 	return resultFrom(rec, false), nil
 }
@@ -259,6 +296,21 @@ func read(engine *dataengine.Engine, id string) (record, bool, error) {
 		return nil
 	})
 	return rec, found, err
+}
+
+func readRaw(engine *dataengine.Engine, key []byte) ([]byte, bool, error) {
+	var out []byte
+	var found bool
+	err := engine.View(func(v *dataengine.View) error {
+		raw, ok, err := v.Get(key)
+		if err != nil || !ok {
+			return err
+		}
+		found = true
+		out = append([]byte(nil), raw...)
+		return nil
+	})
+	return out, found, err
 }
 
 func resultFrom(rec record, replayed bool) Result {

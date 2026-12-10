@@ -998,8 +998,6 @@ func mergeReceiptKey(id string) []byte { return []byte("library/merge/" + id) }
 type automationDuplicateGroupKey struct{}
 
 func (a *App) duplicateMerge(w http.ResponseWriter, r *http.Request) {
-	a.duplicateMu.Lock()
-	defer a.duplicateMu.Unlock()
 	var body struct {
 		GroupID string `json:"group_id"`
 	}
@@ -1020,6 +1018,7 @@ func (a *App) duplicateMerge(w http.ResponseWriter, r *http.Request) {
 			group = latest
 		}
 	}
+	// 在获取 duplicateMu 之前执行懒扫描，避免 duplicateMu -> duplicateScanMu 的逆向加锁。
 	if group == nil && !internalScanContext {
 		groups, _, _, err := a.scanDuplicates(r.Context())
 		if err != nil {
@@ -1037,6 +1036,8 @@ func (a *App) duplicateMerge(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "code": "NOT_FOUND"})
 		return
 	}
+	a.duplicateMu.Lock()
+	defer a.duplicateMu.Unlock()
 	if group.State != "ready" || group.Keep == nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "MERGE_NOT_READY", "error": group.Reason})
 		return
@@ -1098,7 +1099,20 @@ func (a *App) duplicateMerge(w http.ResponseWriter, r *http.Request) {
 		a.invalidatePlaylistLibraryCache()
 	}
 	mergeSum := sha256.Sum256([]byte(body.GroupID + ":" + group.Keep.RequestID))
-	mergeID := "merge-" + hex.EncodeToString(mergeSum[:8])
+	baseMergeID := "merge-" + hex.EncodeToString(mergeSum[:8])
+	mergeID := baseMergeID
+	for attempt := 2; ; attempt++ {
+		existing, found, err := a.readMergeReceipt(mergeID)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE"})
+			return
+		}
+		if !found || !existing.Restored {
+			break
+		}
+		// 之前的合并已经恢复，为本次重新合并分配新的 mergeID，避免覆盖已恢复回执与隔离区目录。
+		mergeID = fmt.Sprintf("%s-%d", baseMergeID, attempt)
+	}
 	quarantineRoot := filepath.Join(a.Dir, "quarantine", mergeID)
 	if err := os.MkdirAll(quarantineRoot, 0o700); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE"})
@@ -1201,7 +1215,7 @@ func (a *App) duplicateMerge(w http.ResponseWriter, r *http.Request) {
 		// The same merge already ran: replay its receipt instead of
 		// moving files a second time.
 		existing, found, err := a.readMergeReceipt(mergeID)
-		if err != nil || !found {
+		if err != nil || !found || existing.Restored {
 			_ = rollbackMergeMoves(receipt.Moved)
 			cleanupMergeQuarantine(receipt.Moved, quarantineRoot)
 			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "MERGE_CONFLICT"})

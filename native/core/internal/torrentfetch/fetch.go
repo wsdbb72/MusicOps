@@ -271,7 +271,7 @@ func infoHashV1(data []byte) (string, error) {
 			return "", errors.New("metainfo keys are not ordered")
 		}
 		previous = key
-		end, err := skipOne(data, next)
+		end, err := skipOne(data, next, 1)
 		if err != nil {
 			return "", err
 		}
@@ -288,7 +288,12 @@ func infoHashV1(data []byte) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func skipOne(data []byte, pos int) (int, error) {
+const maxBencodeDepth = 100
+
+func skipOne(data []byte, pos, depth int) (int, error) {
+	if depth > maxBencodeDepth {
+		return 0, errors.New("metainfo nesting too deep")
+	}
 	if pos >= len(data) {
 		return 0, errors.New("truncated metainfo")
 	}
@@ -304,18 +309,21 @@ func skipOne(data []byte, pos int) (int, error) {
 		}
 		return pos + end + 1, nil
 	case 'l':
-		return skipList(data, pos)
+		return skipList(data, pos, depth+1)
 	case 'd':
-		return skipDict(data, pos)
+		return skipDict(data, pos, depth+1)
 	default:
 		return skipBytes(data, pos)
 	}
 }
 
-func skipList(data []byte, pos int) (int, error) {
+func skipList(data []byte, pos, depth int) (int, error) {
+	if depth > maxBencodeDepth {
+		return 0, errors.New("metainfo nesting too deep")
+	}
 	pos++
 	for pos < len(data) && data[pos] != 'e' {
-		next, err := skipOne(data, pos)
+		next, err := skipOne(data, pos, depth)
 		if err != nil {
 			return 0, err
 		}
@@ -327,7 +335,10 @@ func skipList(data []byte, pos int) (int, error) {
 	return pos + 1, nil
 }
 
-func skipDict(data []byte, pos int) (int, error) {
+func skipDict(data []byte, pos, depth int) (int, error) {
+	if depth > maxBencodeDepth {
+		return 0, errors.New("metainfo nesting too deep")
+	}
 	pos++
 	var previous []byte
 	for pos < len(data) && data[pos] != 'e' {
@@ -339,7 +350,7 @@ func skipDict(data []byte, pos int) (int, error) {
 			return 0, errors.New("unordered dictionary")
 		}
 		previous = key
-		pos, err = skipOne(data, next)
+		pos, err = skipOne(data, next, depth)
 		if err != nil {
 			return 0, err
 		}

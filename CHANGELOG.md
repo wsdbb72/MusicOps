@@ -1,3 +1,11 @@
+MusicOps 1.0.72
+
+- 集中修复静态代码审计（GitHub Issues #9～#19）全部 33 项 P1 高优问题：
+  - **安全与鉴权（#9 / #10）**：阻断 `/v1/audio/release` `source_name` 路径穿越；写接口增加同源/CSRF 与 `Content-Type` 校验；严格解析 `loopbackURL` 防止歌单/Discogs 凭据外带；桌面代理改用动态 `CoreHandle` 以支持核心重启无缝重连。
+  - **下载、归档与入库链（#11）**：修复归档至 `seeds/` 后重试所有权误判；`audiopublish` 补齐 CAS 失败回滚、过期 path key 回收及 `%02d` 轨号补零一致；引擎音频流增加 `MaxStagedAudioBytes` 防静默截断；bencode 解析增加深度上限防栈溢出；归档/入库期间增加取消检查并避免已落库后误回滚收据。
+  - **曲库、去重、刮削与订阅（#12 / #13 / #14）**：消除自动去重与手动合并 ABBA 死锁；修复合并→恢复后再合并隔离区冲突；所有 FLAC/非 FLAC 刮削写入器统一强制 `IdentityConfirmed` 确认门控；订阅手动检查增加在途专辑任务去重；修复 xlsx 行列越界 OOM、Spotify 分页与 `playlist-sources` 迁移格式问题。
+  - **媒体、迁移与启动自愈（#15～#19）**：FLAC 校验改为流式解码与单遍 MD5 防 OOM；补齐非工作流转码任务中断恢复；修复历史令牌重放、迁移无回执假回退、非 ASCII 路径 ID 碰撞与 SQLite WAL 漏拷；残缺/不可解 rendezvous 启动自动清理恢复；修正 README Docker `/config` 挂载说明。
+
 MusicOps 1.0.71
 
 - 新增 macOS Intel (`amd64` / `x86_64`) 原生桌面端构建、签名、验收测试与自动发布流程：今后所有正式版本均同时发布 `macOS-arm64`（Apple Silicon）与 `macOS-amd64`（Intel Mac）的 `.pkg` / `.dmg` / `.zip` 安装包及对应校验文件。

@@ -612,20 +612,38 @@ func coreProcessName(base string) bool {
 // is gone. A live process that cannot be authenticated is an error: starting
 // a second core on the same state directory would be worse than refusing.
 func attachCore(profile string) (*runningCore, error) {
-	rec, password, err := readRendezvous(profile)
+	raw, err := readRendezvousFile(coreJSONPath(profile))
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
 		return nil, err
 	}
-	if rec == nil {
-		return nil, nil
-	}
-	if !pidAlive(rec.PID) || !processLooksLikeCore(rec.PID) {
-		// The record is stale: the core is gone and something else reused
-		// the PID. Clear it so the next start does not trip over it.
-		_ = os.Remove(coreJSONPath(profile))
+	var rec rendezvous
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		// Corrupt rendezvous JSON without a verifiable live core: clear stale
+		// files so startup can recover cleanly.
+		clearRendezvous(profile)
 		_ = os.Remove(healthPath(profile))
 		return nil, nil
 	}
+	if !pidAlive(rec.PID) || !processLooksLikeCore(rec.PID) {
+		// The record is stale (including missing or undecryptable core-password
+		// after a crash or vault key rotation): clear all rendezvous files so
+		// the next start does not stay permanently wedged.
+		clearRendezvous(profile)
+		_ = os.Remove(healthPath(profile))
+		return nil, nil
+	}
+	blob, err := readRendezvousFile(corePasswordPath(profile))
+	if err != nil {
+		return nil, fmt.Errorf("core process %d is running but core password file is missing: %w", rec.PID, err)
+	}
+	plain, err := vault.Unprotect(blob)
+	if err != nil {
+		return nil, fmt.Errorf("core process %d is running but cannot decrypt the core password: %w", rec.PID, err)
+	}
+	password := string(plain)
 	if password == "" {
 		return nil, fmt.Errorf("core process %d is running but its password cannot be read", rec.PID)
 	}

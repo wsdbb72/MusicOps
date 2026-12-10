@@ -1395,7 +1395,7 @@ func (a *App) runAutomatedGenericScrapeDir(ctx context.Context, dir string, path
 			}
 			continue
 		}
-		if lookup.MusicBrainz == nil {
+		if lookup.MusicBrainz == nil || !hasConfirmedCatalogResult(lookup) {
 			counts.Failed += len(infos)
 			if firstErr == nil {
 				firstErr = fmt.Errorf("%s — %s：目录没有确认发行版", artist, album)
@@ -1403,8 +1403,11 @@ func (a *App) runAutomatedGenericScrapeDir(ctx context.Context, dir string, path
 			continue
 		}
 		for i, info := range infos {
-			confirmedTrack := i >= len(lookup.Results) || lookup.Results[i].IdentityConfirmed
-			track, found := matchCatalogTrackForResult(lookup.MusicBrainz, info.Title, info.Duration, confirmedTrack)
+			if i >= len(lookup.Results) || !lookup.Results[i].IdentityConfirmed {
+				counts.Failed++
+				continue
+			}
+			track, found := matchCatalogTrackForResult(lookup.MusicBrainz, info.Title, info.Duration, true)
 			if !found {
 				counts.Failed++
 				continue
@@ -1816,35 +1819,40 @@ func mergeDuplicateFingerprintCache(cache *libraryAutomationScanDocument, update
 	}
 }
 func (a *App) runAutomatedDeduplication(ctx context.Context) bool {
-	a.duplicateScanMu.Lock()
-	defer a.duplicateScanMu.Unlock()
 	state := a.libraryAutomation
 	state.touch("dedupe", "正在扫描重复项")
 	root := a.libraryDir()
-	cache := a.loadLibraryDuplicateCache(root)
-	checkpoint := func(updates map[string]cachedDuplicateFingerprint) {
+	groups, truncated, err := func() ([]duplicateGroup, bool, error) {
+		// 仅在扫描和保存指纹缓存期间持有 duplicateScanMu；合并阶段调用
+		// duplicateMerge 会获取 duplicateMu，提前释放可避免与手动合并形成 ABBA 死锁。
+		a.duplicateScanMu.Lock()
+		defer a.duplicateScanMu.Unlock()
+		cache := a.loadLibraryDuplicateCache(root)
+		checkpoint := func(updates map[string]cachedDuplicateFingerprint) {
+			mergeDuplicateFingerprintCache(&cache, updates)
+			if err := a.saveLibraryDuplicateCache(cache); err != nil {
+				state.addError(fmt.Errorf("重复扫描缓存检查点保存失败: %w", err))
+			}
+		}
+		scanCtx, cancel := context.WithTimeout(ctx, libraryAutomationDedupeSlice)
+		defer cancel()
+		groups, _, truncated, updates, err := a.scanDuplicatesWithOptions(scanCtx, 0, root, cache.Files, func(checked, total int, current string) {
+			state.update(func(report *libraryAutomationReport) {
+				report.DuplicateCandidates = total
+				report.DuplicateChecked = checked
+			})
+			label := current
+			if parts := strings.Split(current, "\x00"); len(parts) >= 2 {
+				label = parts[0] + " - " + parts[1]
+			}
+			state.touch("dedupe", fmt.Sprintf("正在比对重复项 %d/%d · %s", checked, total, label))
+		}, checkpoint)
 		mergeDuplicateFingerprintCache(&cache, updates)
 		if err := a.saveLibraryDuplicateCache(cache); err != nil {
-			state.addError(fmt.Errorf("重复扫描缓存检查点保存失败: %w", err))
+			state.addError(fmt.Errorf("重复扫描缓存保存失败: %w", err))
 		}
-	}
-	scanCtx, cancel := context.WithTimeout(ctx, libraryAutomationDedupeSlice)
-	defer cancel()
-	groups, _, truncated, updates, err := a.scanDuplicatesWithOptions(scanCtx, 0, root, cache.Files, func(checked, total int, current string) {
-		state.update(func(report *libraryAutomationReport) {
-			report.DuplicateCandidates = total
-			report.DuplicateChecked = checked
-		})
-		label := current
-		if parts := strings.Split(current, "\x00"); len(parts) >= 2 {
-			label = parts[0] + " - " + parts[1]
-		}
-		state.touch("dedupe", fmt.Sprintf("正在比对重复项 %d/%d · %s", checked, total, label))
-	}, checkpoint)
-	mergeDuplicateFingerprintCache(&cache, updates)
-	if err := a.saveLibraryDuplicateCache(cache); err != nil {
-		state.addError(fmt.Errorf("重复扫描缓存保存失败: %w", err))
-	}
+		return groups, truncated, err
+	}()
 	if err != nil {
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 			state.touch("dedupe", "本轮去重已按请求停止，下一轮从持久缓存继续")

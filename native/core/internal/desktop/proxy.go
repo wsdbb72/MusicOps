@@ -80,31 +80,56 @@ func NewProxy(coreURL, password string) http.Handler {
 			writeCoreUnavailable(w)
 		})
 	}
-	credentials := base64.StdEncoding.EncodeToString([]byte("musicops:" + password))
-	proxy := &httputil.ReverseProxy{
-		Director: func(r *http.Request) {
-			r.URL.Scheme = target.Scheme
-			r.URL.Host = target.Host
-			r.Host = target.Host
-			removeHopHeaders(r.Header)
-			r.Header.Set("Authorization", "Basic "+credentials)
-		},
-		Transport: &http.Transport{
-			Proxy:                 nil,
-			DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-			ResponseHeaderTimeout: 15 * time.Minute,
-			ForceAttemptHTTP2:     false,
-			MaxIdleConns:          16,
-		},
-		ModifyResponse: func(resp *http.Response) error {
-			removeHopHeaders(resp.Header)
-			return nil
-		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			writeCoreUnavailable(w)
-		},
+	return NewDynamicProxy(func() *CoreHandle {
+		return &CoreHandle{URL: coreURL, Password: password}
+	})
+}
+
+// NewDynamicProxy proxies every request to the current handle returned by
+// handleFn, so a supervisor core restart (which allocates a new loopback port
+// and password) takes effect immediately without rebuilding the desktop shell.
+func NewDynamicProxy(handleFn func() *CoreHandle) http.Handler {
+	transport := &http.Transport{
+		Proxy:                 nil,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+		ResponseHeaderTimeout: 15 * time.Minute,
+		ForceAttemptHTTP2:     false,
+		MaxIdleConns:          16,
 	}
-	return proxy
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var handle *CoreHandle
+		if handleFn != nil {
+			handle = handleFn()
+		}
+		if handle == nil {
+			writeCoreUnavailable(w)
+			return
+		}
+		target, err := url.Parse(handle.URL)
+		if err != nil || target.Scheme == "" || target.Host == "" {
+			writeCoreUnavailable(w)
+			return
+		}
+		credentials := base64.StdEncoding.EncodeToString([]byte("musicops:" + handle.Password))
+		proxy := &httputil.ReverseProxy{
+			Director: func(req *http.Request) {
+				req.URL.Scheme = target.Scheme
+				req.URL.Host = target.Host
+				req.Host = target.Host
+				removeHopHeaders(req.Header)
+				req.Header.Set("Authorization", "Basic "+credentials)
+			},
+			Transport: transport,
+			ModifyResponse: func(resp *http.Response) error {
+				removeHopHeaders(resp.Header)
+				return nil
+			},
+			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+				writeCoreUnavailable(w)
+			},
+		}
+		proxy.ServeHTTP(w, r)
+	})
 }
 
 func writeCoreUnavailable(w http.ResponseWriter) {

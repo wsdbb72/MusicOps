@@ -816,12 +816,13 @@ func (a *App) download(ctx context.Context, execution *scheduler.Execution, payl
 	// coordinator finishes ordinary tasks, but a workflow-owned task refuses
 	// that write (ErrWorkflowOwned), so returning ErrCancelled alone left the
 	// task running and the job stuck in downloading (P1-9).
+	ingested := false
 	defer func() {
 		// A cancel can also surface as ErrStale (the control wrote the task
 		// while the executor held an older fence) or as a storage error. When
-		// a cancel was requested, every such error is a cancellation, not an
-		// unknown effect that needs review.
-		if err != nil && (errors.Is(err, scheduler.ErrCancelled) || a.downloadCancelRequested(execution)) {
+		// a cancel was requested before ingest wrote library files, every such
+		// error is a cancellation, not an unknown effect that needs review.
+		if !ingested && err != nil && (errors.Is(err, scheduler.ErrCancelled) || a.downloadCancelRequested(execution)) {
 			outcome, err = a.cancelDownload(execution)
 		}
 	}()
@@ -940,6 +941,16 @@ func (a *App) download(ctx context.Context, execution *scheduler.Execution, payl
 	// the plan on every attempt, and the start-attempt budget resets with
 	// it (a retry gets a fresh three attempts).
 	rec.CreationIntent = true
+	seedDir := a.workPath("seeds", taskID)
+	if existingRow, queryErr := client.Query(ctx, rec); queryErr == nil && existingRow != nil && sameDownloadPath(existingRow.SavePath, seedDir) {
+		oldSourcePath := rec.SourcePath
+		rec.SourcePath = seedDir
+		if existingRow.DownloadPath != "" && pathWithinBase(existingRow.DownloadPath, oldSourcePath) {
+			if setErr := client.SetDownloadPath(ctx, rec.ClientID, filepath.Join(seedDir, ".incomplete")); setErr == nil {
+				_ = a.waitDownloadPath(ctx, client, &rec, seedDir)
+			}
+		}
+	}
 	defer a.clearAudioCacheDownload(taskID)
 	evidence := qbittorrent.FreeEvidence{Confirmed: plan.FreeConfirmed, InfoHash: plan.InfoHash, Free: qbittorrent.FreePtr(true)}
 	if err := execution.Checkpoint(ctx, "download_add", 0, "正在确认 qBittorrent 任务"); err != nil {
@@ -955,7 +966,9 @@ func (a *App) download(ctx context.Context, execution *scheduler.Execution, payl
 	} else if done {
 		return outcome, nil
 	}
-	seedDir := a.workPath("seeds", taskID)
+	if err := execution.Checkpoint(ctx, "download_archive", 0, "正在归档做种文件"); err != nil {
+		return scheduler.Outcome{}, err
+	}
 	archived, err := a.archiveDownload(ctx, client, &rec, meta, seedDir)
 	if err != nil {
 		if df, ok := err.(*downloadFailure); ok {
@@ -966,8 +979,17 @@ func (a *App) download(ctx context.Context, execution *scheduler.Execution, payl
 	// The seeding move can briefly duplicate bytes across volumes. Keep the reserved
 	// quota until the archive is safely complete, then release it before ingest.
 	a.clearAudioCacheDownload(taskID)
-	receipts, err := a.ingestDownload(ctx, plan, meta, seedDir)
+	if err := execution.Checkpoint(ctx, "download_ingest", 0, "正在入库音频文件"); err != nil {
+		return scheduler.Outcome{}, err
+	}
+	receipts, err := a.ingestDownload(ctx, execution, plan, meta, seedDir)
+	if len(receipts) > 0 {
+		ingested = true
+	}
 	if err != nil {
+		if errors.Is(err, scheduler.ErrCancelled) {
+			return scheduler.Outcome{}, err
+		}
 		if df, ok := err.(*downloadFailure); ok {
 			if df.Class == "ALREADY_IN_LIBRARY" {
 				return a.finishSkipAcquire(held, *job, df.Message)
@@ -1533,7 +1555,7 @@ func selectUpgradeTracks(plan downloadPlan, meta qbittorrent.Metainfo, seedDir s
 	return selected, nil
 }
 
-func (a *App) ingestDownload(ctx context.Context, plan downloadPlan, meta qbittorrent.Metainfo, seedDir string) ([]publishReceipt, error) {
+func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution, plan downloadPlan, meta qbittorrent.Metainfo, seedDir string) ([]publishReceipt, error) {
 	incoming, library := a.workPath("incoming"), a.libraryDir()
 	if err := os.MkdirAll(incoming, 0o700); err != nil || os.MkdirAll(library, 0o700) != nil {
 		return nil, downloadError("INGEST_FAILED", "入库目录不可用")
@@ -1569,6 +1591,9 @@ func (a *App) ingestDownload(ctx context.Context, plan downloadPlan, meta qbitto
 	receipts := []publishReceipt{}
 	track, present := 0, 0
 	for _, f := range meta.Files {
+		if len(receipts) == 0 && execution != nil && (ctx.Err() != nil || a.downloadCancelRequested(execution)) {
+			return nil, scheduler.ErrCancelled
+		}
 		if f.Padding {
 			continue
 		}
@@ -1944,4 +1969,42 @@ func (a *App) tryAutoDownload(jobID string) {
 	}, nowNS); err != nil {
 		a.forgetQBittorrent(jobID, gen)
 	}
+}
+
+func sameDownloadPath(a, b string) bool {
+	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
+		return false
+	}
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	if realA, err := filepath.EvalSymlinks(absA); err == nil {
+		absA = realA
+	}
+	if realB, err := filepath.EvalSymlinks(absB); err == nil {
+		absB = realB
+	}
+	return filepath.Clean(absA) == filepath.Clean(absB)
+}
+
+func pathWithinBase(path, base string) bool {
+	if strings.TrimSpace(path) == "" || strings.TrimSpace(base) == "" {
+		return false
+	}
+	absPath, errA := filepath.Abs(path)
+	absBase, errB := filepath.Abs(base)
+	if errA != nil || errB != nil {
+		return false
+	}
+	if realPath, err := filepath.EvalSymlinks(absPath); err == nil {
+		absPath = realPath
+	}
+	if realBase, err := filepath.EvalSymlinks(absBase); err == nil {
+		absBase = realBase
+	}
+	cleanPath := filepath.Clean(absPath)
+	cleanBase := filepath.Clean(absBase)
+	return cleanPath == cleanBase || strings.HasPrefix(cleanPath, cleanBase+string(filepath.Separator))
 }

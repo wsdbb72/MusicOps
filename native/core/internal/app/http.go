@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -264,8 +265,31 @@ func (a *App) Handler() http.Handler {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "code": "AUTH_REQUIRED"})
 			return
 		}
+		if !sameOriginMutationAllowed(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "code": "FORBIDDEN_ORIGIN"})
+			return
+		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func sameOriginMutationAllowed(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+		return false
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		u, err := url.Parse(origin)
+		return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
+	}
+	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
+		u, err := url.Parse(referer)
+		return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
+	}
+	return true
 }
 
 func (a *App) authorized(r *http.Request) bool {
@@ -1354,6 +1378,10 @@ func (a *App) releaseAudio(w http.ResponseWriter, r *http.Request) {
 	// One request id per (root, track): a second track for the same root is a
 	// separate publish, not a replay of the first track's receipt.
 	sourceName := body.SourceName
+	if !safeIncomingName(sourceName) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "downloaded": false, "library_published": false, "production_verified": false})
+		return
+	}
 	artist, album, title := body.Artist, body.Album, body.Title
 	var compared identityCompare
 	var identified bool
@@ -1675,6 +1703,12 @@ func writeMigration(w http.ResponseWriter, report sqlitemigrate.Report, err erro
 
 func decode(r *http.Request, target any) error {
 	defer r.Body.Close()
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
+		mediaType, _, err := mime.ParseMediaType(ct)
+		if err != nil || !strings.EqualFold(mediaType, "application/json") {
+			return errors.New("unsupported content type")
+		}
+	}
 	decoder := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(target)

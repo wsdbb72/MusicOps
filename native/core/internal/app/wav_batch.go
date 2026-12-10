@@ -463,10 +463,24 @@ func fileTagSource(source string) bool {
 	return false
 }
 
+func safeIncomingName(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || trimmed != name {
+		return false
+	}
+	if name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	return filepath.Base(name) == name
+}
+
 // compareIncomingIdentity reads the original tags, converts a WAV when the
 // setting is on, then reads the file that import will use. Conversion is
 // finished before the review decision on the published file.
 func (a *App) compareIncomingIdentity(dir, name string) (identityCompare, error) {
+	if !safeIncomingName(name) {
+		return identityCompare{}, errors.New("invalid incoming filename")
+	}
 	source := filepath.Join(dir, name)
 	before, err := fileIdentity(source)
 	if err != nil {
@@ -489,6 +503,9 @@ func (a *App) compareIncomingIdentity(dir, name string) (identityCompare, error)
 // prepareIncomingWAV converts a WAV in incoming before release when automatic
 // conversion is on. The returned name is the file release should publish.
 func (a *App) prepareIncomingWAV(dir, name string) (string, error) {
+	if !safeIncomingName(name) {
+		return "", errors.New("invalid incoming filename")
+	}
 	if !strings.EqualFold(filepath.Ext(name), ".wav") || !a.loadWAVSettings().Auto {
 		return name, nil
 	}

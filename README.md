@@ -89,14 +89,13 @@ MusicOps 是一个纯 Go 单核心（零 Python 运行时依赖）的自托管�
 
 ```bash
 docker run -d --name musicops -p 8080:8080 \
-  -e MUSICOPS_APP_PASSWORD='请替换为至少16位的强密码' \
-  -v /srv/musicops:/profile \
-  -v /path/to/music:/music \
+  -v /srv/musicops/config:/config \
+  -v /srv/music-storage:/media \
   --restart unless-stopped \
   wsdbb72/muiscops:latest
 ```
 
-浏览器打开 `http://<服务器地址>:8080`，使用用户名 `musicops` 与环境变量中设置的密码登录。
+首次启动会自动生成登录密码并保存到 `/config/web-password`（宿主机可通过 `cat /srv/musicops/config/web-password` 查看）。浏览器打开 `http://<服务器地址>:8080`，使用用户名 `musicops` 与该密码登录。完整部署与 Compose 配置见 [docs/Docker部署.md](docs/Docker部署.md)。
 
 > **服务器推荐策略（禁用四站，仅走 Qobuz 优先 + 流媒体回退）**：在 WebUI「站点」开关中将四个 PT 站全部保持关闭，并在「Qobuz 直连下载」卡片中配置凭据并启用，即可让服务器零 PT 流量、稳定执行 Qobuz 无损优先入库、整库刮削与音质升级。
 

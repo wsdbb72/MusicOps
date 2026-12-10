@@ -508,6 +508,7 @@ func (a *App) playlistDo(request *http.Request, name, cookie, bearer string) ([]
 
 func (a *App) fetchPaged(ctx context.Context, spec remotePlatform, platform, origin, id, header, bearer string) (remotePlaylist, error) {
 	var tracks []playlistTrack
+	var prevPage []playlistTrack
 	name := spec.Name
 	truncated := false
 	for page := 0; page < 20; page++ {
@@ -522,11 +523,6 @@ func (a *App) fetchPaged(ctx context.Context, spec remotePlatform, platform, ori
 		if partName != "" {
 			name = partName
 		}
-		tracks = append(tracks, part...)
-		if total <= len(tracks) {
-			truncated = false
-			break
-		}
 		if len(part) == 0 {
 			// The provider declared more tracks but returned no next page.
 			// That is an incomplete list even when it stopped before the
@@ -535,10 +531,33 @@ func (a *App) fetchPaged(ctx context.Context, spec remotePlatform, platform, ori
 			truncated = true
 			break
 		}
+		if page > 0 && samePlaylistPage(prevPage, part) {
+			// 上游未翻页、重复返回了上一页，立即停止并标记为截断，避免重复追加误判完整。
+			truncated = true
+			break
+		}
+		prevPage = part
+		tracks = append(tracks, part...)
+		if total <= len(tracks) {
+			truncated = false
+			break
+		}
 		truncated = page == 19
 	}
 	if len(tracks) == 0 {
 		return remotePlaylist{}, errors.New(spec.Name + " 歌单没有可读曲目")
 	}
 	return remotePlaylist{Platform: platform, ID: id, Name: name, Tracks: tracks, Truncated: truncated}, nil
+}
+
+func samePlaylistPage(a, b []playlistTrack) bool {
+	if len(a) != len(b) || len(a) == 0 {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

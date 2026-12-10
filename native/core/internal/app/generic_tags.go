@@ -122,6 +122,15 @@ func maintenanceNeedsGenericTags(info genericAudioInfo) bool {
 	return false
 }
 
+func hasConfirmedCatalogResult(lookup catalogIdentifyResponse) bool {
+	for _, r := range lookup.Results {
+		if r.IdentityConfirmed {
+			return true
+		}
+	}
+	return false
+}
+
 func genericMissingFields(info genericAudioInfo) map[string]bool {
 	out := map[string]bool{}
 	if genericFieldEmpty(info, "TITLE") {
@@ -294,7 +303,7 @@ func (a *App) scrapeGenericFiles(ctx context.Context, paths []string, client *mu
 			}
 			artworkByPath = a.fetchScrapeArtworkBatch(ctx, requests)
 		}
-		if err != nil || lookup.MusicBrainz == nil {
+		if err != nil || lookup.MusicBrainz == nil || !hasConfirmedCatalogResult(lookup) {
 			for _, info := range group.files {
 				result := results[info.Path]
 				result.Status, result.Code, result.Note = "failed", "CATALOG_UNCONFIRMED", "目录没有确认这张专辑"
@@ -314,8 +323,11 @@ func (a *App) scrapeGenericFiles(ctx context.Context, paths []string, client *mu
 		}
 		for i, info := range group.files {
 			result := results[info.Path]
-			confirmedTrack := i >= len(lookup.Results) || lookup.Results[i].IdentityConfirmed
-			track, found := matchCatalogTrackForResult(lookup.MusicBrainz, info.Title, info.Duration, confirmedTrack)
+			if i >= len(lookup.Results) || !lookup.Results[i].IdentityConfirmed {
+				result.Status, result.Code, result.Note = "failed", "CATALOG_UNCONFIRMED", "目录没有确认这首曲目"
+				continue
+			}
+			track, found := matchCatalogTrackForResult(lookup.MusicBrainz, info.Title, info.Duration, true)
 			if !found {
 				result.Status, result.Code, result.Note = "failed", "TRACK_NOT_FOUND", "目录里没有找到对应曲目"
 				continue

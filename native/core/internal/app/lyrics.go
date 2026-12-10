@@ -551,8 +551,12 @@ func (a *App) testDiscogs(w http.ResponseWriter, r *http.Request) {
 		token = stored
 	}
 	baseURL := "https://api.discogs.com"
-	if body.BaseURL != "" {
-		baseURL = strings.TrimSpace(body.BaseURL)
+	if trimmed := strings.TrimSpace(body.BaseURL); trimmed != "" {
+		if !loopbackURL(trimmed) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "测试地址仅允许本机回环地址"})
+			return
+		}
+		baseURL = trimmed
 	}
 	endpoint := strings.TrimSuffix(baseURL, "/") + "/database/search"
 	query := url.Values{}

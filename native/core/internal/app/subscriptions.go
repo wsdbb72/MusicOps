@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -508,16 +510,24 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 	library.commitPresenceSnapshots()
 	jobIDs := []string{}
 	queuedTracks := 0
-	for index, groupKey := range order {
+	for _, groupKey := range order {
 		members := groups[groupKey]
 		album := groupLabels[groupKey]
-		jobID := subscriptionJobID(playlistID, album+"\x00"+groupKey, a.now(), index)
 		completeAlbum := false
 		for _, member := range members {
 			if albumPending[keyForTrack(member)] {
 				completeAlbum = true
 				break
 			}
+		}
+		jobID, reusable, err := a.resolveSubscriptionAlbumJobID(playlistID, groupKey)
+		if err != nil {
+			row.LastResult = "排队未完成：" + err.Error()
+			_ = a.updateStoredSubscription(row)
+			return nil, err
+		}
+		if reusable {
+			continue
 		}
 		if err := a.queueSubscriptionAlbum(jobID, playlistID, album, members, completeAlbum); err != nil {
 			row.LastResult = "排队未完成：" + err.Error()
@@ -578,6 +588,52 @@ func playlistTrackNeedsSubscription(library playlistLibraryIndex, track playlist
 	}
 	album := normalizePlaylistAlbumTitle(track.Album)
 	return library.needsAlbumCompletion(track.Artist, album, track.Title)
+}
+
+func subscriptionBaseJobID(playlistID, groupKey string) string {
+	sum := sha256.Sum256([]byte(playlistID + "\x00" + groupKey))
+	return fmt.Sprintf("sub-%s-%s", playlistID, hex.EncodeToString(sum[:6]))
+}
+
+// resolveSubscriptionAlbumJobID 为同一订阅专辑分配可复用的任务 ID：
+// 若该专辑已有在途任务，直接复用避免手动重复检查产生并行专辑任务；
+// 若历史任务已进入终态，则基于 revision 分配新的替换 ID。
+func (a *App) resolveSubscriptionAlbumJobID(playlistID, groupKey string) (string, bool, error) {
+	baseJobID := subscriptionBaseJobID(playlistID, groupKey)
+	existing, err := a.flows.Job(baseJobID)
+	if err != nil {
+		return "", false, err
+	}
+	if existing == nil {
+		return baseJobID, false, nil
+	}
+	if !existing.CancelRequested && playlistJobReusable(existing.Stage) {
+		return baseJobID, true, nil
+	}
+	prefix := baseJobID + "-r"
+	var cursor []byte
+	for {
+		page, listErr := a.flows.List(cursor, 200)
+		if listErr != nil {
+			return "", false, listErr
+		}
+		for _, candidate := range page.Jobs {
+			if candidate.ID == baseJobID || strings.HasPrefix(candidate.ID, prefix) {
+				if !candidate.CancelRequested && playlistJobReusable(candidate.Stage) {
+					return candidate.ID, true, nil
+				}
+			}
+		}
+		if len(page.Next) == 0 {
+			break
+		}
+		cursor = page.Next
+	}
+	jobID, err := a.replacementPlaylistJobID(baseJobID, existing.Revision)
+	if err != nil {
+		return "", false, err
+	}
+	return jobID, false, nil
 }
 
 func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []playlistTrack, completeAlbum bool) error {

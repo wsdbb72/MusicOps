@@ -177,8 +177,11 @@ func Activate(engine *dataengine.Engine, profile string, flows *workflow.Reposit
 // recorded by the receipt. Audio files and the cold archive stay.
 func Rollback(engine *dataengine.Engine, flows *workflow.Repository, ledger *tokenledger.Ledger) error {
 	stored, ok, err := readReceipt(engine)
-	if err != nil || !ok {
+	if err != nil {
 		return err
+	}
+	if !ok {
+		return errors.New("未找到迁移回执，无法回退")
 	}
 	for _, file := range stored.Files {
 		if err := audiorelease.RemoveIndexed(engine, file.RequestID, file.RootID, file.Track); err != nil {
@@ -476,23 +479,17 @@ func openCopy(source string) (*sql.DB, func(), error) {
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 	copyPath := filepath.Join(dir, "source.sqlite")
-	in, err := os.Open(source)
-	if err != nil {
+	if err := copySQLiteFile(source, copyPath); err != nil {
 		cleanup()
 		return nil, nil, err
 	}
-	out, err := os.OpenFile(copyPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		in.Close()
-		cleanup()
-		return nil, nil, err
-	}
-	_, err = io.Copy(out, in)
-	in.Close()
-	out.Close()
-	if err != nil {
-		cleanup()
-		return nil, nil, err
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, statErr := os.Stat(source + suffix); statErr == nil {
+			if err := copySQLiteFile(source+suffix, copyPath+suffix); err != nil {
+				cleanup()
+				return nil, nil, err
+			}
+		}
 	}
 	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(copyPath)+"?mode=ro&_pragma=query_only(1)")
 	if err != nil {
@@ -500,6 +497,23 @@ func openCopy(source string) (*sql.DB, func(), error) {
 		return nil, nil, err
 	}
 	return db, func() { _ = db.Close(); cleanup() }, nil
+}
+
+func copySQLiteFile(source, dest string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 // Events returns the scrubbed old events stored by Activate.
@@ -531,16 +545,27 @@ func tableExists(db *sql.DB, name string) bool {
 }
 
 func fileSHA(path string) (string, error) {
-	file, err := os.Open(path)
-	if err != nil {
+	hash := sha256.New()
+	if err := hashFileInto(hash, path); err != nil {
 		return "", err
 	}
-	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return "", err
+	if _, err := os.Stat(path + "-wal"); err == nil {
+		_, _ = hash.Write([]byte{0})
+		if err := hashFileInto(hash, path+"-wal"); err != nil {
+			return "", err
+		}
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func hashFileInto(w io.Writer, path string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = io.Copy(w, file)
+	return err
 }
 
 func fitID(raw string, limit int) string {
@@ -553,21 +578,41 @@ func fitID(raw string, limit int) string {
 func safeID(prefix, raw string, limit int) string {
 	var b strings.Builder
 	b.WriteString(prefix)
+	dropped := false
 	for _, r := range raw {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == ':':
 			b.WriteRune(r)
+		default:
+			dropped = true
 		}
 	}
-	if b.Len() <= len(prefix) {
-		sum := sha256.Sum256([]byte(raw))
-		b.WriteString(hex.EncodeToString(sum[:6]))
-	}
 	out := b.String()
-	if len(out) > limit {
-		out = out[:limit]
+	if !dropped && len(out) <= limit && len(out) > len(prefix) {
+		return out
 	}
-	return out
+	sum := sha256.Sum256([]byte(raw))
+	suffix := hex.EncodeToString(sum[:8])
+	if len(out) <= len(prefix) {
+		out = prefix + suffix
+		if len(out) > limit {
+			return out[:limit]
+		}
+		return out
+	}
+	// 保留可读前缀并附加哈希后缀，防止非 ASCII 路径或截断后碰撞。
+	maxBase := limit - len(suffix) - 1
+	if maxBase < len(prefix) {
+		out = prefix + suffix
+		if len(out) > limit {
+			return out[:limit]
+		}
+		return out
+	}
+	if len(out) > maxBase {
+		out = out[:maxBase]
+	}
+	return out + "-" + suffix
 }
 
 func str(row map[string]any, key string) string {

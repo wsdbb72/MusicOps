@@ -492,7 +492,6 @@ func playlistSourceSettings(cfg *pythonConfig, nowNS int64) ([]byte, bool, error
 	if len(kept) == 0 {
 		return nil, false, nil
 	}
-	kept["updated_ns"] = nowNS
 	encoded, err := json.Marshal(kept)
 	return encoded, err == nil, err
 }

@@ -804,9 +804,19 @@ func (a *App) engineGET(ctx context.Context, base, endpoint, token string) ([]by
 	if response.StatusCode != http.StatusOK {
 		return nil, downloadpolicy.ClassNoResult, errors.New("status")
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 80<<20))
+	maxBytes := int64(audiorelease.MaxStagedAudioBytes)
+	if response.ContentLength > maxBytes {
+		return nil, downloadpolicy.ClassNoResult, errors.New("audio response exceeds maximum size")
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
 	if err != nil {
 		return nil, downloadpolicy.ClassNetwork, err
+	}
+	if int64(len(body)) > maxBytes {
+		return nil, downloadpolicy.ClassNoResult, errors.New("audio response truncated at maximum size")
+	}
+	if response.ContentLength > 0 && int64(len(body)) != response.ContentLength {
+		return nil, downloadpolicy.ClassNetwork, errors.New("audio response size mismatch")
 	}
 	return body, "", nil
 }

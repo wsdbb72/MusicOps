@@ -78,7 +78,7 @@ func Run(opts Options) error {
 		_ = sup.Stop()
 		return fmt.Errorf("core started but no handle is available")
 	}
-	proxy := NewProxy(handle.URL, handle.Password)
+	proxy := NewDynamicProxy(sup.Handle)
 	if err := syncDesktopProxy(context.Background(), handle); err != nil {
 		logger.Printf("core proxy settings unavailable at startup: %v", err)
 	}
@@ -130,9 +130,15 @@ func Run(opts Options) error {
 			trayActions := TrayActions{
 				Show: func() { showWindow(ctx) },
 				OpenInBrowser: func() {
-					wailsruntime.BrowserOpenURL(ctx, handle.URL)
+					if current := sup.Handle(); current != nil && current.URL != "" {
+						wailsruntime.BrowserOpenURL(ctx, current.URL)
+					}
 				},
-				CheckUpdates: func() { checkForUpdates(ctx, logger, handle) },
+				CheckUpdates: func() {
+					if current := sup.Handle(); current != nil {
+						checkForUpdates(ctx, logger, current)
+					}
+				},
 				Quit:         func() { wailsruntime.Quit(ctx) },
 			}
 			_ = BuildTrayMenu(trayActions)

@@ -154,4 +154,13 @@ func TestManualSubscriptionCheckBypassesAlbumRetryAndKeepsFullAlbumPlan(t *testi
 	if plan.NeteaseOnly || plan.NeteaseTrackOnly || plan.NeteaseAlbumID != 34 || plan.NeteaseSongID != 12 {
 		t.Fatalf("manual album completion was reduced to one track: %+v", plan)
 	}
+
+	// 同一专辑任务仍在途时再次手动检查，应复用在途任务，不再重复排队第二个专辑任务。
+	second, err := application.runSubscriptionCheck(playlistID, true)
+	if err != nil {
+		t.Fatalf("second manual check failed: %v", err)
+	}
+	if second["queued"] != 0 {
+		t.Fatalf("second manual check queued duplicate in-flight album job: %+v", second)
+	}
 }

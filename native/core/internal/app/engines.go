@@ -16,6 +16,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -374,7 +375,10 @@ func (a *App) testStreamingEngine(w http.ResponseWriter, r *http.Request) {
 		Sources  string `json:"sources"`
 		Download bool   `json:"download"`
 	}
-	_ = decode(r, &body)
+	if err := decode(r, &body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
+		return
+	}
 	query := strings.TrimSpace(body.Query)
 	if query == "" {
 		query = "周杰伦"

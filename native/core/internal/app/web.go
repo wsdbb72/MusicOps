@@ -1005,7 +1005,7 @@ const appJS = `(function () {
     }
   }
   async function postSetting(path, body) {
-    var response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    var response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-MusicOps-Client": "1"}, body: JSON.stringify(body)});
     var result = await response.json();
     if (!response.ok || !result || !result.ok) throw new Error((result && (result.error || result.code)) || "请求失败");
     return result;
@@ -2814,17 +2814,24 @@ const appJS = `(function () {
       var response = await fetch("/v1/library/files?offset=" + libraryFileOffset + "&limit=20", {headers: {Accept: "application/json"}});
       var body = await response.json();
       var total = body.total || 0;
+      if (typeof body.offset === "number") libraryFileOffset = body.offset;
       libraryFileTotal = total;
       libraryPageFiles = (body.files || []).slice();
-      if (libraryFileOffset > 0 && libraryFileOffset >= total) {
-        libraryFileOffset = Math.max(0, total - 20);
+      if (total > 0 && libraryFileOffset >= total) {
+        libraryFileOffset = Math.max(0, Math.floor((total - 1) / 20) * 20);
+        response = await fetch("/v1/library/files?offset=" + libraryFileOffset + "&limit=20", {headers: {Accept: "application/json"}});
+        body = await response.json();
+        total = body.total || 0;
+        if (typeof body.offset === "number") libraryFileOffset = body.offset;
+        libraryFileTotal = total;
+        libraryPageFiles = (body.files || []).slice();
       }
       var html = "";
       libraryPageFiles.forEach(function (file) {
         html += '<label class="file-row"><input type="checkbox" class="library-track" value="' + escapeText(file) + '"' + ((librarySelectAll || selectedTracks[file]) ? " checked" : "") + "><span>" + escapeText(file) + "</span></label>";
       });
       list.innerHTML = html || '<p class="meta">这一页没有音频文件。</p>';
-      if (label) label.textContent = total ? ("第 " + (libraryFileOffset + 1) + "–" + (libraryFileOffset + libraryPageFiles.length) + " 首，共 " + total + " 首") : "0 首";
+      if (label) label.textContent = (total && libraryPageFiles.length) ? ("第 " + (libraryFileOffset + 1) + "–" + (libraryFileOffset + libraryPageFiles.length) + " 首，共 " + total + " 首") : (total ? ("共 " + total + " 首") : "0 首");
       list.querySelectorAll(".library-track").forEach(function (box) {
         box.addEventListener("change", function () {
           librarySelectAll = false;

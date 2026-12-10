@@ -69,7 +69,11 @@ func playlistPageRequest(ctx context.Context, spec remotePlatform, origin, id st
 		endpoint.RawQuery = values.Encode()
 		return http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	case "api.spotify.com":
-		return http.NewRequestWithContext(ctx, http.MethodGet, origin+spec.Path+url.PathEscape(id), nil)
+		if page == 0 {
+			return http.NewRequestWithContext(ctx, http.MethodGet, origin+spec.Path+url.PathEscape(id), nil)
+		}
+		endpoint := origin + spec.Path + url.PathEscape(id) + "/tracks?offset=" + strconv.Itoa(page*100) + "&limit=100"
+		return http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	case "api.music.apple.com":
 		return http.NewRequestWithContext(ctx, http.MethodGet, origin+spec.Path+url.PathEscape(id), nil)
 	case "www.googleapis.com":
@@ -157,8 +161,10 @@ func decodeExtraPlaylist(platform, id string, decoded map[string]any) ([]playlis
 		if decoded["id"] != nil && textField(decoded["id"]) != id {
 			return nil, "", 0, true, errors.New("Spotify 返回了其他歌单")
 		}
-		tracks, _ := decoded["tracks"].(map[string]any)
-		return spotifyRows(tracks["items"]), textField(decoded["name"]), intField(tracks["total"]), true, nil
+		if tracks, ok := decoded["tracks"].(map[string]any); ok {
+			return spotifyRows(tracks["items"]), textField(decoded["name"]), intField(tracks["total"]), true, nil
+		}
+		return spotifyRows(decoded["items"]), "", intField(decoded["total"]), true, nil
 	case "applemusic":
 		list, _ := decoded["data"].([]any)
 		if len(list) == 0 {

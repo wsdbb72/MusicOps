@@ -1589,9 +1589,23 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		return nil, err
 	}
 	receipts := []publishReceipt{}
+	rollbackReceipts := func() {
+		for _, r := range receipts {
+			pos, _ := strconv.Atoi(r.TrackID)
+			_ = audiorelease.RemoveIndexed(a.engine, r.RequestID, plan.RootJobID, pos)
+			if r.Path != "" {
+				_ = os.Remove(r.Path)
+				_ = os.Remove(lyricsSidecarPath(r.Path))
+			}
+		}
+		if len(receipts) > 0 {
+			a.invalidatePlaylistLibraryCache()
+		}
+	}
 	track, present := 0, 0
 	for _, f := range meta.Files {
-		if len(receipts) == 0 && execution != nil && (ctx.Err() != nil || a.downloadCancelRequested(execution)) {
+		if execution != nil && (ctx.Err() != nil || a.downloadCancelRequested(execution)) {
+			rollbackReceipts()
 			return nil, scheduler.ErrCancelled
 		}
 		if f.Padding {

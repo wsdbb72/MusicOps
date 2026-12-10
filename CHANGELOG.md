@@ -1,3 +1,8 @@
+MusicOps 1.0.73
+
+- 修复桌面版写请求被 CSRF 中间件拦截返回 403 的回归问题（#20）：桌面代理转发前剥离 `Origin`/`Referer`，同时在同源校验中兼容 `wails.localhost`、`X-Forwarded-Host` 与 `MUSICOPS_ALLOWED_ORIGINS`。
+- 补齐验证 Issue #21 中的全部残余 P1 项：SQLite 迁移游标改用精确位置与数值比较；封面解码增加 2500 万像素面积上限防 OOM；`taskrepo.Control` 补齐 `recover` 动作使非工作流转码自动恢复生效；入库中段取消回滚已落盘文件与路径索引；迁移无回执回退支持清理半套残留数据；`playlist-sources` 坏文档自动跳过脏字段并自愈写回；xlsx 列数上限收紧至 256 并限制 8 MiB 输出；对带副作用的 GET 接口同样启用跨站拦截。
+
 MusicOps 1.0.72
 
 - 集中修复静态代码审计（GitHub Issues #9～#19）全部 33 项 P1 高优问题：

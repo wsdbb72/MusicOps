@@ -174,14 +174,23 @@ func Activate(engine *dataengine.Engine, profile string, flows *workflow.Reposit
 }
 
 // Rollback removes the live index, held jobs and migrated token rows
-// recorded by the receipt. Audio files and the cold archive stay.
+// recorded by the receipt. If no receipt exists (e.g. a previous migration
+// failed mid-way), it cleans up any partial migrated live records it can
+// identify. Audio files and the cold archive stay.
 func Rollback(engine *dataengine.Engine, flows *workflow.Repository, ledger *tokenledger.Ledger) error {
 	stored, ok, err := readReceipt(engine)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return errors.New("未找到迁移回执，无法回退")
+		cleaned, resetErr := resetPartial(engine, flows)
+		if resetErr != nil {
+			return resetErr
+		}
+		if cleaned == 0 {
+			return errors.New("未找到迁移回执，无法回退")
+		}
+		return nil
 	}
 	for _, file := range stored.Files {
 		if err := audiorelease.RemoveIndexed(engine, file.RequestID, file.RootID, file.Track); err != nil {
@@ -226,6 +235,65 @@ func Rollback(engine *dataengine.Engine, flows *workflow.Repository, ledger *tok
 		},
 	)
 	return err
+}
+
+func resetPartial(engine *dataengine.Engine, flows *workflow.Repository) (int, error) {
+	cleaned := 0
+	if entries, err := audiorelease.List(engine); err != nil {
+		return cleaned, err
+	} else {
+		for _, entry := range entries {
+			if entry.SourceName != "migrated" {
+				continue
+			}
+			if err := audiorelease.RemoveIndexed(engine, entry.RequestID, entry.RootID, entry.Track); err != nil {
+				return cleaned, err
+			}
+			cleaned++
+		}
+	}
+	if flows != nil {
+		var cursor []byte
+		for {
+			page, err := flows.List(cursor, 200)
+			if err != nil {
+				return cleaned, err
+			}
+			for _, job := range page.Jobs {
+				if job.Stage == "held" && strings.Contains(job.Message, "从旧版迁入") {
+					if err := flows.RemoveHeld(job.ID); err != nil {
+						return cleaned, err
+					}
+					cleaned++
+				}
+			}
+			if len(page.Next) == 0 {
+				break
+			}
+			cursor = page.Next
+		}
+	}
+	var eventsRaw []byte
+	var eventsFound bool
+	err := engine.View(func(v *dataengine.View) error {
+		var err error
+		eventsRaw, eventsFound, err = v.Get([]byte(eventsKey))
+		return err
+	})
+	if err != nil {
+		return cleaned, err
+	}
+	if eventsFound {
+		if ok, casErr := engine.CompareAndSwap(
+			[]dataengine.Condition{{Key: []byte(eventsKey), Value: eventsRaw}},
+			[]dataengine.Mutation{{Key: []byte(eventsKey), Delete: true}},
+		); casErr != nil {
+			return cleaned, casErr
+		} else if ok {
+			cleaned++
+		}
+	}
+	return cleaned, nil
 }
 
 func importLibrary(engine *dataengine.Engine, db *sql.DB, libraryRoot string) ([]libraryKey, int, error) {

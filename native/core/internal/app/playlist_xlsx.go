@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	maxXLSXRow = 1048576
-	maxXLSXCol = 16384
+	maxXLSXRow         = 1048576
+	maxXLSXCol         = 256
+	maxXLSXOutputBytes = 8 << 20
 )
 
 // xlsxToTable reads the first worksheet of a macro-free workbook into a
@@ -118,7 +119,11 @@ func xlsxToTable(data []byte) (string, error) {
 		for col := 1; col <= width; col++ {
 			line = append(line, cells[col])
 		}
-		out.WriteString(strings.Join(line, "\t"))
+		joined := strings.Join(line, "\t")
+		if out.Len()+len(joined)+1 > maxXLSXOutputBytes {
+			return "", errors.New("xlsx 表格过大")
+		}
+		out.WriteString(joined)
 		out.WriteByte('\n')
 	}
 	return out.String(), nil

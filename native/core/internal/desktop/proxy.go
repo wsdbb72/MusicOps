@@ -117,6 +117,10 @@ func NewDynamicProxy(handleFn func() *CoreHandle) http.Handler {
 				req.URL.Host = target.Host
 				req.Host = target.Host
 				removeHopHeaders(req.Header)
+				// Wails 页面 origin 固定为 http://wails.localhost，代理已改写 Host 为
+				// loopback 核心地址，转发前移除 Origin/Referer 避免触发核心的同源校验 403。
+				req.Header.Del("Origin")
+				req.Header.Del("Referer")
 				req.Header.Set("Authorization", "Basic "+credentials)
 			},
 			Transport: transport,

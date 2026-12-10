@@ -219,6 +219,37 @@ func (a *App) playlistBase(platform string) string {
 	return a.playlistBases[platform]
 }
 
+type playlistSourceEntry struct {
+	CredentialRef string `json:"credential_ref"`
+	Timeout       int    `json:"timeout,omitempty"`
+}
+
+func (a *App) loadPlaylistSources() (map[string]playlistSourceEntry, bool, error) {
+	var raw map[string]json.RawMessage
+	found, err := a.loadJSONSetting([]byte("app/settings/playlist-sources"), &raw)
+	if err != nil || !found {
+		return nil, found, err
+	}
+	cleaned := make(map[string]playlistSourceEntry, len(raw))
+	dirty := false
+	for k, v := range raw {
+		var entry playlistSourceEntry
+		if unmarshalErr := json.Unmarshal(v, &entry); unmarshalErr != nil {
+			// 旧版 configmigrate 曾将整数 updated_ns 写入同一 map，导致强类型反序列化失败。
+			// 跳过非法条目并在读取时就地自愈。
+			dirty = true
+			continue
+		}
+		cleaned[k] = entry
+	}
+	if dirty {
+		if encoded, marshalErr := json.Marshal(cleaned); marshalErr == nil {
+			_ = a.casSaveJSON([]byte("app/settings/playlist-sources"), encoded)
+		}
+	}
+	return cleaned, true, nil
+}
+
 func (a *App) playlistAuth(platform, host string) (string, string, error) {
 	cookie, err := a.playlistCookie(platform, host)
 	if err == nil || !strings.Contains(err.Error(), "无法读取") {
@@ -227,10 +258,7 @@ func (a *App) playlistAuth(platform, host string) (string, string, error) {
 	if platform != "spotify" && platform != "applemusic" && platform != "youtube" {
 		return "", "", err
 	}
-	var saved map[string]struct {
-		CredentialRef string `json:"credential_ref"`
-	}
-	found, loadErr := a.loadJSONSetting([]byte("app/settings/playlist-sources"), &saved)
+	saved, found, loadErr := a.loadPlaylistSources()
 	if loadErr != nil || !found || a.vault == nil {
 		return "", "", err
 	}
@@ -246,10 +274,7 @@ func (a *App) playlistAuth(platform, host string) (string, string, error) {
 }
 
 func (a *App) playlistCookie(platform, host string) (string, error) {
-	var saved map[string]struct {
-		CredentialRef string `json:"credential_ref"`
-	}
-	found, err := a.loadJSONSetting([]byte("app/settings/playlist-sources"), &saved)
+	saved, found, err := a.loadPlaylistSources()
 	if err != nil || !found {
 		return "", err
 	}

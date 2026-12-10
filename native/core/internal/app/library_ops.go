@@ -1352,12 +1352,17 @@ func (a *App) fetchArtworkContext(ctx context.Context, lyricsBase, coverBase, ar
 	return lyrics, cover, nil
 }
 
+const maxCoverPixels = 25_000_000
+
 func imageBytes(body []byte) bool {
 	if len(body) < 32 || len(body) > 10_000_000 {
 		return false
 	}
 	config, _, err := image.DecodeConfig(bytes.NewReader(body))
 	if err != nil || config.Width < 100 || config.Height < 100 || config.Width > 12_000 || config.Height > 12_000 {
+		return false
+	}
+	if int64(config.Width)*int64(config.Height) > maxCoverPixels {
 		return false
 	}
 	// Decode the complete image, not only its header. A truncated HTTP body can

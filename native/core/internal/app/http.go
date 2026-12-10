@@ -273,21 +273,68 @@ func (a *App) Handler() http.Handler {
 	})
 }
 
+func isSideEffectGET(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	switch r.URL.Path {
+	case "/v1/library/duplicates", "/v1/library/tools/scan", "/v1/qobuz/direct-download":
+		return true
+	default:
+		return false
+	}
+}
+
+func allowedOriginHost(r *http.Request, candidateHost string) bool {
+	candidateHost = strings.TrimSpace(candidateHost)
+	if candidateHost == "" {
+		return false
+	}
+	if strings.EqualFold(candidateHost, r.Host) || strings.EqualFold(candidateHost, "wails.localhost") {
+		return true
+	}
+	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" {
+		first, _, _ := strings.Cut(fwd, ",")
+		if strings.EqualFold(candidateHost, strings.TrimSpace(first)) {
+			return true
+		}
+	}
+	if extra := strings.TrimSpace(os.Getenv("MUSICOPS_ALLOWED_ORIGINS")); extra != "" {
+		for _, item := range strings.Split(extra, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			if strings.EqualFold(candidateHost, item) {
+				return true
+			}
+			if u, err := url.Parse(item); err == nil && u.Host != "" && strings.EqualFold(candidateHost, u.Host) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func sameOriginMutationAllowed(r *http.Request) bool {
 	switch r.Method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions:
+	case http.MethodHead, http.MethodOptions:
 		return true
+	case http.MethodGet:
+		if !isSideEffectGET(r) {
+			return true
+		}
 	}
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
 		return false
 	}
 	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
 		u, err := url.Parse(origin)
-		return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
+		return err == nil && u.Host != "" && allowedOriginHost(r, u.Host)
 	}
 	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
 		u, err := url.Parse(referer)
-		return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
+		return err == nil && u.Host != "" && allowedOriginHost(r, u.Host)
 	}
 	return true
 }

@@ -68,21 +68,23 @@ func (a *App) saveNeteaseCookie(w http.ResponseWriter, r *http.Request) {
 // casSaveJSONIfAbsentOrPatch writes {"<platform>": {"credential_ref": ref}}
 // into a settings map, keeping every other platform's entry.
 func (a *App) casSaveJSONIfAbsentOrPatch(key []byte, platform, ref string) error {
-	current := map[string]struct {
-		CredentialRef string `json:"credential_ref"`
-	}{}
-	found, err := a.loadJSONSetting(key, &current)
+	var raw map[string]json.RawMessage
+	found, err := a.loadJSONSetting(key, &raw)
 	if err != nil {
 		return err
 	}
-	if !found || current == nil {
-		current = map[string]struct {
-			CredentialRef string `json:"credential_ref"`
-		}{}
+	current := map[string]playlistSourceEntry{}
+	if found {
+		for k, v := range raw {
+			var entry playlistSourceEntry
+			if json.Unmarshal(v, &entry) == nil {
+				current[k] = entry
+			}
+		}
 	}
-	current[platform] = struct {
-		CredentialRef string `json:"credential_ref"`
-	}{CredentialRef: ref}
+	entry := current[platform]
+	entry.CredentialRef = ref
+	current[platform] = entry
 	encoded, err := json.Marshal(current)
 	if err != nil {
 		return err

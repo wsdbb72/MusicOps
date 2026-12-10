@@ -148,10 +148,23 @@ func importSource(engine *dataengine.Engine, source string, stopAfter int) (Repo
 		if err != nil {
 			return Report{}, err
 		}
-		for _, row := range rows {
-			if position != nil && table == position.Table && row.PK <= position.PK {
-				continue
+		startIdx := 0
+		if position != nil && table == position.Table {
+			foundCursor := false
+			for idx, row := range rows {
+				if row.PK == position.PK {
+					startIdx = idx + 1
+					foundCursor = true
+					break
+				}
 			}
+			if !foundCursor {
+				for startIdx < len(rows) && comparePK(rows[startIdx].PK, position.PK) <= 0 {
+					startIdx++
+				}
+			}
+		}
+		for _, row := range rows[startIdx:] {
 			if err = putRow(engine, row); err != nil {
 				return Report{}, err
 			}
@@ -609,6 +622,41 @@ func display(value any) string {
 func asInt(value any) int64 {
 	typed, _ := value.(int64)
 	return typed
+}
+
+func comparePK(a, b string) int {
+	aParts := strings.Split(a, "\x1f")
+	bParts := strings.Split(b, "\x1f")
+	n := len(aParts)
+	if len(bParts) < n {
+		n = len(bParts)
+	}
+	for i := 0; i < n; i++ {
+		if ai, aErr := strconv.ParseInt(aParts[i], 10, 64); aErr == nil {
+			if bi, bErr := strconv.ParseInt(bParts[i], 10, 64); bErr == nil {
+				if ai < bi {
+					return -1
+				}
+				if ai > bi {
+					return 1
+				}
+				continue
+			}
+		}
+		if aParts[i] < bParts[i] {
+			return -1
+		}
+		if aParts[i] > bParts[i] {
+			return 1
+		}
+	}
+	if len(aParts) < len(bParts) {
+		return -1
+	}
+	if len(aParts) > len(bParts) {
+		return 1
+	}
+	return 0
 }
 
 func safeName(name string) bool {

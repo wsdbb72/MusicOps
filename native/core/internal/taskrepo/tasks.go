@@ -398,7 +398,7 @@ func (r *Repository) Control(requestID, id, action string, nowNS int64) (Result,
 		return Result{}, dataengine.ErrInvalidRequest
 	}
 	switch action {
-	case "pause", "resume", "cancel", "retry":
+	case "pause", "resume", "cancel", "retry", "recover":
 	default:
 		return Result{}, dataengine.ErrInvalidRequest
 	}

@@ -262,9 +262,13 @@ func RemoveIndexed(engine *dataengine.Engine, requestID, rootID string, track in
 		if current.RequestID != requestID {
 			continue
 		}
+		mutations := []dataengine.Mutation{{Key: releaseKey(requestID), Delete: true}, {Key: key, Delete: true}}
+		if strings.TrimSpace(current.Path) != "" {
+			mutations = append(mutations, dataengine.Mutation{Key: pathReleaseIndexKey(current.Path, requestID), Delete: true})
+		}
 		ok, err := engine.CompareAndSwap(
 			[]dataengine.Condition{{Key: key, Value: raw}},
-			[]dataengine.Mutation{{Key: releaseKey(requestID), Delete: true}, {Key: key, Delete: true}},
+			mutations,
 		)
 		if err != nil {
 			return err

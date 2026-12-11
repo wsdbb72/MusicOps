@@ -1589,12 +1589,28 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		return nil, err
 	}
 	receipts := []publishReceipt{}
+	// rollbackOwned records, per receipt, what this run itself wrote to disk.
+	// Release may adopt identical bytes that another root (or the user)
+	// already has at the same path, so a cancel must only ever delete a file
+	// this run created and nobody else references, and a lyrics sidecar only
+	// when this run wrote it.
+	type rollbackOwnership struct {
+		createdAudio bool
+		wroteLyrics  bool
+	}
+	rollbackOwned := []rollbackOwnership{}
 	rollbackReceipts := func() {
-		for _, r := range receipts {
+		for i, r := range receipts {
 			pos, _ := strconv.Atoi(r.TrackID)
-			_ = audiorelease.RemoveIndexed(a.engine, r.RequestID, plan.RootJobID, pos)
-			if r.Path != "" {
-				_ = os.Remove(r.Path)
+			if err := audiorelease.RemoveIndexed(a.engine, r.RequestID, plan.RootJobID, pos); err != nil {
+				// The record is still there: its file must stay with it.
+				continue
+			}
+			if r.Path == "" || i >= len(rollbackOwned) || !rollbackOwned[i].createdAudio {
+				continue
+			}
+			removed, err := audiorelease.RemoveRolledBackFile(a.engine, r.Path, r.SHA256)
+			if err == nil && removed && rollbackOwned[i].wroteLyrics {
 				_ = os.Remove(lyricsSidecarPath(r.Path))
 			}
 		}
@@ -1708,10 +1724,12 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		if pathErr != nil || !pathFound {
 			return nil, downloadError("INGEST_FAILED", "已发布音频，但无法确认最终入库路径")
 		}
+		wroteLyrics := false
 		if scrape != nil && scrape.lyrics != "" && !hasLyricsSidecar(publishedPath) {
 			if err := writeLyricsSidecar(publishedPath, scrape.lyrics); err != nil {
 				return nil, downloadError("SCRAPE_FAILED", "歌词侧车写入失败")
 			}
+			wroteLyrics = true
 		}
 		for _, cached := range []string{copiedName, incomingName} {
 			if filepath.Base(cached) == cached && (strings.HasPrefix(cached, "dl-") || strings.HasPrefix(cached, "scraped-dl-")) {
@@ -1723,6 +1741,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 			Format: result.Format, Origin: result.Origin, SourceName: result.SourceName,
 			DecodeState: result.DecodeState, Scrape: scrape,
 		})
+		rollbackOwned = append(rollbackOwned, rollbackOwnership{createdAudio: result.Created, wroteLyrics: wroteLyrics})
 	}
 	if len(receipts) == 0 {
 		if present > 0 {

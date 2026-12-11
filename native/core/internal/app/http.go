@@ -273,8 +273,11 @@ func (a *App) Handler() http.Handler {
 	})
 }
 
+// isSideEffectGET reports a read-method request that still does real work
+// (full library scans, a real Qobuz stream). Go's mux serves every "GET
+// /path" route for HEAD as well, so HEAD must be treated exactly like GET.
 func isSideEffectGET(r *http.Request) bool {
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
 	switch r.URL.Path {
@@ -285,17 +288,40 @@ func isSideEffectGET(r *http.Request) bool {
 	}
 }
 
-func allowedOriginHost(r *http.Request, candidateHost string) bool {
+// stripDefaultPort removes the scheme's default port, because browsers omit
+// it from Origin while operators often spell it out ("https://host:443").
+func stripDefaultPort(host, scheme string) string {
+	host = strings.TrimSpace(host)
+	switch strings.ToLower(scheme) {
+	case "https":
+		return strings.TrimSuffix(host, ":443")
+	case "http":
+		return strings.TrimSuffix(host, ":80")
+	}
+	return host
+}
+
+func sameHost(left, right, scheme string) bool {
+	return left != "" && (strings.EqualFold(left, right) || strings.EqualFold(stripDefaultPort(left, scheme), stripDefaultPort(right, scheme)))
+}
+
+// allowedOriginHost reports whether the browser origin (scheme + host of
+// Origin or Referer) belongs to this server: the Host it was asked for, the
+// desktop shell, the host a reverse proxy forwarded, or an origin the
+// operator listed in MUSICOPS_ALLOWED_ORIGINS. X-Forwarded-Host is not a
+// CSRF hole: a cross-site page cannot add it without a CORS preflight, and
+// this server never approves one.
+func allowedOriginHost(r *http.Request, candidateScheme, candidateHost string) bool {
 	candidateHost = strings.TrimSpace(candidateHost)
 	if candidateHost == "" {
 		return false
 	}
-	if strings.EqualFold(candidateHost, r.Host) || strings.EqualFold(candidateHost, "wails.localhost") {
+	if sameHost(candidateHost, r.Host, candidateScheme) || strings.EqualFold(candidateHost, "wails.localhost") {
 		return true
 	}
 	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" {
 		first, _, _ := strings.Cut(fwd, ",")
-		if strings.EqualFold(candidateHost, strings.TrimSpace(first)) {
+		if sameHost(candidateHost, strings.TrimSpace(first), candidateScheme) {
 			return true
 		}
 	}
@@ -305,10 +331,16 @@ func allowedOriginHost(r *http.Request, candidateHost string) bool {
 			if item == "" {
 				continue
 			}
-			if strings.EqualFold(candidateHost, item) {
-				return true
+			if strings.Contains(item, "://") {
+				// A full origin also pins the scheme: http://host must not
+				// unlock https://host or the reverse.
+				u, err := url.Parse(item)
+				if err == nil && u.Host != "" && (candidateScheme == "" || strings.EqualFold(u.Scheme, candidateScheme)) && sameHost(candidateHost, u.Host, u.Scheme) {
+					return true
+				}
+				continue
 			}
-			if u, err := url.Parse(item); err == nil && u.Host != "" && strings.EqualFold(candidateHost, u.Host) {
+			if sameHost(candidateHost, item, candidateScheme) {
 				return true
 			}
 		}
@@ -318,23 +350,28 @@ func allowedOriginHost(r *http.Request, candidateHost string) bool {
 
 func sameOriginMutationAllowed(r *http.Request) bool {
 	switch r.Method {
-	case http.MethodHead, http.MethodOptions:
+	case http.MethodOptions:
 		return true
-	case http.MethodGet:
+	case http.MethodGet, http.MethodHead:
 		if !isSideEffectGET(r) {
 			return true
 		}
 	}
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))) {
+	case "cross-site":
 		return false
+	case "same-origin":
+		// The browser itself computed this (pages cannot set Sec-Fetch-*),
+		// so it holds even behind a reverse proxy that rewrote Host.
+		return true
 	}
 	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
 		u, err := url.Parse(origin)
-		return err == nil && u.Host != "" && allowedOriginHost(r, u.Host)
+		return err == nil && u.Host != "" && allowedOriginHost(r, u.Scheme, u.Host)
 	}
 	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
 		u, err := url.Parse(referer)
-		return err == nil && u.Host != "" && allowedOriginHost(r, u.Host)
+		return err == nil && u.Host != "" && allowedOriginHost(r, u.Scheme, u.Host)
 	}
 	return true
 }
@@ -1190,6 +1227,17 @@ func (a *App) startSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	if !workflow.ValidID(body.BatchID) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "field": "batch_id", "error": "batch_id 格式不合法"})
+		return
+	}
+	// A repeated job id must not touch the running job's credentials or
+	// playlist: the old path remembered the new cookie, then failed to start,
+	// then forgot it, leaving the live job without its cookie and playlist.
+	// Refuse the duplicate before any side effect.
+	if existing, lookupErr := a.flows.Job(body.JobID); lookupErr == nil && existing != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok": false, "code": "WORKFLOW_REJECTED",
+			"error": "该 job_id 已存在；同一个 job_id 不能重复提交，请换一个 id",
+		})
 		return
 	}
 	if err := workflow.ValidateEvidenceInput(workflow.EvidenceInput{

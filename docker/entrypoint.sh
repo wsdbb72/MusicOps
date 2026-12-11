@@ -3,6 +3,7 @@
 #
 # - Generates /config/web-password (32 characters, 0600) on first boot
 #   and reuses it on restart, so the WebUI password survives restarts.
+#   MUSICOPS_WEB_PASSWORD_FILE points at an existing mounted file instead.
 # - Exports MUSICOPS_APP_PASSWORD for the core (Basic auth
 #   musicops/<password>), the vault key location, and a persistent HOME.
 # - Prepends /opt/musicops/tools to PATH so the core finds bundled tools
@@ -13,7 +14,11 @@
 set -eu
 umask 077
 
-PASSWORD_FILE=/config/web-password
+PASSWORD_FILE="${MUSICOPS_WEB_PASSWORD_FILE:-/config/web-password}"
+EXTERNAL_PASSWORD_FILE=0
+if [ -n "${MUSICOPS_WEB_PASSWORD_FILE:-}" ]; then
+  EXTERNAL_PASSWORD_FILE=1
+fi
 PROFILE=/config/profile
 STATE_DIR="$PROFILE/state/native"
 BACKUP_DIR="$PROFILE/state/native-backup"
@@ -21,6 +26,12 @@ BACKUP_DIR="$PROFILE/state/native-backup"
 mkdir -p "$STATE_DIR" "$BACKUP_DIR" /config/keys /config/home
 
 if [ ! -f "$PASSWORD_FILE" ]; then
+  if [ "$EXTERNAL_PASSWORD_FILE" = "1" ]; then
+    # A mounted read-only password file is the operator's own secret: never
+    # try to create it here, just say it is missing.
+    echo "entrypoint: MUSICOPS_WEB_PASSWORD_FILE=$PASSWORD_FILE does not exist; mount an existing single-line password file or unset the variable" >&2
+    exit 1
+  fi
   tmp="$PASSWORD_FILE.tmp.$$"
   trap 'rm -f "$tmp"' EXIT
   # 24 random bytes -> exactly 32 base64 characters, no padding.

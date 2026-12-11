@@ -449,7 +449,7 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 			// One backup covers both writes: tags first, then the embedded
 			// cover, so a failed cover leaves the original file in place.
 			backup := ""
-			if len(updates) > 0 || cover != nil && coverMode == "embed" {
+			if len(updates) > 0 || cover != nil && coverMode == "embedded" {
 				if err := checkNotHardlinked(entry.full); err != nil {
 					result.Status, result.Code, result.Note = "failed", "HARDLINK_EDIT_FORBIDDEN", "硬链接文件不能原地写标签或内嵌内容"
 					continue

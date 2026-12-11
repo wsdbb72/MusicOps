@@ -1,4 +1,4 @@
-MusicOps 0.4.16
+MusicOps 1.0.73
 
 打开桌面 MusicOps 或双击 MusicOps.exe，无需安装 Python。
 首次使用会打开可跳过的连接向导：选择音乐库，导入 JSON Cookie，
@@ -9,8 +9,8 @@ MusicOps 0.4.16
 新版完整验证并成功入库后，才将旧版移到音乐库外的恢复目录。
 请让 Roon / Navidrome 监听选定的音乐库，不监听下载和整理目录。
 
-公开发行包不含 FFmpeg / ffprobe；完整音频验证请在向导中指定
-已安装的两个工具。本机已有工具和私人 profile 在更新时保留。
+发行包已内置 FFmpeg / ffprobe（位于安装目录 tools 子目录），
+无需另装。本机已有工具和私人 profile 在更新时保留。
 凭据由当前 Windows 账户加密；更新和卸载不删除私人 profile。
 
 下载与源码：https://github.com/wsdbb72/MusicOps

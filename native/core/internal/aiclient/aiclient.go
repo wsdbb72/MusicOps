@@ -605,6 +605,11 @@ func parseChoice(text string) (recognitionChoice, error) {
 	if err := json.Unmarshal([]byte(text), &choice); err != nil {
 		return recognitionChoice{}, fmt.Errorf("%w: AI choice fields are invalid: %v", ErrContract, err)
 	}
+	// A JSON null silently decodes to false for a bool field, which would let
+	// a model that never answered "ambiguous" pass as a confident match.
+	if flag := strings.TrimSpace(string(raw["ambiguous"])); flag != "true" && flag != "false" {
+		return recognitionChoice{}, fmt.Errorf("%w: AI ambiguous must be true or false", ErrContract)
+	}
 	if math.IsNaN(choice.Confidence) || math.IsInf(choice.Confidence, 0) || choice.Confidence < 0 || choice.Confidence > 1 {
 		return recognitionChoice{}, fmt.Errorf("%w: AI confidence %v is out of range", ErrContract, choice.Confidence)
 	}

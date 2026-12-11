@@ -16,6 +16,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -132,6 +133,13 @@ func httpGetWithTimeout(ctx context.Context, endpoint string, headers map[string
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		// A *url.Error embeds the full request URL, which for Navidrome carries
+		// the derived Subsonic token. Keep only the transport failure so the
+		// token never reaches an API response or the settings page.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr.Err != nil {
+			err = urlErr.Err
+		}
 		return nil, 0, fmt.Errorf("musicservers: GET request failed: %w: %w", ErrNetwork, err)
 	}
 	defer resp.Body.Close()

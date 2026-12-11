@@ -191,8 +191,30 @@ func stripTags(page string) string {
 	return b.String()
 }
 
+// asciiLower lowercases ASCII letters only. Unlike strings.ToLower it never
+// changes the byte length, so indexes found in its result are valid indexes
+// into the original string. The markers searched here are ASCII, so Unicode
+// lowercasing is neither needed nor safe (for example '\u0130' lowercases to
+// two runes and would shift every later offset).
+func asciiLower(s string) string {
+	i := 0
+	for i < len(s) && !(s[i] >= 'A' && s[i] <= 'Z') {
+		i++
+	}
+	if i == len(s) {
+		return s
+	}
+	b := []byte(s)
+	for ; i < len(b); i++ {
+		if b[i] >= 'A' && b[i] <= 'Z' {
+			b[i] += 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
 func rowStatus(page, resource string) string {
-	lower := strings.ToLower(page)
+	lower := asciiLower(page)
 	needle := `id="torrent` + resource + `"`
 	count := 0
 	status := ""
@@ -227,7 +249,7 @@ func rowStatus(page, resource string) string {
 }
 
 func labelStatus(row string) string {
-	lower := strings.ToLower(row)
+	lower := asciiLower(row)
 	from := 0
 	for {
 		at := strings.Index(lower[from:], "<strong")
@@ -252,7 +274,7 @@ func labelStatus(row string) string {
 
 func tokenButton(page, resource string) (int, bool) {
 	costs := map[int]bool{}
-	lower := strings.ToLower(page)
+	lower := asciiLower(page)
 	from := 0
 	for {
 		at := strings.Index(lower[from:], "<a ")
@@ -371,7 +393,7 @@ func classContains(tag, class string) bool {
 }
 
 func attr(tag, name string) string {
-	lower := strings.ToLower(tag)
+	lower := asciiLower(tag)
 	for _, quote := range []string{`"`, `'`} {
 		needle := name + "=" + quote
 		at := strings.Index(lower, needle)

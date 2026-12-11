@@ -84,7 +84,14 @@ func playlistSlug(name string) string {
 // name without extension, or the JSON name field).
 func readPlaylistUpload(r *http.Request) ([]byte, string, string, error) {
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
-		if err := r.ParseMultipartForm(32 << 20); err != nil {
+		// Cap the whole body before the multipart parser spools parts to disk,
+		// so an oversized upload cannot fill the disk before the size check.
+		r.Body = http.MaxBytesReader(nil, r.Body, maxPlaylistBytes+1)
+		if err := r.ParseMultipartForm(maxPlaylistBytes); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				return nil, "", "", errors.New("单个歌单文件最多 20MB")
+			}
 			return nil, "", "", errors.New("无法解析上传表单")
 		}
 		file, header, err := r.FormFile("file")

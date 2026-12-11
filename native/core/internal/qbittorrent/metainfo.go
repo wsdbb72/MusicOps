@@ -118,6 +118,9 @@ func validCanonicalInt(text string) bool {
 	if text == "0" {
 		return true
 	}
+	if text == "" {
+		return false
+	}
 	s := text
 	if strings.HasPrefix(s, "-") {
 		s = s[1:]

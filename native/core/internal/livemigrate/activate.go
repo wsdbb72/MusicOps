@@ -183,7 +183,7 @@ func Rollback(engine *dataengine.Engine, flows *workflow.Repository, ledger *tok
 		return err
 	}
 	if !ok {
-		cleaned, resetErr := resetPartial(engine, flows)
+		cleaned, resetErr := resetPartial(engine, flows, ledger)
 		if resetErr != nil {
 			return resetErr
 		}
@@ -237,7 +237,7 @@ func Rollback(engine *dataengine.Engine, flows *workflow.Repository, ledger *tok
 	return err
 }
 
-func resetPartial(engine *dataengine.Engine, flows *workflow.Repository) (int, error) {
+func resetPartial(engine *dataengine.Engine, flows *workflow.Repository, ledger *tokenledger.Ledger) (int, error) {
 	cleaned := 0
 	if entries, err := audiorelease.List(engine); err != nil {
 		return cleaned, err
@@ -260,7 +260,11 @@ func resetPartial(engine *dataengine.Engine, flows *workflow.Repository) (int, e
 				return cleaned, err
 			}
 			for _, job := range page.Jobs {
-				if job.Stage == "held" && strings.Contains(job.Message, "从旧版迁入") {
+				// ImportHeld stores migrated jobs as needs_review with the
+				// "migrated" error class (the marker RemoveHeld also requires).
+				// A job the user has since moved on (retried, skipped, ...) is
+				// no longer a pristine migration leftover and stays.
+				if job.ErrorClass == "migrated" && job.Stage == "needs_review" && strings.HasPrefix(job.Message, "从旧版迁入") {
 					if err := flows.RemoveHeld(job.ID); err != nil {
 						return cleaned, err
 					}
@@ -271,6 +275,15 @@ func resetPartial(engine *dataengine.Engine, flows *workflow.Repository) (int, e
 				break
 			}
 			cursor = page.Next
+		}
+	}
+	if ledger != nil {
+		for _, site := range tokenledger.TokenSites {
+			removed, err := ledger.RemoveAllImported(site)
+			if err != nil {
+				return cleaned, err
+			}
+			cleaned += removed
 		}
 	}
 	var eventsRaw []byte

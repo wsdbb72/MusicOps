@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/qobuz"
 )
@@ -22,10 +23,38 @@ func sanitizeDownloadFilename(name string) string {
 	if out == "" {
 		return "track"
 	}
+	// Truncate on a rune boundary: cutting mid-rune would send invalid UTF-8
+	// in the Content-Disposition header.
 	if len(out) > 160 {
-		out = strings.TrimSpace(out[:160])
+		cut := 160
+		for cut > 0 && !utf8.RuneStart(out[cut]) {
+			cut--
+		}
+		out = strings.TrimSpace(out[:cut])
+		if out == "" {
+			return "track"
+		}
 	}
 	return out
+}
+
+// rfc5987Encode percent-encodes a filename* value as RFC 5987 requires:
+// everything except attr-char (ALPHA / DIGIT / "!#$&+-.^_`|~") is escaped, so
+// strict clients keep the name instead of discarding the header.
+func rfc5987Encode(value string) string {
+	var out strings.Builder
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+			out.WriteByte(c)
+		case strings.IndexByte("!#$&+-.^_`|~", c) >= 0:
+			out.WriteByte(c)
+		default:
+			fmt.Fprintf(&out, "%%%02X", c)
+		}
+	}
+	return out.String()
 }
 
 // qobuzDirectSearchHandler 处理 GET /v1/qobuz/search：直连已配置的 Qobuz 检索无损候选，不写入曲库或任务队列。
@@ -210,7 +239,7 @@ func (a *App) qobuzDirectDownloadHandler(w http.ResponseWriter, r *http.Request)
 
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiFallback, url.PathEscape(fileName)))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiFallback, rfc5987Encode(fileName)))
 	w.Header().Set("X-MusicOps-Track-ID", trackID)
 	if artistName != "" {
 		w.Header().Set("X-MusicOps-Track-Artist", url.QueryEscape(artistName))

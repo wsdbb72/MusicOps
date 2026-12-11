@@ -53,7 +53,7 @@ FFmpeg / ffprobe、go-music-dl 和 FlareSolverr 连同 Chromium 已随镜像提�
 
 默认以 UID/GID `1000:1000` 运行，可通过 Compose 的 `PUID`、`PGID` 指定现有用户；不会自动递归修改你的音乐库权限。出现只读/权限错误时，先确认挂载路径属于正确设备并允许该 UID/GID 读写。
 
-网页密码可停机后修改 `config/web-password`，要求 12–256 字符单行文本，文件权限设为 `600`，再启动。也可以挂载只读密码文件并设置 `MUSICOPS_WEB_PASSWORD_FILE`。不要把密码写进仓库。
+网页密码可停机后修改 `config/web-password`，要求 16 字符以上的单行文本（Go 核心与 entrypoint 都按 16 字符校验），文件权限设为 `600`，再启动。也可以挂载一个已存在的只读密码文件，并把 `MUSICOPS_WEB_PASSWORD_FILE` 设为它的容器内路径；该文件不存在时容器会直接报错退出，不会在只读挂载点里新建密码。不要把密码写进仓库。
 
 Linux 凭据采用 AES-GCM 加密；主密钥在 `/config/keys/vault.key`，权限 `600`，与档案分目录保存。**备份整个 `/config`，尤其保留密钥。** 密钥丢失无法恢复旧凭据；同时获得档案和密钥的人能够解密，因此限制宿主机备份与目录访问权限。不要直接复制仍在写入的 SQLite 数据库，先停容器。
 

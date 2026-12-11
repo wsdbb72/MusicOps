@@ -65,6 +65,11 @@ type Lyrics struct {
 // seconds (00-59) and an optional 1-3 digit fraction.
 var timestampRe = regexp.MustCompile(`^(\d+):(\d{1,2})(?:\.(\d{1,3}))?$`)
 
+// maxTimestampMinutes bounds a parsed timestamp so (minutes*60+seconds)*1000
+// stays far inside int64. A six-digit minute count is a typo, not a position
+// in a song; rejecting it keeps malformed lyrics from producing wrapped times.
+const maxTimestampMinutes = 999999
+
 // tagRe matches the inside of a metadata bracket: key:value.
 var tagRe = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_-]*):(.*)$`)
 
@@ -178,6 +183,9 @@ func parseTimestamp(inside string) (ms int64, ok bool, malformed string) {
 	seconds, _ := strconv.ParseInt(m[2], 10, 64)
 	if seconds > 59 {
 		return 0, false, fmt.Sprintf("invalid timestamp [%s]: seconds out of range", inside)
+	}
+	if minutes > maxTimestampMinutes {
+		return 0, false, fmt.Sprintf("invalid timestamp [%s]: minutes out of range", inside)
 	}
 	var fracMS int64
 	if m[3] != "" {

@@ -246,6 +246,13 @@ func (a *App) transcodeBatch(w http.ResponseWriter, r *http.Request) {
 	record := wavBatch{ID: batchID, TaskIDs: taskIDs, Paths: paths}
 	encoded, _ := json.Marshal(record)
 	if a.casSaveJSON(wavBatchKey(batchID), encoded) != nil {
+		// The batch record ties these tasks to a reviewable unit. A successful
+		// transcode recycles or deletes its source, so tasks that lost their
+		// record must not run: cancel every queued task of the batch instead
+		// of leaving unowned destructive work behind.
+		for _, taskID := range taskIDs {
+			_, _ = a.tasks.Control("cancel-"+taskID, taskID, "cancel", a.now().UnixNano())
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "TRANSCODE_UNAVAILABLE"})
 		return
 	}
@@ -287,7 +294,12 @@ func (a *App) collectWAV(paths []string, dir string) ([]string, error) {
 			return nil, errors.New("批量目录不存在")
 		}
 		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil || entry.IsDir() || len(out) >= 200 {
+			if len(out) >= 200 {
+				// Stop walking once the batch is full instead of scanning the
+				// rest of a large library for nothing.
+				return filepath.SkipAll
+			}
+			if walkErr != nil || entry.IsDir() {
 				return nil
 			}
 			if strings.EqualFold(filepath.Ext(path), ".wav") {

@@ -109,6 +109,11 @@ type Result struct {
 	Replayed           bool   `json:"replayed"`
 	ProductionVerified bool   `json:"production_verified"`
 	Class              string `json:"class,omitempty"`
+	// Created reports that this very call wrote the library file. It is false
+	// when the call adopted identical bytes already at the destination (another
+	// root's file or the user's own audio) or replayed a committed record, so a
+	// caller rolling back must never delete such a file.
+	Created bool `json:"-"`
 }
 
 type record struct {
@@ -469,7 +474,12 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 	commitReplacement()
 	// The file and the record are committed. A source that vanished after the
 	// copy is reported as not preserved, never as a failed release.
-	return resultFrom(rec, sameFile(source, digest) == nil, false), nil
+	result := resultFrom(rec, sameFile(source, digest) == nil, false)
+	// A replacement moved the user's previous file aside and deleted it on
+	// commit; the new file is still not something a rollback may remove
+	// without losing the original, so only a fresh file counts as created.
+	result.Created = created && !replaceExisting
+	return result, nil
 }
 
 // PublishedInput names one file already inside the library directory.

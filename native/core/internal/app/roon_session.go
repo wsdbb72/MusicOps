@@ -382,7 +382,7 @@ func (a *App) roonControl(w http.ResponseWriter, r *http.Request) {
 		}
 		if outputID == "" {
 			for _, output := range zone.Outputs {
-				if output.Volume != nil && output.Volume.Max > 0 {
+				if hasVolumeRange(output.Volume) {
 					outputID, target = output.OutputID, body.Value
 					break
 				}
@@ -395,7 +395,7 @@ func (a *App) roonControl(w http.ResponseWriter, r *http.Request) {
 		// The page speaks 0-100; Roon wants the output's own units.
 		absolute := target
 		for _, output := range zone.Outputs {
-			if output.OutputID == outputID && output.Volume != nil && output.Volume.Max > 0 {
+			if output.OutputID == outputID && hasVolumeRange(output.Volume) {
 				absolute = output.Volume.Min + target*(output.Volume.Max-output.Volume.Min)/100
 			}
 		}
@@ -411,6 +411,13 @@ func (a *App) roonControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "zone_id": body.ZoneID, "control": body.Control})
+}
+
+// roonVolumeRange reports whether an output's volume really has a usable
+// range. A dB output is typically min=-80, max=0, so max>0 is not required:
+// only an empty (or inverted) range means the output has no volume control.
+func hasVolumeRange(volume *roon.Volume) bool {
+	return volume != nil && volume.Max > volume.Min
 }
 
 // roonDisconnect is POST /v1/roon/disconnect.

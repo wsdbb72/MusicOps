@@ -167,3 +167,62 @@ func (l *Ledger) RemoveImported(site string, requestIDs []string) error {
 	}
 	return dataengine.ErrInvalidRequest
 }
+
+// RemoveAllImported drops every row ImportHistorical wrote for site that is
+// still marked migrated. It is the cleanup for a migration that failed before
+// it could store its receipt, so the imported request ids are unknown. Rows
+// written by normal spending are never touched. It returns how many rows were
+// removed and does not contact a site.
+func (l *Ledger) RemoveAllImported(site string) (int, error) {
+	if l == nil || l.engine == nil || !tokenSite(site) {
+		return 0, dataengine.ErrInvalidRequest
+	}
+	ids, err := l.importedRequestIDs(site)
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	if err := l.RemoveImported(site, ids); err != nil {
+		return 0, err
+	}
+	left, err := l.importedRequestIDs(site)
+	if err != nil {
+		return 0, err
+	}
+	remaining := map[string]bool{}
+	for _, id := range left {
+		remaining[id] = true
+	}
+	removed := 0
+	for _, id := range ids {
+		if !remaining[id] {
+			removed++
+		}
+	}
+	return removed, nil
+}
+
+// importedRequestIDs lists the request ids of site rows still noted migrated.
+func (l *Ledger) importedRequestIDs(site string) ([]string, error) {
+	var ids []string
+	err := l.engine.View(func(v *dataengine.View) error {
+		snap, _, found, err := readIndex(v, site)
+		if err != nil || !found {
+			return err
+		}
+		for _, item := range snap.Items {
+			raw, ok, err := v.Get(rowKey(item.ID))
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+			var current row
+			if json.Unmarshal(raw, &current) == nil && current.Note == "migrated" {
+				ids = append(ids, item.RequestID)
+			}
+		}
+		return nil
+	})
+	return ids, err
+}

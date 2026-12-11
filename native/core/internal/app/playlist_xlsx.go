@@ -107,6 +107,7 @@ func xlsxToTable(data []byte) (string, error) {
 	}
 	sort.Ints(rowNums)
 	var out strings.Builder
+	tooLarge := errors.New("xlsx 表格过大")
 	for _, row := range rowNums {
 		cells := rows[row]
 		width := 0
@@ -115,15 +116,23 @@ func xlsxToTable(data []byte) (string, error) {
 				width = col
 			}
 		}
-		var line []string
+		// Check the budget cell by cell before writing anything: many cells
+		// can reference one huge shared string, so joining the row first
+		// could allocate gigabytes before the limit is noticed.
 		for col := 1; col <= width; col++ {
-			line = append(line, cells[col])
+			cell := cells[col]
+			separator := 0
+			if col > 1 {
+				separator = 1
+			}
+			if out.Len()+separator+len(cell)+1 > maxXLSXOutputBytes {
+				return "", tooLarge
+			}
+			if separator == 1 {
+				out.WriteByte('\t')
+			}
+			out.WriteString(cell)
 		}
-		joined := strings.Join(line, "\t")
-		if out.Len()+len(joined)+1 > maxXLSXOutputBytes {
-			return "", errors.New("xlsx 表格过大")
-		}
-		out.WriteString(joined)
 		out.WriteByte('\n')
 	}
 	return out.String(), nil

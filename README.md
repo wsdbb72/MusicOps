@@ -9,7 +9,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0d7a5f" alt="MIT 许可证"></a>
     <img src="https://img.shields.io/badge/Go-1.26%2B-00ADD8" alt="Go 1.26+">
     <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4" alt="Windows 10 / 11">
-    <img src="https://img.shields.io/badge/macOS-15%2B%20arm64-333333" alt="macOS 15+ arm64">
+    <img src="https://img.shields.io/badge/macOS-15%2B%20arm64%20%2F%20amd64-333333" alt="macOS 15+ arm64 / amd64">
     <a href="https://hub.docker.com/r/wsdbb72/muiscops"><img src="https://img.shields.io/docker/pulls/wsdbb72/muiscops?label=Docker" alt="Docker"></a>
   </p>
   <p>
@@ -33,7 +33,7 @@
 
 自建音乐库最耗时的事情，从来不是“存几首歌”，而是**持续把多个平台的歌单和歌手更新，以可验证的无损品质稳定入库，并长期维持整洁的元数据、歌词、封面与音质**。
 
-MusicOps 是一个纯 Go 单核心（零 Python 运行时依赖）的自托管音乐库自动化管家，桌面端（Windows / macOS Apple Silicon）与服务端（Linux amd64 Docker）共用同一套原生 WebUI、Pebble 原子状态机与 Vault 加密凭据库。
+MusicOps 是一个纯 Go 单核心（零 Python 运行时依赖）的自托管音乐库自动化管家，桌面端（Windows / macOS Apple Silicon 与 Intel）与服务端（Linux amd64 Docker）共用同一套原生 WebUI、Pebble 原子状态机与 Vault 加密凭据库。
 
 ---
 
@@ -82,7 +82,7 @@ MusicOps 是一个纯 Go 单核心（零 Python 运行时依赖）的自托管�
 
 安装包内置 `ffmpeg`、`FlareSolverr` 与 `go-music-dl`，开箱即用；启动后常驻右下角状态栏托盘，支持一键唤起与官方校验和自动更新。
 
-### macOS 15+（Apple Silicon / arm64）
+### macOS 15+（Apple Silicon arm64 / Intel amd64）
 从 [Releases](https://github.com/wsdbb72/MusicOps/releases/latest) 下载 `.pkg` 安装包、`.dmg` 镜像或 `.zip` 应用包。首次打开若被 Gatekeeper 提示，请在「系统设置 → 隐私与安全性」中点击允许。
 
 ### Linux / 服务器（Docker amd64）
@@ -163,9 +163,9 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 ## 安全、隐私与发布保障
 
 - **凭据加密**：Qobuz Token、站点 Cookie、API Key、qBittorrent 密码与 Roon 注册码全部加密保存在 `profile/state/native/vault`（Windows DPAPI / macOS Keychain / Linux 权限隔离密钥），API 与页面永不回显明文。
-- **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器、macOS arm64 原生三件套与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
+- **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器、macOS arm64 与 amd64 原生三件套与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
 
-当前版本：**1.0.51** · 详细变更记录见 [发布说明](docs/发布说明.md)。
+当前版本：**1.0.73** · 详细变更记录见 [发布说明](docs/发布说明.md)。
 
 
 ## 配套 Telegram Bot 联动

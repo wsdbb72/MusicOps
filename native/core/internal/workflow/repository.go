@@ -603,7 +603,18 @@ func successor(job Job, in Complete, decision *searchdecision.Decision) (id, com
 		var nextCount int
 		switch decision.Action {
 		case searchdecision.ActionRetry:
-			kind, nextCount = "retry", int(in.Search.RetryCount)+1
+			// Both ids are computed from the report alone. The job state is
+			// already mutated when a replay re-runs this function, so reading
+			// it here would change the successor id and turn an honest retry
+			// into ErrRequestConflict.
+			if decision.Reason == "rate_limit_retry" {
+				// Rate-limit retries have their own counter; reusing the search
+				// counter repeated the previous task id, and the next Complete
+				// collided with the task it came from.
+				kind, nextCount = "rate-limit-retry", int(in.Search.RateLimitRetryCount)+1
+			} else {
+				kind, nextCount = "retry", int(in.Search.RetryCount)+1
+			}
 		case searchdecision.ActionResearch:
 			kind, nextCount = "research", int(in.Search.AIResearchCount)+1
 		default:
@@ -671,7 +682,10 @@ func (r *Repository) finishDomain(v *dataengine.View, planned Job, in Complete, 
 		if decision != nil && (decision.Action == searchdecision.ActionQueueRequest || decision.Action == searchdecision.ActionFallback) && live.IdentificationJobID == "" {
 			return nil, nil, nil, dataengine.ErrInvalidRequest
 		}
-		if in.Edge == edgeDefer && (decision == nil || in.Search == nil || live.SearchRetryCount != in.Search.RetryCount || live.AIResearchCount != in.Search.AIResearchCount) {
+		// The report must describe the job as it is now. The successor task id
+		// is derived from these counters, so a stale report would either repeat
+		// the id of the task being finished or skip part of the retry budget.
+		if in.Edge == edgeDefer && (decision == nil || in.Search == nil || live.SearchRetryCount != in.Search.RetryCount || live.RateLimitRetryCount != in.Search.RateLimitRetryCount || live.AIResearchCount != in.Search.AIResearchCount) {
 			return nil, nil, nil, ErrStale
 		}
 	}

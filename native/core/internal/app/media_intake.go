@@ -622,6 +622,20 @@ func shortHash(s string) string {
 }
 
 // intakeURLHandler 处理 POST /v1/intake/url：支持全平台歌单 / 专辑 / 单曲链接的单次入库或周期订阅。
+// clampedIntervalHours keeps a caller-supplied check interval inside the
+// 1-168 hour range the subscription API documents. An unbounded value would
+// overflow time.Duration when multiplied by time.Hour and put NextCheck in
+// the past forever.
+func clampedIntervalHours(hours, fallback int) int {
+	if hours <= 0 {
+		return fallback
+	}
+	if hours > 168 {
+		return 168
+	}
+	return hours
+}
+
 func (a *App) intakeURLHandler(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		URL           string `json:"url"`
@@ -667,7 +681,10 @@ func (a *App) intakeURLHandler(w http.ResponseWriter, r *http.Request) {
 			trackTitle = albumName
 		}
 		pid := fmt.Sprintf("intake-%s-%s", kind, shortHash(rawURL))
-		jobID := fmt.Sprintf("intake-%s-%d", shortHash(rawURL), time.Now().Unix())
+		// Nanoseconds, not seconds: two submissions of the same link in one
+		// second must not share a job id, or the second Start fails and its
+		// cleanup deletes the playlist file the first job still needs.
+		jobID := fmt.Sprintf("intake-%s-%d", shortHash(rawURL), time.Now().UnixNano())
 		tracks := []playlistTrack{{
 			Artist: artist,
 			Title:  trackTitle,
@@ -714,10 +731,7 @@ func (a *App) intakeURLHandler(w http.ResponseWriter, r *http.Request) {
 		name = playlistID
 	}
 	if body.Subscribe {
-		hours := body.IntervalHours
-		if hours <= 0 {
-			hours = 6
-		}
+		hours := clampedIntervalHours(body.IntervalHours, 6)
 		sub := playlistSubscription{
 			PlaylistID:      playlistID,
 			Name:            name,
@@ -840,10 +854,7 @@ func (a *App) intakeArtistApplyHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.Subscribe {
-		hours := body.IntervalHours
-		if hours <= 0 {
-			hours = 24
-		}
+		hours := clampedIntervalHours(body.IntervalHours, 24)
 		sub := playlistSubscription{
 			PlaylistID:      pid,
 			Name:            "歌手：" + strings.TrimSpace(body.Name),
@@ -890,7 +901,7 @@ func (a *App) intakeAlbumHandler(w http.ResponseWriter, r *http.Request) {
 		label = fmt.Sprintf("%s (%s)", album, year)
 	}
 	pid := "intake-album-" + shortHash(artist+"|"+label)
-	jobID := fmt.Sprintf("intake-album-%s-%d", shortHash(artist+"|"+label), time.Now().Unix())
+	jobID := fmt.Sprintf("intake-album-%s-%d", shortHash(artist+"|"+label), time.Now().UnixNano())
 	tracks := []playlistTrack{{
 		Artist: artist,
 		Title:  album,

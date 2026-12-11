@@ -45,11 +45,7 @@ func (a *App) fetchNetease(ctx context.Context, spec remotePlatform, origin, id,
 	tracks := neteaseArtists(decoded.Playlist.Tracks)
 	ids := neteaseIDs(decoded.Playlist.TrackIDs)
 	truncated := false
-	if len(ids) > len(tracks) {
-		missing := ids
-		if len(tracks) > 0 && len(tracks) < len(ids) {
-			missing = ids[len(tracks):]
-		}
+	if missing := missingNeteaseTrackIDs(ids, tracks); len(missing) > 0 {
 		more, short, err := a.neteaseSongDetails(ctx, spec, origin, missing, cookie, bearer)
 		if err != nil {
 			return remotePlaylist{}, err
@@ -65,6 +61,34 @@ func (a *App) fetchNetease(ctx context.Context, spec remotePlatform, origin, id,
 		name = spec.Name
 	}
 	return remotePlaylist{Platform: "netease", ID: id, Name: name, Tracks: tracks, Truncated: truncated}, nil
+}
+
+// missingNeteaseTrackIDs returns, in playlist order, the ids the detail
+// response did not already describe. The comparison is by song id: when one
+// entry is deleted or hidden the returned tracks are not a prefix of trackIds,
+// and slicing ids by the track count asked for the wrong songs while silently
+// skipping a real one.
+func missingNeteaseTrackIDs(ids []int, tracks []playlistTrack) []int {
+	have := make(map[int]bool, len(tracks))
+	for _, track := range tracks {
+		if track.NeteaseSongID > 0 {
+			have[int(track.NeteaseSongID)] = true
+		}
+	}
+	if len(have) == 0 {
+		// No ids in the detail rows at all: fall back to the count heuristic.
+		if len(tracks) == 0 || len(tracks) >= len(ids) {
+			return nil
+		}
+		return ids[len(tracks):]
+	}
+	missing := make([]int, 0, len(ids)-len(have))
+	for _, id := range ids {
+		if !have[id] {
+			missing = append(missing, id)
+		}
+	}
+	return missing
 }
 
 func neteaseIDs(raw []any) []int {

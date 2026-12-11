@@ -62,11 +62,28 @@ func IndexExisting(engine *dataengine.Engine, item Existing) (bool, error) {
 		if !info.Mode().IsRegular() {
 			return false, dataengine.ErrInvalidRequest
 		}
+		if info.Size() <= 0 {
+			// An empty file must never become a verified publication: its
+			// digest is the same for every empty file and Verify would always
+			// pass. Skip it instead of failing, so one empty file cannot abort
+			// a whole library scan or migration.
+			return false, nil
+		}
 		snapshot = &indexedStat{Size: info.Size(), ModifiedNS: info.ModTime().UnixNano()}
 		if found, err := refreshMetadataSnapshot(engine, item, snapshot); err != nil || found {
 			return false, err
 		}
 	} else {
+		info, err := os.Stat(item.Path)
+		if err != nil {
+			return false, err
+		}
+		if !info.Mode().IsRegular() {
+			return false, dataengine.ErrInvalidRequest
+		}
+		if info.Size() <= 0 {
+			return false, nil
+		}
 		file, err := os.Open(item.Path)
 		if err != nil {
 			return false, err
@@ -419,6 +436,7 @@ func IndexSnapshots(engine *dataengine.Engine, items []Existing) (int, error) {
 	mutations := make([]dataengine.Mutation, 0, len(items)*2)
 	keys := make(map[string]bool, len(items))
 	batchable := true
+	skippedEmpty := 0
 	for _, item := range items {
 		if !validID(item.RequestID) || !validID(item.RootID) || item.Track < 1 || item.Track > 999 ||
 			!filepath.IsAbs(item.Path) || item.Path != filepath.Clean(item.Path) {
@@ -437,6 +455,12 @@ func IndexSnapshots(engine *dataengine.Engine, items []Existing) (int, error) {
 		}
 		if !info.Mode().IsRegular() {
 			return 0, dataengine.ErrInvalidRequest
+		}
+		if info.Size() <= 0 {
+			// Same rule as IndexExisting: never index an empty file, but do
+			// not fail the batch for it.
+			skippedEmpty++
+			continue
 		}
 		rec := record{RequestID: item.RequestID, RootID: item.RootID, Path: item.Path, Format: format,
 			Library: item.Library, SourceName: item.SourceName, Origin: "local_import", State: "published",
@@ -473,7 +497,7 @@ func IndexSnapshots(engine *dataengine.Engine, items []Existing) (int, error) {
 			return 0, err
 		}
 		if ok {
-			return len(items), nil
+			return len(items) - skippedEmpty, nil
 		}
 	}
 	added := 0

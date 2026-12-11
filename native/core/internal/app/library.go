@@ -1596,6 +1596,14 @@ func duplicateQuarantineDestination(root string, file duplicateFile) (string, er
 	return filepath.Join(root, "items", hex.EncodeToString(sum[:8]), relative), nil
 }
 
+// relInside reports whether a filepath.Rel result stays inside the root. It
+// compares the ".." path element, not a ".." string prefix: a legitimate file
+// named "..notes.flac" would otherwise be skipped and its record left pointing
+// at the old path.
+func relInside(err error, rel string) bool {
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // removeEmptyParents removes directories emptied by a rollback or restore.
 // It never removes root or anything outside it.
 func removeEmptyParents(path, root string) {
@@ -2214,7 +2222,7 @@ func (a *App) relocateOne(plan artistFolderPlan) (string, string) {
 	for _, entry := range entries {
 		full := a.entryFilePath(entry)
 		rel, err := filepath.Rel(plan.From, full)
-		if err != nil || strings.HasPrefix(rel, "..") {
+		if !relInside(err, rel) {
 			continue
 		}
 		newPath := filepath.Join(plan.To, rel)

@@ -65,6 +65,39 @@ func (a *App) casSaveJSON(key, encoded []byte) error {
 	return errors.New("settings changed under the write")
 }
 
+// updateJSONSetting applies mutate to the stored document and writes the
+// result with compare-and-swap. The document is re-read on every attempt, so a
+// concurrent writer's change is never clobbered by a stale copy.
+func (a *App) updateJSONSetting(key []byte, mutate func(found bool, raw []byte) ([]byte, error)) error {
+	for attempt := 0; attempt < 8; attempt++ {
+		var current []byte
+		var present bool
+		if err := a.engine.View(func(v *dataengine.View) error {
+			var err error
+			current, present, err = v.Get(key)
+			return err
+		}); err != nil {
+			return err
+		}
+		encoded, err := mutate(present, current)
+		if err != nil {
+			return err
+		}
+		conditions := []dataengine.Condition{{Key: key, Absent: true}}
+		if present {
+			conditions = []dataengine.Condition{{Key: key, Value: current}}
+		}
+		ok, err := a.engine.CompareAndSwap(conditions, []dataengine.Mutation{{Key: key, Value: encoded}})
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+	}
+	return errors.New("settings changed under the write")
+}
+
 // cleanURL parses a service URL the way the Python config validators do: a
 // bare origin (or origin + path for the AI/lyrics services), never with
 // embedded credentials, a query string or a fragment. It returns the

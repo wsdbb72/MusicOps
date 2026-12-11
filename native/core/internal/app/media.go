@@ -101,15 +101,20 @@ func (a *App) decryptNCM(w http.ResponseWriter, r *http.Request) {
 	}
 	outputHash := sha256.Sum256(result.Audio)
 	outputDigest := hex.EncodeToString(outputHash[:])
-	if existing, err := os.ReadFile(output); err == nil {
-		sum := sha256.Sum256(existing)
-		if hex.EncodeToString(sum[:]) == outputDigest {
+	// Compare the existing output by streaming hash: reading a whole audio
+	// file into memory just to detect a replay is not bounded by anything.
+	if info, statErr := os.Stat(output); statErr == nil {
+		if !info.Mode().IsRegular() {
+			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "NCM_CONFLICT", "error": "decrypted output already exists with different content"})
+			return
+		}
+		if sum, hashErr := hashFile(output); hashErr == nil && sum == outputDigest {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "replayed": true, "output": output, "format": result.Format, "source_sha256": before, "output_sha256": outputDigest, "metadata": ncmMetadataView(result.Metadata), "has_cover": len(result.Cover) > 0, "cover_sha256": coverDigest(result.Cover), "decode_state": "replayed", "validation_state": "pending"})
 			return
 		}
 		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "NCM_CONFLICT", "error": "decrypted output already exists with different content"})
 		return
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+	} else if !errors.Is(statErr, os.ErrNotExist) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "NCM_UNAVAILABLE"})
 		return
 	}

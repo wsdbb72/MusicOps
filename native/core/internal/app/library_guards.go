@@ -70,6 +70,30 @@ func (a *App) saveGuards(doc guardDocument) error {
 	return a.casSaveJSON(guardsKey, encoded)
 }
 
+// updateGuards applies mutate to the current guard document with
+// compare-and-swap. Saving one album's lock must not drop a lock another save
+// added between the read and the write.
+func (a *App) updateGuards(mutate func(*guardDocument) error) (guardDocument, error) {
+	out := guardDocument{Albums: map[string]albumGuard{}}
+	err := a.updateJSONSetting(guardsKey, func(found bool, raw []byte) ([]byte, error) {
+		doc := guardDocument{Albums: map[string]albumGuard{}}
+		if found {
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				return nil, err
+			}
+			if doc.Albums == nil {
+				doc.Albums = map[string]albumGuard{}
+			}
+		}
+		if err := mutate(&doc); err != nil {
+			return nil, err
+		}
+		out = doc
+		return json.Marshal(doc)
+	})
+	return out, err
+}
+
 // guardKey folds one album path for map lookups. Windows paths compare
 // case-insensitively, and users type them with whatever case Explorer showed.
 func guardKey(dir string) string {
@@ -191,18 +215,16 @@ func (a *App) saveGuardsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(fields)
 	suppressed := body.Suppressed != nil && *body.Suppressed
-	doc, err := a.loadGuards()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
-		return
-	}
 	key := guardKey(dir)
-	if len(fields) == 0 && !suppressed {
-		delete(doc.Albums, key)
-	} else {
+	doc, err := a.updateGuards(func(doc *guardDocument) error {
+		if len(fields) == 0 && !suppressed {
+			delete(doc.Albums, key)
+			return nil
+		}
 		doc.Albums[key] = albumGuard{Dir: dir, Fields: fields, Suppressed: suppressed, UpdatedNS: a.now().UnixNano()}
-	}
-	if err := a.saveGuards(doc); err != nil {
+		return nil
+	})
+	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}

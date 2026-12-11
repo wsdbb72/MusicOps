@@ -68,7 +68,14 @@ func lyricsSidecarUsable(audioPath string) bool {
 	usable := false
 	for _, path := range []string{lyricsSidecarPath(audioPath), audioPath + ".lrc"} {
 		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 4<<20 {
+		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+			continue
+		}
+		if info.Size() > 4<<20 {
+			// An oversized sidecar is still the user's own lyrics file. It is
+			// not parsed here (cost), but it must not be reported as missing:
+			// doing so would let a scrape silently replace it.
+			usable = true
 			continue
 		}
 		body, err := os.ReadFile(path)

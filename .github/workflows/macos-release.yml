@@ -39,7 +39,11 @@ jobs:
   build:
     name: macOS ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
+    # Homebrew stopped publishing bottles for Intel macOS, so the ARM runner
+    # installs ffmpeg in a minute while the Intel runner has to build it (and
+    # its dependencies) from source. Each arch gets its own budget instead of
+    # one timeout that is either too small for Intel or wasteful for ARM.
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
@@ -47,9 +51,11 @@ jobs:
           - runner: macos-15
             arch: arm64
             python_arch: arm64
+            timeout: 60
           - runner: macos-15-intel
             arch: amd64
             python_arch: x64
+            timeout: 150
     env:
       PYTHONIOENCODING: utf-8
       MACOSX_DEPLOYMENT_TARGET: '15.0'
@@ -69,10 +75,29 @@ jobs:
         with:
           go-version: '1.26.3'
           cache: false
+      - name: Restore the Homebrew download cache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew/downloads
+          key: homebrew-downloads-${{ runner.arch }}-${{ runner.os }}-ffmpeg-v1
       - name: Install ffmpeg for transcode smoke tests
         shell: bash
+        # The Intel runner builds ffmpeg and its dependencies from source
+        # because Homebrew no longer publishes bottles for that platform.
+        timeout-minutes: 100
         run: |
+          set -euo pipefail
+          if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
+            echo "ffmpeg already available: $(ffmpeg -version | head -1)"
+            exit 0
+          fi
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          export HOMEBREW_NO_ENV_HINTS=1
           brew install ffmpeg
+          command -v ffmpeg
+          command -v ffprobe
+          ffmpeg -version | head -1
       - name: Create an isolated unlocked test keychain
         shell: bash
         run: |

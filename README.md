@@ -165,7 +165,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 - **凭据加密**：Qobuz Token、站点 Cookie、API Key、qBittorrent 密码与 Roon 注册码全部加密保存在 `profile/state/native/vault`（Windows DPAPI / macOS Keychain / Linux 权限隔离密钥），API 与页面永不回显明文。
 - **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器、macOS arm64 与 amd64 原生三件套与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
 
-当前版本：**1.0.73** · 详细变更记录见 [发布说明](docs/发布说明.md)。
+当前版本：**1.0.74** · 详细变更记录见 [发布说明](docs/发布说明.md)。
 
 
 ## 配套 Telegram Bot 联动

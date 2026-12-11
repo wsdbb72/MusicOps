@@ -1,3 +1,13 @@
+MusicOps 1.0.74
+
+- 修复取消任务时按路径裸删库文件的回归（#22）：`Release` 现在返回 `Created`，只有本次真正创建、且没有其他 root 记录引用、磁盘摘要仍与本次写入一致的音频才会被回滚删除；歌词 sidecar 只在本次确实写入时才删除。
+- 迁移回退补齐真实标记（#23）：无回执回退按 `migrated` 错误类清理 `needs_review` job，并清理迁入的 token 账本行；清理为 0 时接口返回失败而不是假成功。
+- xlsx 导入改为逐单元格累加长度并即时判上限，不再先 `strings.Join` 放大内存（#23）。
+- `HEAD` 与 `GET` 同等对待副作用接口的跨站拦截；同源判断兼容默认端口与 scheme，并在反代只改写 `Host` 时依浏览器 `Sec-Fetch-Site: same-origin` 正常放行（#23）。
+- 重复提交同一 `job_id` 时先拒绝，避免覆盖后清掉运行中任务的 Cookie 与歌单清单文件（#9）。
+- 补齐静态审查中的若干 P2：torrent 空整数解析 panic、小时级限流重试后继任务 ID 重复、intake 间隔溢出与同秒任务 ID、超大 `.lrc` 被刮削覆盖、封面内嵌硬链接守卫取值、LRC 时间戳回绕、AI `ambiguous:null` 被当作 false、非 UTF-8 页面证据切片越界、Qobuz 直下文件名编码、Roon dB 音量判定、multipart 上传预落盘、字段锁并发丢锁、`..` 前缀文件名被跳过、0 字节文件被索引为已发布、WAV 批量遍历上限与批次回滚、Navidrome 失败回显令牌、解密重放整文件读内存、Docker 密码文档与实现不一致。
+- 文档与打包说明同步 1.0.74、macOS arm64/amd64 双架构，并修正《启动说明》中“不含 FFmpeg/ffprobe”的过时描述。
+
 MusicOps 1.0.73
 
 - 修复桌面版写请求被 CSRF 中间件拦截返回 403 的回归问题（#20）：桌面代理转发前剥离 `Origin`/`Referer`，同时在同源校验中兼容 `wails.localhost`、`X-Forwarded-Host` 与 `MUSICOPS_ALLOWED_ORIGINS`。

@@ -701,7 +701,7 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 		// pass can still recognise the original as lossy.
 		converted, convErr := a.transcodeEngineAudio(ctx, body, "netease", plan)
 		if convErr != nil {
-			return "", "netease 有损源转换 FLAC 失败：" + convErr.Error(), downloadpolicy.ClassRateLimited, true
+			return "", "netease 有损源转换 FLAC 失败：" + convErr.Error(), downloadpolicy.ClassNetwork, true
 		}
 		body = converted
 	}
@@ -741,11 +741,11 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 		}
 	}
 	if err := os.MkdirAll(a.workPath("incoming"), 0o700); err != nil {
-		return "", "netease 校验通过但没有写入：" + err.Error(), downloadpolicy.ClassRateLimited, true
+		return "", "netease 校验通过但没有写入：" + err.Error(), downloadpolicy.ClassNetwork, true
 	}
 	dir, err := resolveInDir(a.workDir(), "incoming")
 	if err != nil {
-		return "", "netease 校验通过但没有写入：" + err.Error(), downloadpolicy.ClassRateLimited, true
+		return "", "netease 校验通过但没有写入：" + err.Error(), downloadpolicy.ClassNetwork, true
 	}
 	quality := ""
 	if lossySource {
@@ -755,11 +755,11 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 	path := filepath.Join(dir, name)
 	release, err := a.reserveAudioCache(dir, 2*int64(len(body))+65536)
 	if err != nil {
-		return "", err.Error(), downloadpolicy.ClassRateLimited, true
+		return "", err.Error(), downloadpolicy.ClassNetwork, true
 	}
 	defer release()
 	if err := os.WriteFile(path, body, 0o600); err != nil {
-		return "", "netease 校验通过但没有写入：" + err.Error(), downloadpolicy.ClassRateLimited, true
+		return "", "netease 校验通过但没有写入：" + err.Error(), downloadpolicy.ClassNetwork, true
 	}
 	// The media file carries NetEase's own tags; write the identity the
 	// search confirmed so the rest of the pipeline sees a known track. The
@@ -779,7 +779,7 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 	}
 	if err := flactags.Write(path, writeTags); err != nil {
 		_ = os.Remove(path)
-		return "", "netease 写入标签失败，文件已删除：" + err.Error(), downloadpolicy.ClassRateLimited, true
+		return "", "netease 写入标签失败，文件已删除：" + err.Error(), downloadpolicy.ClassNetwork, true
 	}
 	if lossySource {
 		return path, "netease 仅提供有损音频，已转换并校验为 FLAC（来源仍有损：" + song.Name + "）", downloadpolicy.ClassDownload, true
@@ -836,7 +836,7 @@ func (a *App) stageNeteaseSongWithEngine(ctx context.Context, plan SearchPlan, s
 			if tagErr := a.rewriteNeteaseRecoveredPlaylistTags(enginePath, plan); tagErr != nil {
 				_ = os.Remove(enginePath)
 				primaryNote += "；网易云内置下载引擎：" + engineNote + "；恢复歌单歌手和专辑失败：" + tagErr.Error()
-				primaryClass = preferStreamFailure(primaryClass, downloadpolicy.ClassDownload)
+				primaryClass = preferStreamFailure(primaryClass, downloadpolicy.ClassNetwork)
 			} else {
 				detail := "；已恢复歌单中的分离歌手和专辑"
 				if coverErr == nil {
@@ -875,8 +875,14 @@ func (a *App) stageNeteaseSongWithEngine(ctx context.Context, plan SearchPlan, s
 	if len(alternates) == 0 {
 		return "", primaryNote + "；没有找到曲名、歌手和时长都匹配的安全替代录音", primaryClass, true
 	}
+	const maxAlternateDownloadAttempts = 6
+	attempts := 0
 	notes := make([]string, 0, len(alternates))
 	for _, alternate := range alternates {
+		if ctx.Err() != nil || attempts >= maxAlternateDownloadAttempts {
+			break
+		}
+		attempts++
 		if recovered, recoveredNote, _, _ := a.stageNeteaseSong(ctx, plan, &alternate); recovered != "" {
 			if err := a.finalizeNeteaseAlternate(ctx, recovered, plan, &alternate, song, song.DurationMS); err != nil {
 				_ = os.Remove(recovered)
@@ -887,6 +893,10 @@ func (a *App) stageNeteaseSongWithEngine(ctx context.Context, plan SearchPlan, s
 		} else {
 			notes = append(notes, "ID "+strconv.FormatInt(alternate.ID, 10)+"："+recoveredNote)
 		}
+		if ctx.Err() != nil || attempts >= maxAlternateDownloadAttempts {
+			break
+		}
+		attempts++
 		exact := &streamSong{
 			ID: strconv.FormatInt(alternate.ID, 10), Source: "netease", Name: alternate.Name,
 			Artist: strings.Join(alternate.Artists, " / "), Album: alternate.Album, Duration: (alternate.DurationMS + 500) / 1000,

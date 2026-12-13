@@ -113,6 +113,24 @@ func (c *Catalogue) groupDecision(now time.Time, key string, items []Item, index
 	if cached, ok, err := c.read(key, now); err != nil {
 		return Result{}, false, err
 	} else if ok {
+		if cached.Status == "ready" {
+			// 缓存命中时仍需校验本次观测的一致性与发行匹配，防止用旧 ReleaseID 确认冲突发行。
+			first := items[indexes[0]].Observation
+			for _, index := range indexes[1:] {
+				if !sameObservation(first, items[index].Observation) {
+					return Result{Status: "conflict", Reason: "mixed_observations"}, false, nil
+				}
+			}
+			if first != nil {
+				obsDecision := observationLevel(items[indexes[0]].Query, first)
+				if obsDecision.Status != "ready" {
+					return obsDecision, false, nil
+				}
+				if cached.ReleaseID != "" && obsDecision.ReleaseID != "" && obsDecision.ReleaseID != cached.ReleaseID {
+					return Result{Status: "conflict", Reason: "release_mismatch"}, false, nil
+				}
+			}
+		}
 		return cached, true, nil
 	}
 	if c.halt || c.spent >= c.Budget {
@@ -155,7 +173,13 @@ func applyTrack(base Result, item Item) Result {
 	if base.Status != "ready" {
 		return base
 	}
-	if item.Observation == nil || !trackMatches(item.Query, *item.Observation) {
+	if item.Observation == nil {
+		return Result{Status: "unresolved", Reason: "track_not_on_release"}
+	}
+	if base.ReleaseID != "" && item.Observation.ReleaseID != "" && item.Observation.ReleaseID != base.ReleaseID {
+		return Result{Status: "conflict", Reason: "release_mismatch"}
+	}
+	if !trackMatches(item.Query, *item.Observation) {
 		return Result{Status: "unresolved", Reason: "track_not_on_release"}
 	}
 	return Result{Status: "confirmed", Reason: "track_release_agreed", ReleaseID: base.ReleaseID, IdentityConfirmed: true}
@@ -194,23 +218,26 @@ func (c *Catalogue) write(key string, result Result, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	var current []byte
-	var exists bool
-	err = c.engine.View(func(v *dataengine.View) error {
-		raw, ok, err := v.Get(cacheKey(key))
-		current, exists = raw, ok
-		return err
-	})
-	if err != nil {
-		return err
+	for range 4 {
+		var current []byte
+		var exists bool
+		err = c.engine.View(func(v *dataengine.View) error {
+			raw, ok, err := v.Get(cacheKey(key))
+			current, exists = raw, ok
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		condition := dataengine.Condition{Key: cacheKey(key), Absent: !exists, Value: current}
+		applied, err := c.engine.CompareAndSwap([]dataengine.Condition{condition}, []dataengine.Mutation{{Key: cacheKey(key), Value: payload}})
+		if err != nil {
+			return err
+		}
+		if applied {
+			return nil
+		}
 	}
-	condition := dataengine.Condition{Key: cacheKey(key), Absent: !exists, Value: current}
-	applied, err := c.engine.CompareAndSwap([]dataengine.Condition{condition}, []dataengine.Mutation{{Key: cacheKey(key), Value: payload}})
-	if err != nil {
-		return err
-	}
-	if !applied {
-		return dataengine.ErrInvalidRequest
-	}
+	// 并发填充同一缓存键时 CAS 竞争失败属于正常现象，不应让整次 identify 返回 502。
 	return nil
 }

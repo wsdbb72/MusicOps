@@ -244,7 +244,7 @@ func (a *App) stageConfiguredStreamSong(ctx context.Context, base, source string
 		// the background quality upgrade can replace it later.
 		converted, convErr := a.transcodeEngineAudio(ctx, body, source, plan)
 		if convErr != nil {
-			return "", source + " 返回的是有损音频，转 FLAC 失败：" + convErr.Error(), downloadpolicy.ClassRateLimited
+			return "", source + " 返回的是有损音频，转 FLAC 失败：" + convErr.Error(), downloadpolicy.ClassNetwork
 		}
 		body = converted
 		lossySource = true
@@ -263,7 +263,7 @@ func (a *App) stageConfiguredStreamSong(ctx context.Context, base, source string
 		return "", source + " 校验通过但没有写入", downloadpolicy.ClassNoResult
 	}
 	if err := os.MkdirAll(a.workPath("incoming"), 0o700); err != nil {
-		return "", source + " 校验通过但没有写入：" + err.Error(), downloadpolicy.ClassRateLimited
+		return "", source + " 校验通过但没有写入：" + err.Error(), downloadpolicy.ClassNetwork
 	}
 	dir, err := resolveInDir(a.workDir(), "incoming")
 	if err != nil {
@@ -272,11 +272,11 @@ func (a *App) stageConfiguredStreamSong(ctx context.Context, base, source string
 	path := filepath.Join(dir, name)
 	release, cacheErr := a.reserveAudioCache(dir, 2*int64(len(body))+65536)
 	if cacheErr != nil {
-		return "", cacheErr.Error(), downloadpolicy.ClassRateLimited
+		return "", cacheErr.Error(), downloadpolicy.ClassNetwork
 	}
 	defer release()
 	if err := os.WriteFile(path, body, 0o600); err != nil {
-		return "", source + " 校验通过但没有写入：" + err.Error(), downloadpolicy.ClassRateLimited
+		return "", source + " 校验通过但没有写入：" + err.Error(), downloadpolicy.ClassNetwork
 	}
 	// The identity the engine reported is written into the file: ffmpeg's own
 	// output carries no tags, and the pipeline reads the album from them.
@@ -292,7 +292,7 @@ func (a *App) stageConfiguredStreamSong(ctx context.Context, base, source string
 	}
 	if err := flactags.Write(path, tags); err != nil {
 		_ = os.Remove(path)
-		return "", source + " 校验通过但标签写入失败：" + err.Error(), downloadpolicy.ClassRateLimited
+		return "", source + " 校验通过但标签写入失败：" + err.Error(), downloadpolicy.ClassNetwork
 	}
 	note := source + " 音频已通过校验并保存，尚未入库"
 	if lossySource {

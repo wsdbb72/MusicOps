@@ -250,7 +250,10 @@ func checkSmokeReport(path, version string) error {
 	if !report.Passed {
 		return fmt.Errorf("smoke report did not pass: %s", report.Error)
 	}
-	if version != "" && report.Version != "" && report.Version != version {
+	if len(report.Checks) == 0 {
+		return errors.New("smoke report has no checks")
+	}
+	if version != "" && report.Version != version {
 		return fmt.Errorf("smoke report version %q, want %q", report.Version, version)
 	}
 	for name, ok := range report.Checks {

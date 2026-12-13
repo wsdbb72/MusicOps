@@ -410,13 +410,19 @@ func encodeM3U(name string, tracks []playlistTrack) []byte {
 		if track.Album != "" {
 			b.WriteString("#MUSICOPS-ALBUM:" + oneLine(track.Album) + "\n")
 		}
+		artistLine := oneLine(track.Artist)
+		titleLine := oneLine(track.Title)
+		if (artistLine == "" && strings.Contains(titleLine, " - ")) || strings.Contains(artistLine, " - ") {
+			b.WriteString("#MUSICOPS-ARTIST:" + artistLine + "\n")
+			b.WriteString("#MUSICOPS-TITLE:" + titleLine + "\n")
+		}
 		duration := track.Duration
 		if duration == "" {
 			duration = "0"
 		}
-		description := oneLine(track.Title)
-		if track.Artist != "" {
-			description = oneLine(track.Artist) + " - " + description
+		description := titleLine
+		if artistLine != "" {
+			description = artistLine + " - " + description
 		}
 		b.WriteString("#EXTINF:" + oneLine(duration) + "," + description + "\n")
 		b.WriteString(".\n")

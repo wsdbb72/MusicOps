@@ -528,7 +528,13 @@ func ConvertFile(src, dst string, fillFromPath bool) (Result, error) {
 		}
 		return Result{}, refuse("CONFLICT", "目标 FLAC 已存在且内容不同，没有覆盖")
 	}
-	temp := dst + ".partial"
+	// 使用唯一临时文件名，避免并发转换同一目标时互相删除对方的 .partial 临时文件。
+	tempFile, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".*.partial")
+	if err != nil {
+		return Result{}, err
+	}
+	temp := tempFile.Name()
+	_ = tempFile.Close()
 	_ = os.Remove(temp)
 	defer os.Remove(temp)
 	sum, err := writeFLAC(src, temp, info, tags)
@@ -539,8 +545,14 @@ func ConvertFile(src, dst string, fillFromPath bool) (Result, error) {
 		return Result{}, err
 	}
 	if err := os.Rename(temp, dst); err != nil {
+		if same, cmpErr := samePCM(src, dst); cmpErr == nil && same {
+			_ = os.Remove(dst + ".partial")
+			return Result{MD5: sum.md5, PCMSHA256: sum.sha, Channels: info.Channels, Bits: info.Bits, Rate: info.Rate, Samples: info.Samples, TagSource: tags.Source, Replayed: true}, nil
+		}
 		return Result{}, err
 	}
+	// 目标文件已原子落盘，顺手清理历史版本可能遗留的固定 .partial 文件。
+	_ = os.Remove(dst + ".partial")
 	if st, err := os.Stat(src); err == nil {
 		_ = os.Chtimes(dst, st.ModTime(), st.ModTime())
 	}
@@ -771,19 +783,6 @@ func writeFLAC(src, dst string, info Info, tags Tags) (digests, error) {
 	if err := out.Close(); err != nil {
 		return digests{}, err
 	}
-	if len(tags.Cover) > 0 {
-		body, err := os.ReadFile(dst)
-		if err != nil {
-			return digests{}, err
-		}
-		updated, err := embedCover(body, tags.Cover, tags.CoverMIME)
-		if err != nil {
-			return digests{}, err
-		}
-		if err := os.WriteFile(dst, updated, 0o600); err != nil {
-			return digests{}, err
-		}
-	}
 	ok = true
 	return digests{md5: hex.EncodeToString(md.Sum(nil)), sha: hex.EncodeToString(sh.Sum(nil))}, nil
 }
@@ -854,20 +853,47 @@ func streamPCM(file *os.File, info Info, fn func([]byte) error) error {
 
 func writeMetadata(w io.Writer, info Info, tags Tags, minBlock, maxBlock, minFrame, maxFrame int, md5sum []byte) error {
 	comment := vorbisComment(tags)
+	var picture []byte
+	if len(tags.Cover) > 0 {
+		mime, err := resolveCoverMIME(tags.Cover, tags.CoverMIME)
+		if err != nil {
+			return err
+		}
+		picture = picturePayload(mime, tags.Cover)
+	}
 	if _, err := w.Write([]byte("fLaC")); err != nil {
 		return err
 	}
 	stream := streamInfo(info, minBlock, maxBlock, minFrame, maxFrame, md5sum)
-	last := len(comment) == 0
-	if err := writeBlock(w, 0, stream, last); err != nil {
+	hasComment := len(comment) > 0
+	hasPicture := len(picture) > 0
+	if err := writeBlock(w, 0, stream, !hasComment && !hasPicture); err != nil {
 		return err
 	}
-	if len(comment) > 0 {
-		if err := writeBlock(w, 4, comment, true); err != nil {
+	if hasComment {
+		if err := writeBlock(w, 4, comment, !hasPicture); err != nil {
+			return err
+		}
+	}
+	if hasPicture {
+		if err := writeBlock(w, 6, picture, true); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func resolveCoverMIME(image []byte, mime string) (string, error) {
+	if mime != "" {
+		return mime, nil
+	}
+	if len(image) >= 2 && image[0] == 0xff && image[1] == 0xd8 {
+		return "image/jpeg", nil
+	}
+	if len(image) >= 8 && string(image[:8]) == "\x89PNG\r\n\x1a\n" {
+		return "image/png", nil
+	}
+	return "", refuse("BAD_WAV", "WAV 内嵌封面不是 JPEG 或 PNG，没有转换")
 }
 
 func streamInfo(info Info, minBlock, maxBlock, minFrame, maxFrame int, sum []byte) []byte {

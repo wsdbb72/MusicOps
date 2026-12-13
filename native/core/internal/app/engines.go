@@ -41,12 +41,25 @@ const (
 // engineProcess is one running managed engine.
 type engineProcess struct {
 	cmd    *exec.Cmd
+	exited chan struct{}
 	base   string
 	token  string
 	state  string
 	note   string
 	proxy  string
 	active int
+}
+
+func (p *engineProcess) hasExited() bool {
+	if p == nil || p.exited == nil {
+		return true
+	}
+	select {
+	case <-p.exited:
+		return true
+	default:
+		return false
+	}
 }
 
 // servicesRoot is the directory the installer put the engines in. A test or a
@@ -106,7 +119,7 @@ func (a *App) ensureEngine(name engineName) (string, string, error) {
 		a.engines = map[engineName]*engineProcess{}
 	}
 	if running := a.engines[name]; running != nil && running.cmd != nil && running.cmd.Process != nil {
-		if running.cmd.ProcessState == nil {
+		if !running.hasExited() {
 			current, _ := netproxy.Current()
 			if name != engineStreaming || running.proxy == current {
 				return running.base, running.token, nil
@@ -117,7 +130,7 @@ func (a *App) ensureEngine(name engineName) (string, string, error) {
 				return running.base, running.token, nil
 			}
 			delete(a.engines, name)
-			_ = running.cmd.Process.Kill()
+			_ = killManagedProcess(running.cmd.Process)
 		} else {
 			delete(a.engines, name)
 		}
@@ -170,6 +183,10 @@ func (a *App) ensureEngine(name engineName) (string, string, error) {
 		cmd.Env = append(cmd.Env, "MUSIC_DL_FFMPEG="+filepath.Join(tools, "ffmpeg.exe"), "MUSIC_DL_FFPROBE="+filepath.Join(tools, "ffprobe.exe"))
 	}
 	prepareSolverCommand(cmd)
+	configureManagedCommand(cmd)
+	if a.isEngineStopping() {
+		return "", "", errors.New("应用正在关闭，已取消启动内置服务")
+	}
 	if err := prepareManagedChild(); err != nil {
 		return "", "", fmt.Errorf("无法建立内置服务崩溃清理组：%w", err)
 	}
@@ -177,7 +194,7 @@ func (a *App) ensureEngine(name engineName) (string, string, error) {
 		return "", "", err
 	}
 	if err := attachManagedChild(cmd.Process); err != nil {
-		_ = cmd.Process.Kill()
+		_ = killManagedProcess(cmd.Process)
 		return "", "", fmt.Errorf("无法托管内置服务进程：%w", err)
 	}
 	base := "http://127.0.0.1:" + fmt.Sprint(port)
@@ -185,47 +202,106 @@ func (a *App) ensureEngine(name engineName) (string, string, error) {
 		base += "/music"
 	}
 	proxy, _ := netproxy.Current()
-	entry := &engineProcess{cmd: cmd, base: base, token: token, state: "starting", proxy: proxy}
+	exited := make(chan struct{})
+	entry := &engineProcess{cmd: cmd, exited: exited, base: base, token: token, state: "starting", proxy: proxy}
 	a.engines[name] = entry
-	// Reap the child so a stopped engine does not linger as a zombie.
-	go func() { _ = cmd.Wait() }()
+	// Reap the child and signal entry.exited so callers never read cmd.ProcessState
+	// concurrently with cmd.Wait().
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
 
 	deadline := time.Now().Add(120 * time.Second)
 	if name == engineStreaming {
 		deadline = time.Now().Add(60 * time.Second)
 	}
+	stopCh := a.engineStopSignal()
 	for time.Now().Before(deadline) {
-		if cmd.ProcessState != nil {
+		if entry.hasExited() {
 			entry.state, entry.note = "failed", "启动后立即退出"
 			return "", "", errors.New("内置服务启动失败：" + string(name))
+		}
+		if a.isEngineStopping() {
+			entry.state, entry.note = "stopped", "应用关闭中止启动"
+			delete(a.engines, name)
+			_ = killManagedProcess(cmd.Process)
+			return "", "", errors.New("应用正在关闭，已中止内置服务启动")
 		}
 		if engineHealthy(base, token) {
 			entry.state = "ready"
 			return base, token, nil
 		}
-		time.Sleep(500 * time.Millisecond)
+		timer := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-exited:
+			timer.Stop()
+		case <-stopCh:
+			timer.Stop()
+		case <-timer.C:
+		}
 	}
 	entry.state, entry.note = "failed", "等待健康检查超时"
 	return "", "", errors.New("内置服务没有在预期时间内就绪：" + string(name))
 }
 
+func (a *App) engineStopSignal() <-chan struct{} {
+	a.mu.Lock()
+	ch := a.engineStopCh
+	a.mu.Unlock()
+	return ch
+}
+
+func (a *App) isEngineStopping() bool {
+	a.mu.Lock()
+	stopping := a.engineStopping
+	ch := a.engineStopCh
+	a.mu.Unlock()
+	if stopping {
+		return true
+	}
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
 // engineHealthy probes the health endpoint with the service token.
 func engineHealthy(base, token string) bool {
+	// 引擎令牌只能发往本机回环地址，禁止任何非回环探测或跟随重定向导致令牌外泄。
+	if !loopbackURL(base) {
+		return false
+	}
 	path := "/health"
 	if strings.HasSuffix(base, "/music") {
 		path = "/healthz"
 	}
-	request, err := http.NewRequest(http.MethodGet, base+path, nil)
+	target := base + path
+	if !loopbackURL(target) {
+		return false
+	}
+	request, err := http.NewRequest(http.MethodGet, target, nil)
 	if err != nil {
 		return false
 	}
 	request.Header.Set(engineTokenHeader, token)
-	client := &http.Client{Timeout: 3 * time.Second}
+	client := &http.Client{
+		Timeout: 3 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		return false
 	}
 	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 	return response.StatusCode == http.StatusOK
 }
 
@@ -284,7 +360,7 @@ func (a *App) beginEngineRequest(base string) func() {
 
 func killEngineProcess(entry *engineProcess) {
 	if entry != nil && entry.cmd != nil && entry.cmd.Process != nil {
-		_ = entry.cmd.Process.Kill()
+		_ = killManagedProcess(entry.cmd.Process)
 	}
 }
 
@@ -298,9 +374,7 @@ func (a *App) stopEngines() {
 	}
 	a.engineMu.Unlock()
 	for _, entry := range entries {
-		if entry != nil && entry.cmd != nil && entry.cmd.Process != nil {
-			_ = entry.cmd.Process.Kill()
-		}
+		killEngineProcess(entry)
 	}
 }
 

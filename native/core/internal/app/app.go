@@ -134,8 +134,14 @@ type App struct {
 	launchSolver func(exe string) *exec.Cmd
 	// engines are the bundled services this app started (go-music-dl,
 	// FlareSolverr). engineMu guards the map and the start sequence.
-	engineMu sync.Mutex
-	engines  map[engineName]*engineProcess
+	engineMu       sync.Mutex
+	engines        map[engineName]*engineProcess
+	engineStopCh   chan struct{}
+	engineStopping bool
+	// librarySettingsMu guards the last successfully loaded/saved library settings
+	// so transient store read errors do not silently fall back to the default dir.
+	librarySettingsMu     sync.RWMutex
+	cachedLibrarySettings *librarySettings
 	// Roon extension state: one socket, the zone snapshot the page shows, and
 	// the token Roon returned so a reconnect does not ask for approval again.
 	roonMu     sync.Mutex
@@ -336,7 +342,10 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 	app.startBackground("library-automation", func() { app.runLibraryAutomationScheduler(stopLibraryAuto) })
 	// A managed solver is started once, in the background: a slow browser
 	// start must not delay the UI, and the settings page reports the state.
-	go app.autoStartSolver()
+	// Tracked in a.background so Close() waits for it and never races engineMu
+	// or leaks a child process started during shutdown.
+	app.engineStopCh = make(chan struct{})
+	app.startBackground("auto-start-solver", func() { app.autoStartSolver() })
 	// MusicOps is a Roon extension: with a stored token it rejoins on its own,
 	// which is also what keeps it visible in Roon's Extensions list.
 	app.startRoonSupervisor()
@@ -433,11 +442,19 @@ func (a *App) Close() error {
 	stopReconcile := a.stopReconcile
 	stopAutoReview := a.stopAutoReview
 	stopLibraryAuto := a.stopLibraryAuto
+	var engineStopCh chan struct{}
+	if !a.engineStopping {
+		a.engineStopping = true
+		engineStopCh = a.engineStopCh
+	}
 	a.stopSubs = nil
 	a.stopReconcile = nil
 	a.stopAutoReview = nil
 	a.stopLibraryAuto = nil
 	a.mu.Unlock()
+	if engineStopCh != nil {
+		close(engineStopCh)
+	}
 	if stop != nil {
 		close(stop)
 	}
@@ -458,6 +475,7 @@ func (a *App) Close() error {
 		cancelWait()
 	}
 
+	var shutdownErr error
 	backgroundDone := make(chan struct{})
 	go func() {
 		a.background.Wait()
@@ -468,17 +486,16 @@ func (a *App) Close() error {
 	select {
 	case <-backgroundDone:
 	case <-backgroundCtx.Done():
-		return fmt.Errorf("%w: background tasks still running: %v", scheduler.ErrShutdownPending, a.backgroundSnapshot())
+		// 后台等待超时后仍需继续停止执行器与托管子进程，避免孤儿进程和资源泄漏。
+		shutdownErr = fmt.Errorf("%w: background tasks still running: %v", scheduler.ErrShutdownPending, a.backgroundSnapshot())
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	runnerStopped := true
 	if a.runner != nil {
 		if err := a.runner.Stop(ctx); err != nil {
-			// A timed-out executor still owns the Pebble store. Closing it
-			// underneath that goroutine turns an orderly shutdown into corrupt
-			// task writes; the process exit is safer, and startup recovery will
-			// reconcile the durable owner on the next launch.
-			return err
+			runnerStopped = false
+			shutdownErr = errors.Join(shutdownErr, err)
 		}
 	}
 	// Helper processes stay alive until every executor has stopped using them.
@@ -487,7 +504,17 @@ func (a *App) Close() error {
 	a.stopManagedSolver()
 	a.stopEngines()
 	a.closeRoon()
-	return a.engine.Close()
+	if !runnerStopped {
+		// A timed-out executor still owns the Pebble store. Closing it
+		// underneath that goroutine turns an orderly shutdown into corrupt
+		// task writes; the process exit is safer, and startup recovery will
+		// reconcile the durable owner on the next launch.
+		return shutdownErr
+	}
+	if err := a.engine.Close(); err != nil {
+		return errors.Join(shutdownErr, err)
+	}
+	return shutdownErr
 }
 
 func (a *App) remember(jobID, cookie string) {

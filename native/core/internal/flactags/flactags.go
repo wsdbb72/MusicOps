@@ -268,26 +268,31 @@ func WriteTo(src, dst string, tags Tags) error {
 			return fmt.Errorf("flactags: stat destination %s: %w", dst, err)
 		}
 	}
-	data, err := os.ReadFile(src)
+	srcFile, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("flactags: read %s: %w", src, err)
 	}
-	out, err := WriteBytes(data, tags)
+	closed := false
+	defer func() {
+		if !closed {
+			_ = srcFile.Close()
+		}
+	}()
+	pf, err := parseFLACStream(srcFile)
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(dst, out, src)
+	header, err := buildRewrittenHeader(pf, tags)
+	if err != nil {
+		return err
+	}
+	return writeStreamAtomic(dst, header, srcFile, func() error {
+		closed = true
+		return srcFile.Close()
+	}, src)
 }
 
-// WriteBytes returns a copy of the FLAC file in data with its tags replaced
-// by tags. Every non-comment metadata block and every audio byte is
-// reproduced verbatim; only the VORBIS_COMMENT block changes (it is
-// replaced in place, or inserted directly after STREAMINFO when absent).
-func WriteBytes(data []byte, tags Tags) ([]byte, error) {
-	pf, err := parseFLAC(data)
-	if err != nil {
-		return nil, err
-	}
+func buildRewrittenHeader(pf *parsedFile, tags Tags) ([]byte, error) {
 	entries, err := buildEntries(pf.entries, tags)
 	if err != nil {
 		return nil, err
@@ -303,18 +308,22 @@ func WriteBytes(data []byte, tags Tags) ([]byte, error) {
 
 	comment := block{typ: blockVorbisComment, data: payload}
 	blocks := make([]block, 0, len(pf.blocks)+1)
+	total := len(pf.prefix) + len(flacMagic)
 	for i, b := range pf.blocks {
 		if i == pf.commentIdx {
 			continue // drop the old comment block; the new one is inserted below
 		}
 		blocks = append(blocks, b)
+		total += 4 + len(b.data)
 		if i == 0 {
 			// STREAMINFO is always block 0; the comment block goes right after it.
 			blocks = append(blocks, comment)
+			total += 4 + len(comment.data)
 		}
 	}
 
 	var out bytes.Buffer
+	out.Grow(total)
 	out.Write(pf.prefix)
 	out.WriteString(flacMagic)
 	for i, b := range blocks {
@@ -324,8 +333,162 @@ func WriteBytes(data []byte, tags Tags) ([]byte, error) {
 		}
 		out.Write(b.data)
 	}
-	out.Write(pf.audio)
 	return out.Bytes(), nil
+}
+
+// WriteBytes returns a copy of the FLAC file in data with its tags replaced
+// by tags. Every non-comment metadata block and every audio byte is
+// reproduced verbatim; only the VORBIS_COMMENT block changes (it is
+// replaced in place, or inserted directly after STREAMINFO when absent).
+func WriteBytes(data []byte, tags Tags) ([]byte, error) {
+	pf, err := parseFLAC(data)
+	if err != nil {
+		return nil, err
+	}
+	header, err := buildRewrittenHeader(pf, tags)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, len(header)+len(pf.audio))
+	copy(out, header)
+	copy(out[len(header):], pf.audio)
+	return out, nil
+}
+
+func parseFLACStream(r io.Reader) (*parsedFile, error) {
+	var head [4]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil {
+		return nil, errors.New("flactags: not a FLAC file (missing fLaC magic)")
+	}
+	pf := &parsedFile{commentIdx: -1}
+	if string(head[:]) != flacMagic {
+		if string(head[:3]) != "ID3" {
+			return nil, errors.New("flactags: not a FLAC file (missing fLaC magic)")
+		}
+		var id3Head [10]byte
+		copy(id3Head[:4], head[:])
+		if _, err := io.ReadFull(r, id3Head[4:]); err != nil {
+			return nil, errors.New("flactags: invalid ID3v2 header")
+		}
+		total, ok := id3v2Size(id3Head[:])
+		if !ok {
+			return nil, errors.New("flactags: invalid ID3v2 header")
+		}
+		if id3Head[5]&0x10 != 0 {
+			total += 10
+		}
+		if total < 10 {
+			return nil, errors.New("flactags: ID3v2 prefix contains no complete FLAC stream")
+		}
+		prefix := make([]byte, total)
+		copy(prefix[:10], id3Head[:])
+		if _, err := io.ReadFull(r, prefix[10:]); err != nil {
+			return nil, errors.New("flactags: ID3v2 prefix contains no complete FLAC stream")
+		}
+		var magic [4]byte
+		if _, err := io.ReadFull(r, magic[:]); err != nil || string(magic[:]) != flacMagic {
+			return nil, errors.New("flactags: ID3v2 prefix contains no complete FLAC stream")
+		}
+		pf.prefix = prefix
+	}
+	terminated := false
+	for !terminated {
+		var hdr [4]byte
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			if errors.Is(err, io.EOF) && len(pf.blocks) == 0 {
+				break
+			}
+			return nil, errors.New("flactags: truncated metadata block header")
+		}
+		header := hdr[0]
+		last := header&0x80 != 0
+		typ := header & 0x7f
+		length := int(hdr[1])<<16 | int(hdr[2])<<8 | int(hdr[3])
+		if typ == blockInvalid || (typ >= blockReservedMin && typ <= blockReservedMax) {
+			return nil, fmt.Errorf("flactags: invalid or reserved metadata block type %d", typ)
+		}
+		payload := make([]byte, length)
+		if _, err := io.ReadFull(r, payload); err != nil {
+			return nil, fmt.Errorf("flactags: truncated metadata block type %d (need %d bytes)", typ, length)
+		}
+		if len(pf.blocks) == 0 && typ != blockStreamInfo {
+			return nil, fmt.Errorf("flactags: first metadata block is type %d, want STREAMINFO (0)", typ)
+		}
+		if typ == blockStreamInfo {
+			if length != streamInfoSize {
+				return nil, fmt.Errorf("flactags: STREAMINFO block is %d bytes, want %d", length, streamInfoSize)
+			}
+			si, err := decodeStreamInfo(payload)
+			if err != nil {
+				return nil, err
+			}
+			pf.streamInfo = si
+		}
+		if typ == blockVorbisComment {
+			if pf.commentIdx >= 0 {
+				return nil, errors.New("flactags: duplicate VORBIS_COMMENT block")
+			}
+			pf.commentIdx = len(pf.blocks)
+			vendor, entries, err := DecodeVorbisComment(payload)
+			if err != nil {
+				return nil, fmt.Errorf("flactags: invalid VORBIS_COMMENT block: %w", err)
+			}
+			pf.vendor = vendor
+			pf.entries = entries
+		}
+		pf.blocks = append(pf.blocks, block{typ: typ, data: payload})
+		if last {
+			terminated = true
+		}
+	}
+	if !terminated || len(pf.blocks) == 0 {
+		return nil, errors.New("flactags: metadata block chain did not terminate")
+	}
+	return pf, nil
+}
+
+func writeStreamAtomic(dst string, header []byte, audio io.Reader, closeSrc func() error, src string) error {
+	dir := filepath.Dir(dst)
+	perm := os.FileMode(0644)
+	if src != "" {
+		if fi, err := os.Stat(src); err == nil {
+			perm = fi.Mode().Perm()
+		}
+	}
+	tmp, err := os.CreateTemp(dir, ".flactags-*")
+	if err != nil {
+		return fmt.Errorf("flactags: create temp file in %s: %w", dir, err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		return fmt.Errorf("flactags: chmod temp file: %w", err)
+	}
+	if _, err := tmp.Write(header); err != nil {
+		tmp.Close()
+		return fmt.Errorf("flactags: write temp file: %w", err)
+	}
+	if _, err := io.Copy(tmp, audio); err != nil {
+		tmp.Close()
+		return fmt.Errorf("flactags: copy audio stream: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("flactags: sync temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("flactags: close temp file: %w", err)
+	}
+	if closeSrc != nil {
+		if err := closeSrc(); err != nil {
+			return fmt.Errorf("flactags: close source file: %w", err)
+		}
+	}
+	if err := renameFileWithRetry(tmpName, dst); err != nil {
+		return fmt.Errorf("flactags: rename temp file to %s: %w", dst, err)
+	}
+	return nil
 }
 
 func id3v2Size(header []byte) (int, bool) {

@@ -10,14 +10,16 @@ import (
 //go:embed assets/musicops.png
 var trayIconPNG []byte
 
-// TrayActions are the four tray menu operations. The shell wires them to
+// TrayActions are the desktop menu operations. The shell wires them to
 // the Wails runtime (show window, open in browser, check for updates,
-// quit); tests supply fakes.
+// toggle login autostart, quit); tests supply fakes.
 type TrayActions struct {
-	Show          func()
-	OpenInBrowser func()
-	CheckUpdates  func()
-	Quit          func()
+	Show             func()
+	OpenInBrowser    func()
+	CheckUpdates     func()
+	AutostartEnabled func() bool
+	ToggleAutostart  func(enabled bool)
+	Quit             func()
 }
 
 // BuildTrayMenu builds the system tray menu: show window / open in browser
@@ -61,4 +63,49 @@ func BuildTrayMenu(actions TrayActions) *menu.TrayMenu {
 		Tooltip: "MusicOps",
 		Menu:    m,
 	}
+}
+
+// BuildAppMenu builds the native macOS application menu bar so macOS users
+// have reachable entries for Check Updates, Open in Browser, and Launch at
+// Login (autostart) without relying on a Windows-only tray icon.
+func BuildAppMenu(actions TrayActions) *menu.Menu {
+	appMenu := menu.NewMenu()
+	appMenu.Append(menu.AppMenu())
+
+	ops := appMenu.AddSubmenu("操作")
+	ops.AddText("显示窗口", nil, func(*menu.CallbackData) {
+		if actions.Show != nil {
+			actions.Show()
+		}
+	})
+	ops.AddText("在浏览器中打开", nil, func(*menu.CallbackData) {
+		if actions.OpenInBrowser != nil {
+			actions.OpenInBrowser()
+		}
+	})
+	ops.AddText("检查更新", nil, func(*menu.CallbackData) {
+		if actions.CheckUpdates != nil {
+			actions.CheckUpdates()
+		}
+	})
+	if actions.ToggleAutostart != nil {
+		checked := false
+		if actions.AutostartEnabled != nil {
+			checked = actions.AutostartEnabled()
+		}
+		ops.AddCheckbox("开机自动启动", checked, nil, func(cd *menu.CallbackData) {
+			if cd != nil && cd.MenuItem != nil {
+				actions.ToggleAutostart(cd.MenuItem.Checked)
+			}
+		})
+	}
+	ops.AddSeparator()
+	ops.AddText("退出", nil, func(*menu.CallbackData) {
+		if actions.Quit != nil {
+			actions.Quit()
+		}
+	})
+
+	appMenu.Append(menu.EditMenu())
+	return appMenu
 }

@@ -205,7 +205,17 @@ func Run(ctx context.Context, cfg Config) Report {
 	}
 	if err := r.runLive(); err != nil {
 		// runLive records the failing check itself; a setup error that
-		// prevented the live phase is reported here.
+		// prevented the live phase is reported here and must fail the gate.
+		hasFailingCheck := false
+		for _, ok := range r.report.Checks {
+			if !ok {
+				hasFailingCheck = true
+				break
+			}
+		}
+		if !hasFailingCheck {
+			r.report.Checks["live_run"] = false
+		}
 		if r.report.Error == "" {
 			r.report.Error = err.Error()
 		}
@@ -215,7 +225,7 @@ func Run(ctx context.Context, cfg Config) Report {
 }
 
 func (r *runner) finish() {
-	r.report.Passed = len(r.report.Checks) > 0
+	r.report.Passed = len(r.report.Checks) > 0 && r.report.Error == ""
 	for _, ok := range r.report.Checks {
 		if !ok {
 			r.report.Passed = false

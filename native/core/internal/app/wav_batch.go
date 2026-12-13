@@ -225,19 +225,27 @@ func (a *App) transcodeBatch(w http.ResponseWriter, r *http.Request) {
 		batchID = "batch" + strconvHex(a.now().UnixNano())
 	}
 	var taskIDs []string
+	cancelQueued := func() {
+		for _, taskID := range taskIDs {
+			_, _ = a.tasks.Control("cancel-"+taskID, taskID, "cancel", a.now().UnixNano())
+		}
+	}
 	for i, path := range paths {
 		requestID := batchID + "-" + strconvHex(int64(i + 1))[12:]
 		if !validTranscodeID(requestID) {
+			cancelQueued()
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 			return
 		}
 		encoded, err := json.Marshal(transcodePayload{RequestID: requestID, Source: path, Format: "flac"})
 		if err != nil {
+			cancelQueued()
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "TRANSCODE_UNAVAILABLE"})
 			return
 		}
 		taskID := "transcode:" + requestID
 		if _, err := a.tasks.Enqueue("enqueue-"+requestID, taskrepo.Spec{ID: taskID, Command: transcodeCommand, Lane: "transcode", Priority: 1, CreatedNS: a.now().UnixNano()}, encoded); err != nil {
+			cancelQueued()
 			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "TRANSCODE_CONFLICT", "error": "有文件已经在转换", "downloaded": false})
 			return
 		}
@@ -250,9 +258,7 @@ func (a *App) transcodeBatch(w http.ResponseWriter, r *http.Request) {
 		// transcode recycles or deletes its source, so tasks that lost their
 		// record must not run: cancel every queued task of the batch instead
 		// of leaving unowned destructive work behind.
-		for _, taskID := range taskIDs {
-			_, _ = a.tasks.Control("cancel-"+taskID, taskID, "cancel", a.now().UnixNano())
-		}
+		cancelQueued()
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "TRANSCODE_UNAVAILABLE"})
 		return
 	}

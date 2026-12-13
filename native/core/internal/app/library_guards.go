@@ -104,13 +104,19 @@ func guardKey(dir string) string {
 }
 
 // guardFor returns the saved guard for one album directory.
+// 读取失败时按 fail-closed 处理：保护全部已知字段并抑制自动去重，
+// 防止设置不可读时自动写入静默覆盖用户已锁定的字段。
 func (a *App) guardFor(dir string) albumGuard {
 	if strings.TrimSpace(dir) == "" {
 		return albumGuard{}
 	}
 	doc, err := a.loadGuards()
 	if err != nil {
-		return albumGuard{}
+		return albumGuard{
+			Dir:        dir,
+			Fields:     append([]string(nil), guardFields...),
+			Suppressed: true,
+		}
 	}
 	return doc.Albums[guardKey(dir)]
 }

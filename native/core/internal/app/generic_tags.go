@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/musicbrainz"
@@ -163,10 +165,52 @@ func genericMissingFields(info genericAudioInfo) map[string]bool {
 	return out
 }
 
+type genericPathLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	genericTagPathLocksMu sync.Mutex
+	genericTagPathLocks   = map[string]*genericPathLockEntry{}
+)
+
+// lockGenericTagPath 对同一目标音频路径串行化标签读-改-写，避免并发刮削互相覆盖。
+func lockGenericTagPath(path string) func() {
+	key := filepath.Clean(path)
+	if abs, err := filepath.Abs(key); err == nil {
+		key = filepath.Clean(abs)
+	}
+	if runtime.GOOS == "windows" {
+		key = strings.ToLower(key)
+	}
+	genericTagPathLocksMu.Lock()
+	entry := genericTagPathLocks[key]
+	if entry == nil {
+		entry = &genericPathLockEntry{}
+		genericTagPathLocks[key] = entry
+	}
+	entry.refs++
+	genericTagPathLocksMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		genericTagPathLocksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 && genericTagPathLocks[key] == entry {
+			delete(genericTagPathLocks, key)
+		}
+		genericTagPathLocksMu.Unlock()
+	}
+}
+
 func writeGenericTags(ctx context.Context, path string, updates map[string][]string) ([]string, error) {
 	if len(updates) == 0 {
 		return nil, nil
 	}
+	unlock := lockGenericTagPath(path)
+	defer unlock()
 	beforeHash, err := genericAudioHash(ctx, path)
 	if err != nil {
 		return nil, err
@@ -358,6 +402,12 @@ func (a *App) scrapeGenericFiles(ctx context.Context, paths []string, client *mu
 			if err != nil {
 				result.Status, result.Code, result.Note = "failed", "TAG_WRITE_FAILED", err.Error()
 				continue
+			}
+			if len(written) > 0 {
+				if err := a.refreshPublishedDigests(info.Path); err != nil {
+					result.Status, result.Code, result.Note = "failed", "RELEASE_REFRESH_FAILED", "标签已写入但刷新发布摘要失败："+err.Error()
+					continue
+				}
 			}
 			result.WrittenFields = written
 			if withArtwork {

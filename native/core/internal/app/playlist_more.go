@@ -39,6 +39,10 @@ func init() {
 }
 
 func playlistPageRequest(ctx context.Context, spec remotePlatform, origin, id string, page int) (*http.Request, error) {
+	return playlistPageRequestWithToken(ctx, spec, origin, id, page, "")
+}
+
+func playlistPageRequestWithToken(ctx context.Context, spec remotePlatform, origin, id string, page int, pageToken string) (*http.Request, error) {
 	switch spec.Host {
 	case "music.163.com":
 		endpoint := origin + "/api/v3/playlist/detail?id=" + url.QueryEscape(id) + "&n=10000"
@@ -85,6 +89,9 @@ func playlistPageRequest(ctx context.Context, spec remotePlatform, origin, id st
 		values.Set("part", "snippet,contentDetails")
 		values.Set("playlistId", id)
 		values.Set("maxResults", "50")
+		if strings.TrimSpace(pageToken) != "" {
+			values.Set("pageToken", strings.TrimSpace(pageToken))
+		}
 		endpoint.RawQuery = values.Encode()
 		return http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	default:
@@ -184,7 +191,16 @@ func decodeExtraPlaylist(platform, id string, decoded map[string]any) ([]playlis
 		return rows, textField(attrs["name"]), len(rows), true, nil
 	case "youtube":
 		rows := youtubeRows(decoded["items"])
-		return rows, "YouTube 歌单", len(rows), true, nil
+		total := len(rows)
+		if pageInfo, ok := decoded["pageInfo"].(map[string]any); ok {
+			if reported := intField(pageInfo["totalResults"]); reported > total {
+				total = reported
+			}
+		}
+		if strings.TrimSpace(textField(decoded["nextPageToken"])) != "" && total <= len(rows) {
+			total = len(rows) + 1
+		}
+		return rows, "YouTube 歌单", total, true, nil
 	default:
 		return nil, "", 0, false, nil
 	}

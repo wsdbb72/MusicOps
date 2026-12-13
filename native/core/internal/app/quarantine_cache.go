@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
@@ -74,10 +75,17 @@ func quarantineTitleKeys(title string) []string {
 const quarantineActiveReferenceRetention = 6 * time.Hour
 const quarantineMoveSettleWindow = 10 * time.Minute
 
+// quarantinePruneMu serializes quarantine scans/removals independently of the
+// global audioCacheMu so slow ffprobe and directory walks never block audio
+// cache admission.
+var quarantinePruneMu sync.Mutex
+
 func (a *App) pruneSuccessfulQuarantineLocked(maxAge time.Duration, now time.Time, need int64) (int64, int, error) {
 	if a == nil || a.engine == nil || need <= 0 {
 		return 0, 0, nil
 	}
+	quarantinePruneMu.Lock()
+	defer quarantinePruneMu.Unlock()
 	trace := os.Getenv("MUSICOPS_CACHE_TRACE") == "1"
 	if maxAge < quarantinePruneMinimumAge {
 		maxAge = quarantinePruneMinimumAge

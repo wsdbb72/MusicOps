@@ -5,6 +5,7 @@ package app
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"sync"
 	"unsafe"
 
@@ -58,4 +59,13 @@ func attachManagedChild(process *os.Process) error {
 	}
 	defer windows.CloseHandle(handle)
 	return windows.AssignProcessToJobObject(managedChildJob, handle)
+}
+
+func configureManagedCommand(_ *exec.Cmd) {}
+
+func killManagedProcess(process *os.Process) error {
+	if process == nil {
+		return nil
+	}
+	return process.Kill()
 }

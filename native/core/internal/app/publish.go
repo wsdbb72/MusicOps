@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"unicode/utf8"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiopublish"
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
+	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/scheduler"
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
 )
@@ -105,8 +107,11 @@ func (a *App) publish(ctx context.Context, execution *scheduler.Execution, paylo
 // only then completes the job.
 func (a *App) publishControlled(ctx context.Context, execution *scheduler.Execution, receipt publishPayload) (scheduler.Outcome, error) {
 	result, err := audiopublish.Publish(ctx, a.engine, audiopublish.Request{
-		RequestID: receipt.RequestID, Artist: receipt.Artist, Album: receipt.Album, Title: receipt.Title,
-		Track: receipt.Track, Library: a.libraryDir(), SourceURL: receipt.SourceURL, Now: a.now(),
+		RequestID: receipt.RequestID,
+		Artist:    cleanControlledPublishName(receipt.Artist),
+		Album:     cleanControlledPublishName(receipt.Album),
+		Title:     cleanControlledPublishName(receipt.Title),
+		Track:     receipt.Track, Library: a.libraryDir(), SourceURL: receipt.SourceURL, Now: a.now(),
 	})
 	if err != nil {
 		if errors.Is(err, audiopublish.ErrConflict) {
@@ -117,6 +122,7 @@ func (a *App) publishControlled(ctx context.Context, execution *scheduler.Execut
 	// Publish already hash-checked the file after the rename; check it once
 	// more from disk so a concurrent change cannot slip through.
 	if digest, err := hashFile(result.Path); err != nil || digest != result.SHA256 {
+		_ = audiopublish.RollbackUnrecorded(a.engine, receipt.RequestID, result.Path, result.SHA256)
 		return a.failPublish(execution, receipt, "VERIFY_FAILED", "已发布文件与记录的摘要不一致")
 	}
 	// Record the placed file in the library catalogue, or the library
@@ -129,6 +135,11 @@ func (a *App) publishControlled(ctx context.Context, execution *scheduler.Execut
 		Path: result.Path, Library: a.libraryDir(),
 		Decoder: audiorelease.SystemDecoder(),
 	}); err != nil {
+		if errors.Is(err, audiorelease.ErrRejected) || errors.Is(err, dataengine.ErrInvalidRequest) {
+			// 下游库目录拒绝该音频文件时，撤回尚未登记的落盘文件与 audiopublish 私有回执，
+			// 避免后续重试永远重放被拒绝的旧文件而无法收敛。
+			_ = audiopublish.RollbackUnrecorded(a.engine, receipt.RequestID, result.Path, result.SHA256)
+		}
 		return a.failPublish(execution, receipt, "LIBRARY_RECORD_FAILED", "已发布文件未能记入库目录: "+err.Error())
 	}
 	a.invalidatePlaylistLibraryCache()
@@ -194,7 +205,8 @@ func (a *App) publishReceipts(ctx context.Context, execution *scheduler.Executio
 		evidence = append(evidence, workflow.EvidenceInput{ID: "result-" + receipt.RequestID, Kind: "catalog", Source: "local-library", SubjectID: receipt.RootID, Payload: summary, TracklistVerified: len(receipt.MissingTracks) == 0})
 	}
 	if len(receipt.MissingTracks) > 0 {
-		message = fmt.Sprintf("已部分入库并校验：%d 首；仍缺 %d 首。首个缺口：%s", len(verified), len(receipt.MissingTracks), receipt.MissingTracks[0])
+		firstMissing := truncateUTF8Bytes(receipt.MissingTracks[0], 240)
+		message = fmt.Sprintf("已部分入库并校验：%d 首；仍缺 %d 首。首个缺口：%s", len(verified), len(receipt.MissingTracks), firstMissing)
 		queued := 0
 		if len(verified) > 0 && len(partialAlbumPaths) > 0 {
 			queued = a.queueIncompleteAlbumExpansion(ctx, partialAlbumPaths)
@@ -261,6 +273,7 @@ func (a *App) completePublish(ctx context.Context, execution *scheduler.Executio
 	if note := a.notifyServers(ctx); note != "" {
 		message += note
 	}
+	message = truncateUTF8Bytes(message, 4000)
 	_, err := a.flows.Complete(intentID("publish", token.ID, token.Fence), token, workflow.Complete{
 		Edge: workflow.EdgeTerminal, NextStage: "completed", TaskState: "completed",
 		Message:  message,
@@ -269,6 +282,29 @@ func (a *App) completePublish(ctx context.Context, execution *scheduler.Executio
 		NowNS:    a.now().UnixNano(),
 	})
 	return err
+}
+
+// truncateUTF8Bytes 按 UTF-8 字符边界安全截断字符串，保证字节长度不超过 maxBytes。
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	const ellipsis = "..."
+	if maxBytes <= len(ellipsis) {
+		return s[:maxBytes]
+	}
+	limit := maxBytes - len(ellipsis)
+	cut := 0
+	for i := range s {
+		if i > limit {
+			break
+		}
+		cut = i
+	}
+	if cut == 0 {
+		return ellipsis
+	}
+	return s[:cut] + ellipsis
 }
 
 // publishRequestID derives a deterministic, replay-safe request id for a
@@ -299,4 +335,30 @@ func joinParts(parts []string) string {
 		out += part
 	}
 	return out
+}
+
+// cleanControlledPublishName 使用下载链相同的路径清洗规则处理受控发布的元数据，
+// 并按 UTF-8 字符边界截断到 audiopublish 允许的 80 字节上限内，避免含斜杠、
+// Windows 非法字符或超长元数据时必然失败。
+func cleanControlledPublishName(value string) string {
+	cleaned := cleanFolderComponent(value)
+	const maxBytes = 80
+	if len(cleaned) <= maxBytes {
+		return cleaned
+	}
+	cut := 0
+	for i, r := range cleaned {
+		step := utf8.RuneLen(r)
+		if step < 0 {
+			step = 1
+		}
+		if i+step > maxBytes {
+			break
+		}
+		cut = i + step
+	}
+	if cut == 0 {
+		return "_"
+	}
+	return cleanFolderComponent(cleaned[:cut])
 }

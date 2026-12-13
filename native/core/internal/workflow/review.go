@@ -43,6 +43,7 @@ package workflow
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -180,6 +181,10 @@ func (r *Repository) skipAction(job *Job, task *taskrepo.Task) ReviewAction {
 	if job.Stage != "needs_review" {
 		return ReviewAction{Action: "skip", Reason: "只有待核对的任务可以跳过"}
 	}
+	// 迁入的 needs_review 挂起作业（ImportHeld，ReviewKind 为 interrupted）本身不创建后台任务，允许直接跳过。
+	if task == nil && isMigratedHeldJob(job) {
+		return ReviewAction{Action: "skip", Allowed: true}
+	}
 	if !reviewSkipKinds[job.ReviewKind] {
 		return ReviewAction{Action: "skip", Reason: "这次核对不能跳过"}
 	}
@@ -187,6 +192,10 @@ func (r *Repository) skipAction(job *Job, task *taskrepo.Task) ReviewAction {
 		return ReviewAction{Action: "skip", Reason: "任务状态不允许跳过"}
 	}
 	return ReviewAction{Action: "skip", Allowed: true}
+}
+
+func isMigratedHeldJob(job *Job) bool {
+	return job != nil && job.Stage == "needs_review" && job.ErrorClass == "migrated" && job.ActiveTaskID == ""
 }
 
 // Review applies one human decision to a blocked or failed job.
@@ -199,30 +208,90 @@ func (r *Repository) Review(requestID, jobID string, in ReviewDecision, nowNS in
 	default:
 		return Result{}, dataengine.ErrInvalidRequest
 	}
-	job, task, err := r.reviewTarget(jobID)
+	for attempt := 0; attempt < 8; attempt++ {
+		job, task, err := r.reviewTarget(jobID)
+		if err != nil {
+			return Result{}, err
+		}
+		if job == nil {
+			return Result{}, ErrNotFound
+		}
+		if task == nil {
+			if in.Action == "skip" && isMigratedHeldJob(job) {
+				res, skipErr := r.reviewSkipHeld(requestID, *job, nowNS)
+				if errors.Is(skipErr, errRetry) {
+					continue
+				}
+				return res, skipErr
+			}
+			return Result{}, ErrStale
+		}
+		if job.CancelRequested || task.CancelRequested {
+			return Result{}, ErrStale
+		}
+		var res Result
+		switch in.Action {
+		case "accept":
+			res, err = r.reviewAccept(requestID, *job, task, in, nowNS)
+		case "skip":
+			res, err = r.reviewSkip(requestID, *job, task, in, nowNS)
+		default:
+			if job.ReviewKind == "interrupted" {
+				res, err = r.recoverInterruptedExplicit(requestID, job.ID, nowNS)
+			} else {
+				res, err = r.reviewRetry(requestID, *job, task, in, nowNS)
+			}
+		}
+		if errors.Is(err, errRetry) {
+			continue
+		}
+		return res, err
+	}
+	return Result{}, ErrStale
+}
+
+func (r *Repository) reviewSkipHeld(requestID string, job Job, nowNS int64) (Result, error) {
+	if job.Paused || !isMigratedHeldJob(&job) {
+		return Result{}, ErrStale
+	}
+	var live *Job
+	var raw []byte
+	err := r.engine.View(func(v *dataengine.View) error {
+		var readErr error
+		live, raw, readErr = readJob(v, job.ID)
+		return readErr
+	})
 	if err != nil {
 		return Result{}, err
 	}
-	if job == nil {
+	if live == nil {
 		return Result{}, ErrNotFound
 	}
-	if task == nil {
-		return Result{}, ErrStale
+	if live.Revision != job.Revision || !isMigratedHeldJob(live) {
+		return Result{}, errRetry
 	}
-	if job.CancelRequested || task.CancelRequested {
-		return Result{}, ErrStale
+	next := *live
+	next.Stage = "skipped"
+	next.SearchAction = searchdecision.ActionSkip
+	next.ReviewKind = ""
+	next.ErrorClass = ""
+	next.Message = "已跳过，未下载"
+	updated, err := bump(next, nowNS, true)
+	if err != nil {
+		return Result{}, err
 	}
-	switch in.Action {
-	case "accept":
-		return r.reviewAccept(requestID, *job, task, in, nowNS)
-	case "skip":
-		return r.reviewSkip(requestID, *job, task, in, nowNS)
-	default:
-		if job.ReviewKind == "interrupted" {
-			return r.recoverInterruptedExplicit(requestID, job.ID, nowNS)
-		}
-		return r.reviewRetry(requestID, *job, task, in, nowNS)
+	condition, writes, err := putJob(raw, updated)
+	if err != nil {
+		return Result{}, err
 	}
+	ok, err := r.engine.CompareAndSwap([]dataengine.Condition{condition}, writes)
+	if err != nil {
+		return Result{}, err
+	}
+	if !ok {
+		return Result{}, errRetry
+	}
+	return Result{Job: &updated}, nil
 }
 
 // RecoverInterrupted requeues a task interrupted because its previous process
@@ -245,78 +314,84 @@ func (r *Repository) recoverInterrupted(requestID, jobID string, nowNS int64, ex
 	if !validID(jobID) || requestID == "" || len(requestID) > 128 || nowNS <= 0 {
 		return Result{}, dataengine.ErrInvalidRequest
 	}
-	job, task, err := r.reviewTarget(jobID)
-	if err != nil || job == nil || task == nil {
+	for attempt := 0; attempt < 8; attempt++ {
+		job, task, err := r.reviewTarget(jobID)
+		if err != nil || job == nil || task == nil {
+			if err != nil {
+				return Result{}, err
+			}
+			return Result{}, ErrNotFound
+		}
+		if job.Stage != "needs_review" || job.ReviewKind != "interrupted" || task.State != "recovery_required" {
+			return Result{}, ErrStale
+		}
+		if job.CancelRequested || task.CancelRequested {
+			return Result{}, ErrStale
+		}
+		stage, err := r.interruptedRecoveryStage(*job, task)
 		if err != nil {
 			return Result{}, err
 		}
-		return Result{}, ErrNotFound
-	}
-	if job.Stage != "needs_review" || job.ReviewKind != "interrupted" || task.State != "recovery_required" {
-		return Result{}, ErrStale
-	}
-	if job.CancelRequested || task.CancelRequested {
-		return Result{}, ErrStale
-	}
-	stage, err := r.interruptedRecoveryStage(*job, task)
-	if err != nil {
-		return Result{}, err
-	}
-	// Automatic recovery has its own consecutive-attempt budget. It never
-	// consumes the search decision's external retry budget, because a worker
-	// interruption is not a tracker response. A human retry starts this budget
-	// again and is the explicit escape hatch after three interrupted attempts.
-	if task.Command == cmdSearch && !explicit && job.RecoveryRetryCount >= 3 {
-		return Result{}, ErrStale
-	}
-	// 0.4.90 stored the retry deadline only on the job and then slept inside
-	// a scheduler worker. Do not auto-recover one of those legacy tasks into
-	// the same blocking behaviour. A manual review retry clears that deadline.
-	if task.Command == cmdSearch && job.SearchRetryAfterSec > 0 && task.NotBeforeNS == 0 && !explicit {
-		return Result{}, ErrStale
-	}
-	extra, _ := json.Marshal(struct{ JobID, Action string }{job.ID, "recover"})
-	result, err := r.tasks.ControlOwned(requestID, task.ID, "recover", nowNS, extra, func(v *dataengine.View, _, after *taskrepo.Task, _ []taskrepo.Task) ([]dataengine.Condition, []dataengine.Mutation, json.RawMessage, error) {
-		live, raw, err := readJob(v, job.ID)
-		if err != nil || live == nil {
+		// Automatic recovery has its own consecutive-attempt budget. It never
+		// consumes the search decision's external retry budget, because a worker
+		// interruption is not a tracker response. A human retry starts this budget
+		// again and is the explicit escape hatch after three interrupted attempts.
+		if task.Command == cmdSearch && !explicit && job.RecoveryRetryCount >= 3 {
+			return Result{}, ErrStale
+		}
+		// 0.4.90 stored the retry deadline only on the job and then slept inside
+		// a scheduler worker. Do not auto-recover one of those legacy tasks into
+		// the same blocking behaviour. A manual review retry clears that deadline.
+		if task.Command == cmdSearch && job.SearchRetryAfterSec > 0 && task.NotBeforeNS == 0 && !explicit {
+			return Result{}, ErrStale
+		}
+		extra, _ := json.Marshal(struct{ JobID, Action string }{job.ID, "recover"})
+		result, err := r.tasks.ControlOwned(requestID, task.ID, "recover", nowNS, extra, func(v *dataengine.View, _, after *taskrepo.Task, _ []taskrepo.Task) ([]dataengine.Condition, []dataengine.Mutation, json.RawMessage, error) {
+			live, raw, err := readJob(v, job.ID)
+			if err != nil || live == nil {
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				return nil, nil, nil, ErrNotFound
+			}
+			if live.Revision != job.Revision || live.ActiveTaskID != task.ID || live.Stage != "needs_review" || live.ReviewKind != "interrupted" {
+				return nil, nil, nil, errRetry
+			}
+			if after == nil || after.State != "queued" || after.Owner != "" || after.Execution != "" {
+				return nil, nil, nil, ErrStale
+			}
+			next := *live
+			next.Stage = stage
+			next.Paused = false
+			next.ReviewKind = ""
+			next.ErrorClass = ""
+			next.Message = "旧进程遗留任务已自动恢复"
+			if explicit {
+				next.Message = "已手动恢复中断任务"
+				next.RecoveryRetryCount = 0
+				if task.Command == cmdSearch {
+					next.SearchRetryAfterSec = 0
+				}
+			} else if task.Command == cmdSearch {
+				next.RecoveryRetryCount = live.RecoveryRetryCount + 1
+			}
+			updated, err := bump(next, nowNS, next.Stage != live.Stage)
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			return nil, nil, nil, ErrNotFound
-		}
-		if live.Revision != job.Revision || live.ActiveTaskID != task.ID || live.Stage != "needs_review" || live.ReviewKind != "interrupted" {
-			return nil, nil, nil, errRetry
-		}
-		if after == nil || after.State != "queued" || after.Owner != "" || after.Execution != "" {
-			return nil, nil, nil, ErrStale
-		}
-		next := *live
-		next.Stage = stage
-		next.Paused = false
-		next.ReviewKind = ""
-		next.ErrorClass = ""
-		next.Message = "旧进程遗留任务已自动恢复"
-		if explicit {
-			next.Message = "已手动恢复中断任务"
-			next.RecoveryRetryCount = 0
-			if task.Command == cmdSearch {
-				next.SearchRetryAfterSec = 0
+			condition, writes, err := putJob(raw, updated)
+			if err != nil {
+				return nil, nil, nil, err
 			}
-		} else if task.Command == cmdSearch {
-			next.RecoveryRetryCount = live.RecoveryRetryCount + 1
+			attached, err := json.Marshal(Result{Job: &updated})
+			return []dataengine.Condition{condition}, writes, attached, err
+		})
+		if errors.Is(err, errRetry) {
+			continue
 		}
-		updated, err := bump(next, nowNS, next.Stage != live.Stage)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		condition, writes, err := putJob(raw, updated)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		attached, err := json.Marshal(Result{Job: &updated})
-		return []dataengine.Condition{condition}, writes, attached, err
-	})
-	return decode(result, err)
+		return decode(result, err)
+	}
+	return Result{}, ErrStale
 }
 
 func (r *Repository) interruptedRecoveryStage(job Job, task *taskrepo.Task) (string, error) {

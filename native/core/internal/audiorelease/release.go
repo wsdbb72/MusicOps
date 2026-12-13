@@ -192,23 +192,41 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 		}
 		return empty, err
 	}
-	if existing, found, err := readRelease(engine, input.RequestID); err != nil {
+	var (
+		republishMissing bool
+		republishRaw     []byte
+	)
+	if existingRaw, found, err := readRaw(engine, releaseKey(input.RequestID)); err != nil {
 		return empty, err
 	} else if found {
+		var existing record
+		if err := json.Unmarshal(existingRaw, &existing); err != nil {
+			return empty, err
+		}
 		// A committed replay can race a replacement of the same library path.
 		// Serialize the verification and backup cleanup with every Release call.
 		unlock := lockReleasePath(existing.Path)
-		defer unlock()
 		// Only a target that still matches the committed digest proves the
 		// replacement completed. Preserve a backup when the disk is inconsistent.
 		if verifyErr := sameFile(existing.Path, existing.SHA256); verifyErr != nil {
+			unlock()
 			if errors.Is(verifyErr, os.ErrNotExist) {
-				return empty, fmt.Errorf("%w: committed release target no longer exists: %v", ErrMissing, verifyErr)
+				// 库内已发布文件被外部删除后，允许同 RootID 的请求重新导入/重发，
+				// 不再把库内缺失误报为“源文件不存在”。
+				if existing.RootID != input.RootID {
+					return empty, fmt.Errorf("%w: committed release root does not match", ErrConflict)
+				}
+				republishMissing = true
+				republishRaw = existingRaw
+			} else {
+				return empty, fmt.Errorf("%w: committed release target no longer matches its record", ErrConflict)
 			}
-			return empty, fmt.Errorf("%w: committed release target no longer matches its record", ErrConflict)
+		} else {
+			_ = os.Remove(replacementBackupPath(existing.Path, input.RequestID))
+			res, rerr := replay(existing, source)
+			unlock()
+			return res, rerr
 		}
-		_ = os.Remove(replacementBackupPath(existing.Path, input.RequestID))
-		return replay(existing, source)
 	}
 	limit := MaxAudioBytes
 	if input.InternalDownload {
@@ -416,9 +434,28 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 		return empty, err
 	}
 	albumMappingKey := albumKey(input.RootID, input.Track)
+	releaseCond := dataengine.Condition{Key: releaseKey(input.RequestID), Absent: true}
+	albumCond := dataengine.Condition{Key: albumMappingKey, Absent: true}
+	if republishMissing {
+		releaseCond = dataengine.Condition{Key: releaseKey(input.RequestID), Value: republishRaw}
+		if albumRaw, albumFound, albumErr := readRaw(engine, albumMappingKey); albumErr != nil {
+			if created {
+				_ = os.Remove(dest)
+			}
+			if restoreErr := restoreOriginal(); restoreErr != nil {
+				return empty, errors.Join(albumErr, restoreErr)
+			}
+			return empty, albumErr
+		} else if albumFound {
+			var albumRec record
+			if json.Unmarshal(albumRaw, &albumRec) == nil && albumRec.RequestID == input.RequestID {
+				albumCond = dataengine.Condition{Key: albumMappingKey, Value: albumRaw}
+			}
+		}
+	}
 	conditions := []dataengine.Condition{
-		{Key: releaseKey(input.RequestID), Absent: true},
-		{Key: albumMappingKey, Absent: true},
+		releaseCond,
+		albumCond,
 	}
 	mutations := []dataengine.Mutation{
 		{Key: releaseKey(input.RequestID), Value: encoded},
@@ -452,7 +489,7 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 			}
 			return empty, readErr
 		}
-		if found && current.SHA256 == digest && current.RootID == input.RootID {
+		if found && current.SHA256 == digest && current.RootID == input.RootID && replacementPathMatches(current.Path, dest) {
 			return replayCommittedReplacement(current, source, dest, commitReplacement, restoreOriginal)
 		}
 		// Our bytes are already in the library but no record claims them.
@@ -1493,9 +1530,8 @@ func lockReleasePath(path string) func() {
 	if err != nil {
 		key = filepath.Clean(path)
 	}
-	if runtime.GOOS == "windows" {
-		key = strings.ToLower(key)
-	}
+	// 统一按小写归一，避免 macOS APFS/HFS+ 或挂载的大小写不敏感卷上同一路径落到两把锁。
+	key = strings.ToLower(key)
 	value, _ := releasePathLocks.LoadOrStore(key, &sync.Mutex{})
 	mu := value.(*sync.Mutex)
 	mu.Lock()

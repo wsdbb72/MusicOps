@@ -90,7 +90,7 @@ func TestParseMetainfoV2(t *testing.T) {
 	if meta.Type != "v2" || meta.InfoHashV1 != "" || meta.InfoHashV2 == "" {
 		t.Fatalf("meta = %+v", meta)
 	}
-	if len(meta.Files) != 1 || meta.Files[0].Path != "song.flac" || meta.Files[0].Length != 50 {
+	if len(meta.Files) != 1 || meta.Files[0].Path != "album/song.flac" || meta.Files[0].Length != 50 {
 		t.Fatalf("files = %+v", meta.Files)
 	}
 	if meta.Files[0].PiecesRoot != strings.Repeat("07", 32) {

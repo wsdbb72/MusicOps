@@ -150,8 +150,14 @@ func (a *App) stopManagedSolver() {
 // autoStartSolver runs at startup: it is the only place that starts a process
 // without a user action, and it does nothing unless the settings ask for it.
 func (a *App) autoStartSolver() {
+	if a.isEngineStopping() {
+		return
+	}
 	settings, err := a.loadSolverSettings()
 	if err != nil || !settings.Enabled || !settings.AutoStart {
+		return
+	}
+	if a.isEngineStopping() {
 		return
 	}
 	if settings.Managed {

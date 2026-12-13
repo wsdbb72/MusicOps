@@ -126,18 +126,52 @@ func transientAudioProbeFailure(err error) bool {
 }
 
 func localWorkflowIdentityFromPath(path string) (artist, album, title string, ok bool) {
+	return localWorkflowIdentityFromPathInRoot("", path)
+}
+
+// localWorkflowIdentityFromPathInRoot 在已知曲库根目录时按相对层级解析艺人、专辑与曲名：
+// - 两层及以上目录（<root>/.../<artist>/<album>/<file>）：直接以父目录为艺人、子目录为专辑，
+//   不再把含 " - " 的专辑名误拆为艺人+专辑；
+// - 单层目录（<root>/<folder>/<file>）：仅当 <folder> 形如 "艺人 - 专辑" 时拆解，
+//   绝不把曲库根目录名当作艺人。
+func localWorkflowIdentityFromPathInRoot(root, path string) (artist, album, title string, ok bool) {
 	title = localWorkflowTitleFromPath(path)
-	folder := filepath.Base(filepath.Dir(path))
-	parent := filepath.Base(filepath.Dir(filepath.Dir(path)))
-	if left, right, found := strings.Cut(folder, " - "); found && strings.TrimSpace(left) != "" && strings.TrimSpace(right) != "" {
-		artist = strings.TrimSpace(left)
-		album = strings.TrimSpace(right)
-	} else {
-		album = strings.TrimSpace(folder)
-		artist = strings.TrimSpace(parent)
-	}
-	if title == "" || album == "" || artist == "" || parent == "." || parent == string(filepath.Separator) {
+	if title == "" {
 		return "", "", "", false
+	}
+	if strings.TrimSpace(root) != "" {
+		if rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path)); relInside(err, rel) {
+			parts := strings.Split(rel, string(filepath.Separator))
+			switch {
+			case len(parts) < 2:
+				return "", "", "", false
+			case len(parts) == 2:
+				folder := strings.TrimSpace(parts[0])
+				left, right, found := strings.Cut(folder, " - ")
+				if !found || strings.TrimSpace(left) == "" || strings.TrimSpace(right) == "" {
+					return "", "", "", false
+				}
+				artist = strings.TrimSpace(left)
+				album = strings.TrimSpace(right)
+			default:
+				artist = strings.TrimSpace(parts[len(parts)-3])
+				album = strings.TrimSpace(parts[len(parts)-2])
+			}
+		}
+	}
+	if artist == "" || album == "" {
+		folder := filepath.Base(filepath.Dir(path))
+		parent := filepath.Base(filepath.Dir(filepath.Dir(path)))
+		if left, right, found := strings.Cut(folder, " - "); found && strings.TrimSpace(left) != "" && strings.TrimSpace(right) != "" {
+			artist = strings.TrimSpace(left)
+			album = strings.TrimSpace(right)
+		} else {
+			album = strings.TrimSpace(folder)
+			artist = strings.TrimSpace(parent)
+		}
+		if album == "" || artist == "" || parent == "." || parent == string(filepath.Separator) {
+			return "", "", "", false
+		}
 	}
 	if left, right, found := strings.Cut(title, " - "); found && strings.TrimSpace(left) != "" && strings.TrimSpace(right) != "" {
 		folderArtist := normalizeNeteaseArtist(artist)

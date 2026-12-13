@@ -181,15 +181,28 @@ func (a *App) reserveAudioCache(dir string, bytes int64) (func(), error) {
 	roots := a.audioCacheRoots(dir)
 	protect := func(path string) bool { return cachePathReferencedByTasks(path, references) }
 	return reserveAudioCacheRootsProtected(roots, dir, bytes, func(need int64, now time.Time) (int64, int, error) {
-		freed, files, err := a.pruneExpiredDownloadCacheLocked(roots, audioCacheStaleAfter, now, need, protect)
-		if err != nil || freed >= need {
-			return freed, files, err
+		var freed int64
+		files := 0
+		if dlFreed, dlFiles, dlErr := a.pruneExpiredDownloadCacheLocked(roots, audioCacheStaleAfter, now, need, protect); dlErr == nil {
+			freed += dlFreed
+			files += dlFiles
+			if freed >= need {
+				return freed, files, nil
+			}
 		}
-		publishedFreed, publishedFiles, publishedErr := a.prunePublishedAudioCacheRootsLocked(roots, 0, now, need-freed)
-		freed += publishedFreed
-		files += publishedFiles
-		if publishedErr != nil || freed >= need {
-			return freed, files, publishedErr
+		if publishedFreed, publishedFiles, publishedErr := a.prunePublishedAudioCacheRootsLocked(roots, audioCacheStaleAfter, now, need-freed); publishedErr == nil {
+			freed += publishedFreed
+			files += publishedFiles
+			if freed >= need {
+				return freed, files, nil
+			}
+		}
+		if publishedFreed, publishedFiles, publishedErr := a.prunePublishedAudioCacheRootsLocked(roots, 0, now, need-freed); publishedErr == nil {
+			freed += publishedFreed
+			files += publishedFiles
+			if freed >= need {
+				return freed, files, nil
+			}
 		}
 		quarantineFreed, quarantineFiles, quarantineErr := a.pruneSuccessfulQuarantineLocked(0, now, need-freed)
 		return freed + quarantineFreed, files + quarantineFiles, quarantineErr
@@ -224,9 +237,17 @@ func reserveAudioCacheRootsProtectedWithReservation(roots []string, writeDir str
 				projected = saturatingAudioCacheBytes(used, reserved, bytes)
 			}
 			if err == nil && audioCacheReclaimNeed(projected, limit) > 0 && prunePublished != nil {
-				_, _, err = prunePublished(audioCacheReclaimNeed(projected, limit), now)
-				if err == nil {
+				// prunePublished 可能访问远程 qBittorrent，先释放全局音频缓存锁再执行回收，避免阻塞其它本地写入。
+				reclaimNeed := audioCacheReclaimNeed(projected, limit)
+				audioCacheMu.Unlock()
+				_, _, pruneErr := prunePublished(reclaimNeed, now)
+				audioCacheMu.Lock()
+				if pruneErr != nil {
+					err = pruneErr
+				} else {
+					roots = normalizeAudioCacheRoots(append(roots, audioCacheReservedRootsExcept(excludeReservation)...))
 					used, err = audioCacheUsageRoots(roots)
+					reserved = audioCacheReservedBytesExcept(excludeReservation)
 					projected = saturatingAudioCacheBytes(used, reserved, bytes)
 				}
 			}
@@ -339,15 +360,28 @@ func (a *App) reserveAudioCacheDownload(id, dir string, bytes int64) error {
 	release, err := reserveAudioCacheRootsProtectedWithReservation(roots, dir, bytes, id, func() {
 		setAudioCacheReservationLocked(id, dir, bytes)
 	}, func(need int64, now time.Time) (int64, int, error) {
-		freed, files, err := a.pruneExpiredDownloadCacheLocked(roots, audioCacheStaleAfter, now, need, protect)
-		if err != nil || freed >= need {
-			return freed, files, err
+		var freed int64
+		files := 0
+		if dlFreed, dlFiles, dlErr := a.pruneExpiredDownloadCacheLocked(roots, audioCacheStaleAfter, now, need, protect); dlErr == nil {
+			freed += dlFreed
+			files += dlFiles
+			if freed >= need {
+				return freed, files, nil
+			}
 		}
-		publishedFreed, publishedFiles, publishedErr := a.prunePublishedAudioCacheRootsLocked(roots, 0, now, need-freed)
-		freed += publishedFreed
-		files += publishedFiles
-		if publishedErr != nil || freed >= need {
-			return freed, files, publishedErr
+		if publishedFreed, publishedFiles, publishedErr := a.prunePublishedAudioCacheRootsLocked(roots, audioCacheStaleAfter, now, need-freed); publishedErr == nil {
+			freed += publishedFreed
+			files += publishedFiles
+			if freed >= need {
+				return freed, files, nil
+			}
+		}
+		if publishedFreed, publishedFiles, publishedErr := a.prunePublishedAudioCacheRootsLocked(roots, 0, now, need-freed); publishedErr == nil {
+			freed += publishedFreed
+			files += publishedFiles
+			if freed >= need {
+				return freed, files, nil
+			}
 		}
 		quarantineFreed, quarantineFiles, quarantineErr := a.pruneSuccessfulQuarantineLocked(0, now, need-freed)
 		return freed + quarantineFreed, files + quarantineFiles, quarantineErr
@@ -653,7 +687,14 @@ func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, in
 		return 0, 0, nil
 	}
 	audioCacheMu.Lock()
-	defer audioCacheMu.Unlock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			audioCacheMu.Unlock()
+		}
+	}
+	defer unlock()
 	roots := a.audioCacheRoots("")
 	activeReferences, err := a.activeAudioCacheReferences()
 	if err != nil {
@@ -677,8 +718,9 @@ func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, in
 	need := audioCacheReclaimNeed(used, limit)
 	if need <= 0 {
 		// Quarantine is recoverable dedupe history, not active download cache.
-		// It is excluded from the admission quota, but maintenance still drains
-		// every safely proven old receipt without risking a data loss tradeoff.
+		// Release the global audio cache lock before running quarantine scans
+		// and ffprobe checks so concurrent audio writes are never blocked.
+		unlock()
 		quarantineBytes, quarantineFiles, quarantineErr := a.pruneSuccessfulQuarantineLocked(0, now, maxInt64)
 		return staleBytes + quarantineBytes, staleFiles + quarantineFiles, quarantineErr
 	}
@@ -708,6 +750,8 @@ func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, in
 		}
 		need = audioCacheReclaimNeed(used, limit)
 	}
+	// Release audioCacheMu before scanning quarantine receipts and running ffprobe.
+	unlock()
 	quarantineBytes, quarantineFiles, quarantineErr := a.pruneSuccessfulQuarantineLocked(0, now, maxInt64)
 	if err == nil {
 		err = quarantineErr
@@ -732,10 +776,24 @@ func (a *App) prunePublishedAudioCacheRootsLocked(roots []string, maxAge time.Du
 		return 0, 0, err
 	}
 	bySHA := map[string][]audiorelease.Entry{}
+	bySize := map[int64]bool{}
+	hasUnknownSize := false
 	for _, entry := range entries {
 		if entry.SHA256 != "" && entry.FilePresent {
 			bySHA[entry.SHA256] = append(bySHA[entry.SHA256], entry)
+			if published, found, pathErr := audiorelease.PathFor(a.engine, entry.RequestID); pathErr == nil && found {
+				if st, stErr := os.Lstat(published); stErr == nil && st.Mode().IsRegular() {
+					bySize[st.Size()] = true
+				} else {
+					hasUnknownSize = true
+				}
+			} else {
+				hasUnknownSize = true
+			}
 		}
+	}
+	if len(bySHA) == 0 {
+		return 0, 0, nil
 	}
 	roots = normalizeAudioCacheRoots(roots)
 	seen := map[string]struct{}{}
@@ -769,9 +827,16 @@ func (a *App) prunePublishedAudioCacheRootsLocked(roots []string, maxAge time.Du
 			}
 			info, statErr := entry.Info()
 			if statErr != nil {
+				if os.IsNotExist(statErr) {
+					return nil
+				}
 				return statErr
 			}
 			if !info.ModTime().Before(now.Add(-maxAge)) || cachePathReferencedByTasks(path, activeReferences) || cachePathInsideRoots(path, seedRoots) {
+				return nil
+			}
+			// 先按已发布曲库文件的字节大小预过滤，避免对肯定不匹配的缓存音频做整文件 SHA-256。
+			if !hasUnknownSize && !bySize[info.Size()] {
 				return nil
 			}
 			key := path

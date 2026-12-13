@@ -17,8 +17,14 @@ func (a *App) researchAlias(ctx context.Context, job workflow.Job, plan SearchPl
 		return "", false
 	}
 	switch decision.Action {
-	case searchdecision.ActionQueueRequest, searchdecision.ActionFallback, searchdecision.ActionRetry, searchdecision.ActionResearch:
+	case searchdecision.ActionQueueRequest, searchdecision.ActionRetry, searchdecision.ActionResearch, searchdecision.ActionReviewCandidate:
 		return "", false
+	case searchdecision.ActionFallback:
+		// 仅在所有站点均无匹配（sites_exhausted）即将自动回退流媒体前尝试 AI 别名重搜；
+		// 显式回退、源平台回退或瞬时故障回退不触发 AI 研究。
+		if decision.Reason != "sites_exhausted" {
+			return "", false
+		}
 	}
 	settings, err := a.loadAISettings()
 	if err != nil || !settings.Enabled || strings.TrimSpace(settings.BaseURL) == "" || strings.TrimSpace(settings.Model) == "" || a.vault == nil {

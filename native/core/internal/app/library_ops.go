@@ -103,6 +103,7 @@ func (a *App) indexLibraryTreeWithDelay(ctx context.Context, root string, progre
 	}
 	const indexBatchSize = 128
 	checked := 0
+	hadPermissionSkip := false
 	batch := make([]audiorelease.Existing, 0, indexBatchSize)
 	digestBatch := make([]string, 0, indexBatchSize)
 	flushDigestBatch := func() error {
@@ -134,6 +135,9 @@ func (a *App) indexLibraryTreeWithDelay(ctx context.Context, root string, progre
 		}
 		if walkErr != nil {
 			if skipLibraryWalkError(root, path, walkErr) {
+				if errors.Is(walkErr, fs.ErrPermission) {
+					hadPermissionSkip = true
+				}
 				return nil
 			}
 			return walkErr
@@ -216,10 +220,10 @@ func (a *App) indexLibraryTreeWithDelay(ctx context.Context, root string, progre
 	if err == nil {
 		err = flushDigestBatch()
 	}
-	if err == nil && progress != nil {
-		progress(checked, "正在清理已不存在的索引")
-	}
-	if err == nil {
+	if err == nil && !hadPermissionSkip {
+		if progress != nil {
+			progress(checked, "正在清理已不存在的索引")
+		}
 		pruned, err = audiorelease.PruneMissingIndexedPaths(a.engine, filepath.Clean(root), presentPaths)
 	}
 	if err == nil && progress != nil {
@@ -396,7 +400,7 @@ func (a *App) libraryWorkflow(w http.ResponseWriter, r *http.Request) {
 	albumArtist := first.AlbumArtist
 	if body.Scene == "expand" {
 		if albumArtist == "" {
-			if folderArtist, _, _, ok := localWorkflowIdentityFromPath(first.Path); ok {
+			if folderArtist, _, _, ok := localWorkflowIdentityFromPathInRoot(a.libraryDir(), first.Path); ok {
 				albumArtist = strings.TrimSpace(folderArtist)
 			}
 		}

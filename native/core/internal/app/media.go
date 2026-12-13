@@ -287,7 +287,12 @@ func (a *App) refreshPublishedDigests(paths ...string) error {
 		return nil
 	}
 	_, err := audiorelease.RefreshPathDigests(a.engine, paths)
-	return err
+	if err != nil {
+		return err
+	}
+	a.invalidateLibraryAutomationScanEntries(paths...)
+	a.invalidatePlaylistLibraryCache()
+	return nil
 }
 
 func (a *App) saveLibraryTags(w http.ResponseWriter, r *http.Request) {
@@ -702,16 +707,7 @@ func (a *App) saveLibraryLyrics(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "code": "LYRICS_WRITE_FAILED", "restored": restored, "error": resultErr.Error()})
 	}
 	sidecarWritten, embedded := false, false
-	if body.Sidecar {
-		if err := writeSidecarOverwrite(path, text); err != nil {
-			if backup != "" {
-				_ = os.Remove(backup)
-			}
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LYRICS_UNAVAILABLE", "error": err.Error()})
-			return
-		}
-		sidecarWritten = true
-	}
+	// 先执行内嵌歌词并在失败时回滚音频备份，避免 sidecar 已落盘但内嵌失败导致回执与磁盘不一致。
 	if body.Embed {
 		if err := writeFLACTags(path, map[string][]string{"LYRICS": {text}}); err != nil {
 			failEmbed(err)
@@ -721,8 +717,28 @@ func (a *App) saveLibraryLyrics(w http.ResponseWriter, r *http.Request) {
 			failEmbed(err)
 			return
 		}
-		_ = os.Remove(backup)
 		embedded = true
+	}
+	if body.Sidecar {
+		if err := writeSidecarOverwrite(path, text); err != nil {
+			if embedded && backup != "" {
+				restored, resultErr := restoreBackupOnFailure(path, backup, err)
+				if restored {
+					_ = a.refreshPublishedDigests(path)
+				}
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LYRICS_UNAVAILABLE", "restored": restored, "error": resultErr.Error()})
+				return
+			}
+			if backup != "" {
+				_ = os.Remove(backup)
+			}
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LYRICS_UNAVAILABLE", "error": err.Error()})
+			return
+		}
+		sidecarWritten = true
+	}
+	if backup != "" {
+		_ = os.Remove(backup)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": path, "text": text, "sidecar_written": sidecarWritten, "embedded": embedded, "lines": len(normalized.Lines)})
 }

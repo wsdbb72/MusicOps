@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,8 +57,27 @@ func readCorePassword(profile string) (string, error) {
 // detached: a short-lived CLI invocation must not kill the core it just
 // started, so cross-invocation flows (status, then job, then control) work
 // against the same core; stop with `musicops stop`.
+func isLoopbackCoreURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "http" || parsed.User != nil || parsed.Host == "" {
+		return false
+	}
+	if parsed.Path != "" && parsed.Path != "/" {
+		return false
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func attachCore(profile, coreBinaryFlag string) (*coreClient, error) {
-	if status, err := desktop.CoreStatus(profile); err == nil && status.Running && status.URL != "" {
+	if status, err := desktop.CoreStatus(profile); err == nil && status.Running && isLoopbackCoreURL(status.URL) {
 		if password, err := readCorePassword(profile); err == nil {
 			return &coreClient{base: status.URL, password: password}, nil
 		}
@@ -69,8 +90,8 @@ func attachCore(profile, coreBinaryFlag string) (*coreClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	if handle.URL == "" || handle.Password == "" {
-		return nil, errors.New("核心未返回访问信息")
+	if !isLoopbackCoreURL(handle.URL) || handle.Password == "" {
+		return nil, errors.New("核心未返回有效的本地访问信息")
 	}
 	return &coreClient{base: handle.URL, password: handle.Password}, nil
 }

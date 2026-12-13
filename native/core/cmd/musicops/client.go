@@ -23,11 +23,17 @@ type coreClient struct {
 	http     *http.Client // nil means http.DefaultClient
 }
 
+var defaultCoreHTTPClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 func (c *coreClient) client() *http.Client {
 	if c.http != nil {
 		return c.http
 	}
-	return http.DefaultClient
+	return defaultCoreHTTPClient
 }
 
 // do performs one authenticated request. A non-2xx response is an error

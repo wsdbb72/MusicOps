@@ -169,11 +169,14 @@ func (a *App) attachSavedPlaylist(jobID, playlistID string) (int, string, error)
 	if err != nil {
 		return 0, "", errors.New("已存歌单无法解析: " + err.Error())
 	}
+	if len(tracks) == 0 {
+		return 0, "", errors.New("已存歌单没有可导入的曲目")
+	}
 	incoming := a.workPath("incoming")
 	if err := os.MkdirAll(incoming, 0o755); err != nil {
 		return 0, "", err
 	}
-	if err := os.WriteFile(filepath.Join(incoming, playlistFileName(jobID)), data, 0o644); err != nil {
+	if err := replaceFileAtomically(filepath.Join(incoming, playlistFileName(jobID)), data, 0o644); err != nil {
 		return 0, "", err
 	}
 	return len(tracks), name, nil
@@ -232,12 +235,16 @@ func (a *App) saveJobPlaylist(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = playlistName
 	}
+	if len(tracks) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "歌单里没有可导入的曲目"})
+		return
+	}
 	incoming := a.workPath("incoming")
 	if err := os.MkdirAll(incoming, 0o755); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "PLAYLIST_UNAVAILABLE"})
 		return
 	}
-	if err := os.WriteFile(filepath.Join(incoming, playlistFileName(jobID)), data, 0o644); err != nil {
+	if err := replaceFileAtomically(filepath.Join(incoming, playlistFileName(jobID)), data, 0o644); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "PLAYLIST_UNAVAILABLE"})
 		return
 	}

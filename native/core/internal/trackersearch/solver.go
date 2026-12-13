@@ -155,10 +155,11 @@ func (c *Client) solverGet(ctx context.Context, q Query, pageURL string) ([]byte
 	if base == "" {
 		return nil, false
 	}
+	budgetMS := solverTimeoutMS(q)
 	payload := map[string]any{
 		"cmd":        "request.get",
 		"url":        pageURL,
-		"maxTimeout": solverTimeoutMS(q),
+		"maxTimeout": budgetMS,
 	}
 	// A challenge is still an internet request. Use the same outbound proxy
 	// as the direct tracker read so FlareSolverr's browser does not retry from
@@ -182,7 +183,9 @@ func (c *Client) solverGet(ctx context.Context, q Query, pageURL string) ([]byte
 	if q.SolverToken != "" {
 		req.Header.Set(engineTokenHeader, q.SolverToken)
 	}
-	response, err := c.doer(q.Timeout).Do(req)
+	// HTTP 客户端超时必须大于发送给求解器的 maxTimeout 预算，留出响应序列化与网络余量。
+	clientTimeout := time.Duration(budgetMS)*time.Millisecond + 10*time.Second
+	response, err := c.doer(clientTimeout).Do(req)
 	if err != nil {
 		return nil, false
 	}

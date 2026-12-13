@@ -83,7 +83,11 @@ func Activate(engine *dataengine.Engine, profile string, flows *workflow.Reposit
 	}
 	if old, ok, err := readReceipt(engine); err != nil {
 		return Report{}, err
-	} else if ok && old.SourceSHA256 == sum {
+	} else if ok {
+		if old.SourceSHA256 != sum {
+			// 回执已存在但旧库内容已变化：必须在执行任何迁移副作用之前直接拒绝。
+			return Report{}, errors.New("迁移回执已存在且来源不同，拒绝覆盖")
+		}
 		if old.SourceSize != sourceSize || old.SourceModTimeNS != sourceModTimeNS {
 			old.SourceSize = sourceSize
 			old.SourceModTimeNS = sourceModTimeNS

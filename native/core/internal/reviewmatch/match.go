@@ -68,21 +68,28 @@ func Compare(expectedTitle, expectedArtist string, hit Hit) Result {
 // optionally followed by a year or a format mark. That cover applies only
 // when source is open.cd and there is one expected artist.
 func CompareSource(source, expectedTitle, expectedArtist string, hit Hit) Result {
-	if strings.TrimSpace(expectedTitle) == "" || strings.TrimSpace(hit.Title) == "" {
+	expectedFold := fold(expectedTitle)
+	hitFold := fold(hit.Title)
+	if strings.TrimSpace(expectedTitle) == "" || strings.TrimSpace(hit.Title) == "" || expectedFold == "" || hitFold == "" {
 		return Result{Reason: "missing_title"}
 	}
-	if compilation.MatchString(fold(hit.Title)+" "+fold(hit.Edition)+" "+fold(strings.Join(hit.Artists, " "))) || compilation.MatchString(fold(expectedTitle)+" "+fold(expectedArtist)) {
+	if compilation.MatchString(hitFold+" "+fold(hit.Edition)+" "+fold(strings.Join(hit.Artists, " "))) || compilation.MatchString(expectedFold+" "+fold(expectedArtist)) {
 		return Result{Reason: "compilation"}
 	}
 	if editionKey(expectedTitle, "") != editionKey(hit.Title, hit.Edition) {
 		return Result{Reason: "edition"}
 	}
 	prefix := source == "open.cd" && openCDTitle(expectedArtist, expectedTitle, hit.Title)
-	sameBase := albumBase(expectedTitle) != "" && albumBase(hit.Title) == albumBase(expectedTitle)
-	titleOK := prefix || fold(hit.Title) == fold(expectedTitle) || sameBase || creditAliasMatches(fold(expectedTitle), fold(hit.Title))
+	expectedBase := albumBase(expectedTitle)
+	sameBase := expectedBase != "" && albumBase(hit.Title) == expectedBase
+	titleOK := prefix || hitFold == expectedFold || sameBase || creditAliasMatches(expectedFold, hitFold)
 	if !titleOK {
 		for _, alias := range hit.Aliases {
-			if fold(alias) == fold(expectedTitle) || albumBase(alias) == albumBase(expectedTitle) {
+			aliasFold := fold(alias)
+			if aliasFold == "" {
+				continue
+			}
+			if aliasFold == expectedFold || (expectedBase != "" && albumBase(alias) == expectedBase) {
 				titleOK = true
 				break
 			}
@@ -94,11 +101,11 @@ func CompareSource(source, expectedTitle, expectedArtist string, hit Hit) Result
 	if !prefix && !artistsAgree(expectedArtist, hit.Artists) {
 		return Result{Reason: "artist"}
 	}
-	if titleOK && fold(hit.Title) != fold(expectedTitle) {
+	if titleOK && hitFold != expectedFold {
 		if prefix {
 			return Result{Pass: true, Reason: "open_cd_prefix"}
 		}
-		if albumBase(hit.Title) == albumBase(expectedTitle) {
+		if expectedBase != "" && albumBase(hit.Title) == expectedBase {
 			return Result{Pass: true, Reason: "edition_base"}
 		}
 		return Result{Pass: true, Reason: "alias"}
@@ -112,7 +119,9 @@ func CompareSource(source, expectedTitle, expectedArtist string, hit Hit) Result
 // Format is a per-torrent property, so neither vetoes a cross-site merge; they
 // are carried on the hit so the model cache key covers them.
 func Same(left, right Hit) bool {
-	if fold(left.Title) != fold(right.Title) || editionKey(left.Title, left.Edition) != editionKey(right.Title, right.Edition) {
+	leftFold := fold(left.Title)
+	rightFold := fold(right.Title)
+	if leftFold == "" || rightFold == "" || leftFold != rightFold || editionKey(left.Title, left.Edition) != editionKey(right.Title, right.Edition) {
 		return false
 	}
 	if left.Year != 0 && right.Year != 0 && left.Year != right.Year {

@@ -133,9 +133,10 @@ func (a *App) autoReviewPass(ctx context.Context) autoReviewStats {
 			continue
 		}
 		stats.Candidates++
-		a.bumpAutoReviewAttempt(job.ID)
 		code, body := a.autoReviewJob(ctx, job.ID)
 		if code == http.StatusOK {
+			// 仅在 AI 实际完成一次有效复核时计入循环上限，AI 不可用或临时失败不消耗重试预算。
+			a.bumpAutoReviewAttempt(job.ID)
 			inspection, inspectErr := a.flows.Inspect(job.ID)
 			switch {
 			case inspectErr != nil || inspection.Job.Stage == "needs_review":

@@ -283,7 +283,7 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 		}
 		stagedPath, stageErr := a.stageQobuzAudio(plan, track, fileRes, body)
 		if stageErr != nil {
-			return "", "qobuz 音频校验通过但暂存失败：" + stageErr.Error(), downloadpolicy.ClassRateLimited, true
+			return "", "qobuz 音频校验通过但暂存失败：" + stageErr.Error(), downloadpolicy.ClassNetwork, true
 		}
 		note := fmt.Sprintf("qobuz 最高优先级无损 FLAC 已校验并暂存（%d-bit / %.1f kHz，候选 %s）", fileRes.BitDepth, fileRes.SamplingRate, track.ID)
 		return stagedPath, note, downloadpolicy.ClassDownload, true

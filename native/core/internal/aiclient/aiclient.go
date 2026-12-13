@@ -267,7 +267,7 @@ func (c *Client) SuggestAlias(ctx context.Context, request AliasRequest) (AliasS
 		return AliasSuggestion{}, err
 	}
 	var suggestion AliasSuggestion
-	if err := json.Unmarshal([]byte(text), &suggestion); err != nil {
+	if err := json.Unmarshal([]byte(stripFence(text)), &suggestion); err != nil {
 		return AliasSuggestion{}, fmt.Errorf("%w: invalid alias JSON: %v", ErrContract, err)
 	}
 	suggestion.Query = strings.TrimSpace(suggestion.Query)
@@ -346,9 +346,9 @@ func (c *Client) callAlias(ctx context.Context, input []inputMessage, structured
 		return "", err
 	}
 	defer resp.Body.Close()
-	payload, err := io.ReadAll(resp.Body)
+	payload, err := readBoundedAIResponse(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("aiclient: cannot read AI response: %w", err)
+		return "", err
 	}
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
@@ -477,9 +477,9 @@ func (c *Client) call(ctx context.Context, input []inputMessage, structured bool
 		return "", err
 	}
 	defer resp.Body.Close()
-	payload, err := io.ReadAll(resp.Body)
+	payload, err := readBoundedAIResponse(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("aiclient: cannot read AI response: %w", err)
+		return "", err
 	}
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
@@ -622,4 +622,17 @@ func parseChoice(text string) (recognitionChoice, error) {
 		}
 	}
 	return choice, nil
+}
+
+const maxAIResponseBytes = 4 << 20 // 4 MiB 上限，防止异常或恶意超大响应耗尽内存
+
+func readBoundedAIResponse(body io.Reader) ([]byte, error) {
+	payload, err := io.ReadAll(io.LimitReader(body, maxAIResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("aiclient: cannot read AI response: %w", err)
+	}
+	if len(payload) > maxAIResponseBytes {
+		return nil, fmt.Errorf("%w: AI response exceeds %d bytes", ErrContract, maxAIResponseBytes)
+	}
+	return payload, nil
 }

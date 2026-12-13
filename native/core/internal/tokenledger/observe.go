@@ -150,7 +150,7 @@ func ParsePageBalance(site string, page []byte, accountID string) Observation {
 	if obs.Known || obs.Source != "page" || accountID == "" {
 		return obs
 	}
-	if !strings.Contains(string(page), "user.php?id="+accountID) {
+	if !matchesPageAccountBinding(string(page), accountID) {
 		obs.ErrorClass = "binding"
 		return obs
 	}
@@ -158,6 +158,29 @@ func ParsePageBalance(site string, page []byte, accountID string) Observation {
 	obs.AccountID = accountID
 	obs.ErrorClass = ""
 	return obs
+}
+
+// matchesPageAccountBinding 精确校验页面中包含 user.php?id=<accountID>，
+// 防止 accountID="123" 误匹配 user.php?id=12345 造成前缀 ID 串页。
+func matchesPageAccountBinding(page, accountID string) bool {
+	needle := "user.php?id=" + accountID
+	offset := 0
+	for {
+		idx := strings.Index(page[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		end := offset + idx + len(needle)
+		if end == len(page) {
+			return true
+		}
+		next := page[end]
+		isIDChar := (next >= '0' && next <= '9') || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || next == '_' || next == '-'
+		if !isIDChar {
+			return true
+		}
+		offset = offset + idx + 1
+	}
 }
 
 func countToken(value any) (int, bool) {

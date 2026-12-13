@@ -35,7 +35,12 @@ func (a *App) migrationStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-func (a *App) migrationRollback(w http.ResponseWriter, _ *http.Request) {
+func (a *App) migrationRollback(w http.ResponseWriter, r *http.Request) {
+	var body struct{}
+	if err := decode(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "需要有效的 JSON 请求体"})
+		return
+	}
 	if err := livemigrate.Rollback(a.engine, a.flows, a.ledger); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "MIGRATION_ROLLBACK_FAILED", "error": "回退没有完成，音乐文件未改动"})
 		return

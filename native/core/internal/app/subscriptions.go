@@ -442,7 +442,10 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 	if row.AlbumRetry == nil {
 		row.AlbumRetry = map[string]string{}
 	}
-	library := a.playlistLibrary()
+	library, err := a.loadPlaylistLibrary()
+	if err != nil {
+		return nil, err
+	}
 	var presence []bool
 	if len(library.scanFiles) > 0 {
 		library.useIndexSnapshot = true
@@ -749,6 +752,18 @@ func (a *App) updateStoredSubscription(row playlistSubscription) error {
 			}
 		}
 		return nil, errSubscriptionNotFound
+	})
+}
+
+func (a *App) upsertStoredSubscription(row playlistSubscription) error {
+	return a.rewriteSubscription(row.PlaylistID, func(rows []playlistSubscription) ([]playlistSubscription, error) {
+		for i := range rows {
+			if rows[i].PlaylistID == row.PlaylistID {
+				rows[i] = row
+				return rows, nil
+			}
+		}
+		return append(rows, row), nil
 	})
 }
 

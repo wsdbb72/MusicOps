@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -68,8 +69,13 @@ func (a *App) openImport(w http.ResponseWriter, r *http.Request) {
 	if origin == "" {
 		origin = "local_import"
 	}
+	sourceDigest, err := hashFile(path)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "code": "NOT_FOUND", "error": "源文件无法读取", "written": false})
+		return
+	}
 	result, err := audiorelease.Release(r.Context(), a.engine, audiorelease.Request{
-		RequestID: audioRequestID(root, body.Track), RootID: root,
+		RequestID: openImportRequestID(root, body.Track, sourceDigest), RootID: root,
 		Artist: body.Artist, Album: body.Album, Title: body.Title, Track: body.Track,
 		SourceName: filepath.Base(path), Origin: origin,
 		Incoming: incoming, Library: a.libraryDir(), Decoder: audiorelease.SystemDecoder(),
@@ -105,4 +111,11 @@ func (a *App) openImport(w http.ResponseWriter, r *http.Request) {
 func derivedImportRoot(artist, album string) string {
 	sum := sha256.Sum256([]byte("open-import\x00" + artistnorm.Key(artist) + "\x00" + foldTagText(album)))
 	return "imp-" + hex.EncodeToString(sum[:8])
+}
+
+// openImportRequestID 把源文件内容摘要纳入幂等键：
+// 同一文件重复导入同一 (root, track) 仍可幂等重放，不同文件不会静默重放旧回执。
+func openImportRequestID(root string, track int, sourceDigest string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("open-import-req\x00%s\x00%d\x00%s", root, track, sourceDigest)))
+	return "imp-" + hex.EncodeToString(sum[:16])
 }

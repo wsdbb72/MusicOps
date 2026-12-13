@@ -306,7 +306,11 @@ func remoteIDOK(platform, id string) bool {
 }
 
 func (a *App) readPlaylistPage(ctx context.Context, spec remotePlatform, origin, id string, page int, cookie, bearer string) ([]byte, error) {
-	request, err := playlistPageRequest(ctx, spec, origin, id, page)
+	return a.readPlaylistPageWithToken(ctx, spec, origin, id, page, "", cookie, bearer)
+}
+
+func (a *App) readPlaylistPageWithToken(ctx context.Context, spec remotePlatform, origin, id string, page int, pageToken, cookie, bearer string) ([]byte, error) {
+	request, err := playlistPageRequestWithToken(ctx, spec, origin, id, page, pageToken)
 	if err != nil {
 		return nil, errors.New("歌单地址无效")
 	}

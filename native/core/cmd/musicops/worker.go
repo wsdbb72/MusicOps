@@ -30,7 +30,7 @@ var workerRoutes = map[string]workerRoute{
 	"resolve_metadata":         {method: http.MethodPost, path: "/v1/library/metadata"},
 	"accept_metadata":          {method: http.MethodPost, path: "/v1/library/metadata"},
 	"refresh_playlist":         {method: http.MethodPost, path: "/v1/playlists/fetch"},
-	"parse_playlist":           {method: http.MethodPost, path: "/v1/playlists/import"},
+	"parse_playlist":           {method: http.MethodPost, path: "/v1/playlists"},
 	"locate_playlist":          {method: http.MethodPost, path: "/v1/playlists/locate"},
 	"list_subscriptions":       {method: http.MethodGet, path: "/v1/subscriptions"},
 	"check_subscription":       {method: http.MethodPost, path: "/v1/subscriptions/check"},

@@ -137,6 +137,48 @@ func (a *App) saveLibraryAutomationScanCache(doc libraryAutomationScanDocument) 
 	return a.casSaveJSON(libraryAutomationScanKey, raw)
 }
 
+// invalidateLibraryAutomationScanEntries 从自动化扫描缓存中移除刚改写标签的文件，
+// 确保后续歌单/订阅快照检查不会继续复用旧标签。
+func (a *App) invalidateLibraryAutomationScanEntries(paths ...string) {
+	if a == nil || a.engine == nil || len(paths) == 0 {
+		return
+	}
+	currentRoot := filepath.Clean(a.libraryDir())
+	_ = a.updateJSONSetting(libraryAutomationScanKey, func(found bool, raw []byte) ([]byte, error) {
+		if !found || len(raw) == 0 {
+			return raw, nil
+		}
+		var doc libraryAutomationScanDocument
+		if err := json.Unmarshal(raw, &doc); err != nil || doc.Files == nil {
+			return raw, nil
+		}
+		changed := false
+		for _, p := range paths {
+			if strings.TrimSpace(p) == "" {
+				continue
+			}
+			if doc.Root != "" {
+				k := automationCacheKey(doc.Root, p)
+				if _, ok := doc.Files[k]; ok {
+					delete(doc.Files, k)
+					changed = true
+				}
+			}
+			if currentRoot != "" {
+				k := automationCacheKey(currentRoot, p)
+				if _, ok := doc.Files[k]; ok {
+					delete(doc.Files, k)
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			return raw, nil
+		}
+		return json.Marshal(doc)
+	})
+}
+
 func (a *App) loadLibraryDuplicateCache(root string) libraryAutomationScanDocument {
 	empty := libraryAutomationScanDocument{Version: libraryDuplicateCacheVersion, Root: filepath.Clean(root), Files: map[string]cachedLibraryScan{}}
 	doc := libraryAutomationScanDocument{}
@@ -380,6 +422,9 @@ func (s *libraryAutomationState) snapshot() (bool, libraryAutomationReport) {
 	defer s.mu.Unlock()
 	report := s.report
 	report.Running = s.running
+	if len(s.report.Errors) > 0 {
+		report.Errors = append([]string(nil), s.report.Errors...)
+	}
 	return s.running, report
 }
 
@@ -437,6 +482,14 @@ func (s *libraryAutomationState) claimAttempt(key string, now time.Time) bool {
 	}
 	s.attempts[key] = now
 	return true
+}
+
+func (s *libraryAutomationState) releaseAttempt(key string) {
+	s.mu.Lock()
+	if s.attempts != nil {
+		delete(s.attempts, key)
+	}
+	s.mu.Unlock()
 }
 
 func (s *libraryAutomationState) begin() (context.Context, bool) {
@@ -545,11 +598,21 @@ func (a *App) runLibraryAutomationScheduler(stop <-chan struct{}) {
 			checkpoint, checkpointErr := a.loadLibraryAutomationCheckpoint()
 			if checkpointErr != nil {
 				a.libraryAutomation.addError(fmt.Errorf("读取自动维护计划失败: %w", checkpointErr))
+				// 检查点损坏时原地重建带冷却的合法检查点，避免每次 tick 报错并陷入 5 分钟全库重扫循环。
+				_ = a.updateLibraryAutomationCheckpoint(func(cp *libraryAutomationSchedule) {
+					if cp.RetryAfterNS == 0 {
+						cp.RetryAfterNS = now.Add(libraryAutomationFailureRetry).UnixNano()
+					}
+					cp.LastStatus = "recovered"
+				})
 			}
 			nextRun := libraryAutomationNextRun(now, checkpoint, delay)
 			running, report := a.libraryAutomation.snapshot()
 			if !running && report.Backlog && report.Finished != "" && report.Finished != lastBacklogFinished {
 				retryDelay := time.Minute
+				if report.BlockedBy != "" && retryDelay < libraryAutomationFailureRetry {
+					retryDelay = libraryAutomationFailureRetry
+				}
 				if report.RetryAfterSec > int(retryDelay/time.Second) {
 					retryDelay = time.Duration(report.RetryAfterSec) * time.Second
 				}
@@ -1102,27 +1165,35 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 		if ctx.Err() != nil || catalogPaused || catalogExpired() {
 			break
 		}
-		eligible := make([]string, 0, len(catalogByDir[dir]))
-		for _, path := range catalogByDir[dir] {
-			if state.claimAttempt("catalog|"+path, time.Now()) {
-				eligible = append(eligible, path)
-			} else {
-				skipped++
-			}
-		}
-		for start := 0; start < len(eligible); start += scrapeBatchMaxFiles {
-			if ctx.Err() != nil || catalogExpired() {
+		dirPaths := catalogByDir[dir]
+		for start := 0; start < len(dirPaths); start += scrapeBatchMaxFiles {
+			if ctx.Err() != nil || catalogPaused || catalogExpired() {
 				break
 			}
 			end := start + scrapeBatchMaxFiles
-			if end > len(eligible) {
-				end = len(eligible)
+			if end > len(dirPaths) {
+				end = len(dirPaths)
 			}
-			chunk := eligible[start:end]
+			chunk := make([]string, 0, end-start)
+			for _, path := range dirPaths[start:end] {
+				if state.claimAttempt("catalog|"+path, time.Now()) {
+					chunk = append(chunk, path)
+				} else {
+					skipped++
+				}
+			}
+			if len(chunk) == 0 {
+				continue
+			}
 			for _, path := range chunk {
 				invalidated[automationCacheKey(root, path)] = true
 			}
 			counts, err := a.runAutomatedScrapeChunk(ctx, chunk, false)
+			if err != nil || ctx.Err() != nil {
+				for _, path := range chunk {
+					state.releaseAttempt("catalog|" + path)
+				}
+			}
 			processed += len(chunk)
 			state.update(func(report *libraryAutomationReport) {
 				report.ScrapeProcessed = processed
@@ -1150,27 +1221,35 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 		if ctx.Err() != nil || catalogPaused || catalogExpired() {
 			break
 		}
-		eligible := make([]string, 0, len(genericByDir[dir]))
-		for _, path := range genericByDir[dir] {
-			if state.claimAttempt("catalog-generic|"+path, time.Now()) {
-				eligible = append(eligible, path)
-			} else {
-				skipped++
-			}
-		}
-		for start := 0; start < len(eligible); start += scrapeBatchMaxFiles {
-			if ctx.Err() != nil || catalogExpired() {
+		dirPaths := genericByDir[dir]
+		for start := 0; start < len(dirPaths); start += scrapeBatchMaxFiles {
+			if ctx.Err() != nil || catalogPaused || catalogExpired() {
 				break
 			}
 			end := start + scrapeBatchMaxFiles
-			if end > len(eligible) {
-				end = len(eligible)
+			if end > len(dirPaths) {
+				end = len(dirPaths)
 			}
-			chunk := eligible[start:end]
+			chunk := make([]string, 0, end-start)
+			for _, path := range dirPaths[start:end] {
+				if state.claimAttempt("catalog-generic|"+path, time.Now()) {
+					chunk = append(chunk, path)
+				} else {
+					skipped++
+				}
+			}
+			if len(chunk) == 0 {
+				continue
+			}
 			for _, path := range chunk {
 				invalidated[automationCacheKey(root, path)] = true
 			}
 			counts, err := a.runAutomatedGenericScrapeDir(ctx, dir, chunk)
+			if err != nil || ctx.Err() != nil {
+				for _, path := range chunk {
+					state.releaseAttempt("catalog-generic|" + path)
+				}
+			}
 			processed += len(chunk)
 			state.update(func(report *libraryAutomationReport) {
 				report.ScrapeProcessed = processed
@@ -1249,6 +1328,7 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 							consecutiveTransient.Store(0)
 						} else if err != nil {
 							otherFailed.Add(1)
+							state.releaseAttempt("artwork-other|" + path)
 						} else {
 							otherSkipped.Add(1)
 							consecutiveTransient.Store(0)
@@ -1289,6 +1369,7 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 			select {
 			case jobs <- path:
 			case <-workCtx.Done():
+				state.releaseAttempt("artwork-other|" + path)
 				break feedArtwork
 			}
 		}
@@ -1299,7 +1380,9 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 		artworkFailed += int(otherFailed.Load())
 		artworkWritten += int(otherWritten.Load())
 		if artworkFailed > 0 {
-			state.update(func(report *libraryAutomationReport) { report.Backlog = true })
+			state.update(func(report *libraryAutomationReport) {
+				report.deferFor(int(libraryAutomationFailureRetry/time.Second), report.Note)
+			})
 		}
 	}
 	state.update(func(report *libraryAutomationReport) {
@@ -1424,9 +1507,19 @@ func (a *App) runAutomatedGenericScrapeDir(ctx context.Context, dir string, path
 			if len(updates) == 0 {
 				continue
 			}
-			if _, err := writeGenericTags(ctx, info.Path, updates); err != nil {
+			written, err := writeGenericTags(ctx, info.Path, updates)
+			if err != nil {
 				counts.Failed++
 				continue
+			}
+			if len(written) > 0 {
+				if err := a.refreshPublishedDigests(info.Path); err != nil {
+					counts.Failed++
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
 			}
 			counts.Written++
 		}
@@ -1705,7 +1798,10 @@ func lyricsDigestShard(path string) int {
 	return int(hasher.Sum32() % uint32(lyricsDigestSlots))
 }
 
-func automationTrackIdentity(path string) (artist, album, title string, err error) {
+func automationTrackIdentity(ctx context.Context, root, path string) (artist, album, title string, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", "", err
+	}
 	if strings.EqualFold(filepath.Ext(path), ".flac") {
 		if tags, readErr := readFLACTagsPrefix(path); readErr == nil {
 			artist, album, title = strings.TrimSpace(tags.Artist), strings.TrimSpace(tags.Album), strings.TrimSpace(tags.Title)
@@ -1716,7 +1812,7 @@ func automationTrackIdentity(path string) (artist, album, title string, err erro
 		// fields from the managed path before invoking ffprobe: this keeps
 		// untagged files recoverable even when ffprobe itself cannot parse a
 		// damaged stream.
-		if pathArtist, pathAlbum, pathTitle, ok := localWorkflowIdentityFromPath(path); ok {
+		if pathArtist, pathAlbum, pathTitle, ok := localWorkflowIdentityFromPathInRoot(root, path); ok {
 			if artist == "" {
 				artist = pathArtist
 			}
@@ -1729,7 +1825,9 @@ func automationTrackIdentity(path string) (artist, album, title string, err erro
 		}
 	}
 	if artist == "" || album == "" || title == "" {
-		track, probeErr := probeLocalWorkflowTrackForRepair(context.Background(), path)
+		probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		track, probeErr := probeLocalWorkflowTrackForRepair(probeCtx, path)
+		cancel()
 		if probeErr != nil {
 			return "", "", "", probeErr
 		}
@@ -1743,7 +1841,7 @@ func (a *App) writeAutomationArtwork(ctx context.Context, path string) (bool, er
 }
 
 func (a *App) writeAutomationArtworkMode(ctx context.Context, path string, overwrite bool) (bool, error) {
-	artist, album, title, err := automationTrackIdentity(path)
+	artist, album, title, err := automationTrackIdentity(ctx, a.libraryDir(), path)
 	if err != nil {
 		return false, err
 	}
@@ -1905,6 +2003,7 @@ func (a *App) runAutomatedDeduplication(ctx context.Context) bool {
 				if report.BlockedReason == "" {
 					report.BlockedReason = "qBittorrent 不可达，无法确认种子文件是否仍在做种"
 				}
+				report.deferFor(int(libraryAutomationFailureRetry/time.Second), report.BlockedReason)
 			})
 			return true
 		}

@@ -848,7 +848,30 @@ func (c *Client) nexus(base Observation, q Query, text string) Observation {
 		status = "OK"
 	}
 	page := q.Page
-	return c.finish(q, Observation{Status: status, Candidates: candidates, Page: page, Pages: &page, SearchComplete: true})
+	pages := nexusMaxPage(text, page)
+	return c.finish(q, Observation{Status: status, Candidates: candidates, Page: page, Pages: &pages, SearchComplete: page >= pages})
+}
+
+var nexusPageLink = regexp.MustCompile(`(?i)torrents\.php\?[^"'<>\s]*?(?:[?&]|&amp;)page=(\d+)`)
+
+// nexusMaxPage 从 NexusPHP (open.cd) 搜索结果页的分页链接提取最大页码（1-based）。
+// NexusPHP 的 page 查询参数从 0 开始，page=1 对应第 2 页。
+func nexusMaxPage(text string, currentPage int) int {
+	maxPage := currentPage
+	if maxPage < 1 {
+		maxPage = 1
+	}
+	for _, match := range nexusPageLink.FindAllStringSubmatch(text, -1) {
+		if len(match) < 2 {
+			continue
+		}
+		if zeroBased, err := strconv.Atoi(match[1]); err == nil && zeroBased >= 0 {
+			if oneBased := zeroBased + 1; oneBased > maxPage {
+				maxPage = oneBased
+			}
+		}
+	}
+	return maxPage
 }
 
 type nexusRow struct{ id, title, text string }

@@ -538,7 +538,7 @@ func TestNeteaseEngineTranscodeFailureRemainsRetryable(t *testing.T) {
 		RootJobID: "netease-bad-lossy", Query: "Artist Example & Test",
 		ExpectedTitle: "First Album", ExpectedArtist: "Artist", PlaylistTrack: "Example & Test",
 	})
-	if path != "" || class != downloadpolicy.ClassRateLimited || !strings.Contains(note, "转 FLAC 失败：") {
+	if path != "" || class != downloadpolicy.ClassNetwork || !strings.Contains(note, "转 FLAC 失败：") {
 		t.Fatalf("path=%q class=%q note=%q", path, class, note)
 	}
 }

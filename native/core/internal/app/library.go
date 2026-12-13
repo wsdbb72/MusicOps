@@ -34,7 +34,6 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
-	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
 	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 	"github.com/wsdbb72/MusicOps/native/core/internal/qbittorrent"
 	"github.com/wsdbb72/MusicOps/native/core/internal/wavflac"
@@ -581,7 +580,7 @@ func probeDuplicateAudio(ctx context.Context, path, format string) (duplicateAud
 		}
 	}
 	if info.Duration <= 0 && strings.EqualFold(format, "flac") {
-		if tags, tagErr := flactags.ReadFile(path); tagErr == nil && tags.StreamInfo.SampleRate > 0 {
+		if tags, tagErr := readFLACTagsPrefix(path); tagErr == nil && tags.StreamInfo.SampleRate > 0 {
 			info.Duration = float64(tags.StreamInfo.TotalSamples) / float64(tags.StreamInfo.SampleRate)
 		}
 	}
@@ -984,6 +983,7 @@ type mergeMove struct {
 	Format     string `json:"format,omitempty"`
 	Origin     string `json:"origin,omitempty"`
 	SourceName string `json:"source_name,omitempty"`
+	LibraryDir string `json:"library_dir,omitempty"`
 	From       string `json:"from"`
 	Quarantine string `json:"quarantine"`
 	SHA256     string `json:"sha256"`
@@ -1383,7 +1383,7 @@ func (a *App) fillMissingTags(group *duplicateGroup) ([]string, error) {
 	if !strings.EqualFold(filepath.Ext(keeperPath), ".flac") {
 		return nil, nil
 	}
-	keeper, err := flactags.ReadFile(keeperPath)
+	keeper, err := readFLACTagsPrefix(keeperPath)
 	if err != nil {
 		return nil, err
 	}
@@ -1396,7 +1396,7 @@ func (a *App) fillMissingTags(group *duplicateGroup) ([]string, error) {
 		if !strings.EqualFold(filepath.Ext(path), ".flac") {
 			continue
 		}
-		tags, err := flactags.ReadFile(path)
+		tags, err := readFLACTagsPrefix(path)
 		if err != nil {
 			continue
 		}
@@ -1559,7 +1559,11 @@ func (a *App) quarantineFileContext(ctx context.Context, receipt *mergeReceipt, 
 		return err
 	}
 	movedAudio = true
-	receipt.Moved = append(receipt.Moved, mergeMove{RequestID: file.RequestID, RootID: file.RootID, Track: file.Track, Format: file.Format, Origin: file.Origin, SourceName: file.SourceName, From: from, Quarantine: dest, SHA256: file.SHA256})
+	sourceLibrary := strings.TrimSpace(file.LibraryDir)
+	if sourceLibrary == "" {
+		sourceLibrary = a.defaultLibraryDir()
+	}
+	receipt.Moved = append(receipt.Moved, mergeMove{RequestID: file.RequestID, RootID: file.RootID, Track: file.Track, Format: file.Format, Origin: file.Origin, SourceName: file.SourceName, LibraryDir: sourceLibrary, From: from, Quarantine: dest, SHA256: file.SHA256})
 	// The sidecar travels with its audio file; a missing sidecar is fine.
 	// Both spellings are moved: the standard "<track>.lrc" this build writes
 	// and the older "<track>.flac.lrc" an earlier build left behind.
@@ -1836,7 +1840,8 @@ func (a *App) duplicateRestore(w http.ResponseWriter, r *http.Request) {
 // identity for legacy receipts; the publish verifier can still recover those
 // from its own deterministic receipt when the task is retried.
 func (a *App) recoverRestoredMergeRecords(moves []mergeMove) (int, []string) {
-	library := a.libraryDir()
+	currentLibrary := a.libraryDir()
+	defaultLibrary := a.defaultLibraryDir()
 	recovered := 0
 	seen := map[string]bool{}
 	errorsOut := []string{}
@@ -1846,14 +1851,21 @@ func (a *App) recoverRestoredMergeRecords(moves []mergeMove) (int, []string) {
 			continue
 		}
 		seen[move.RequestID] = true
-		if !insideDir(library, move.From) {
+		targetLibrary := ""
+		for _, candidate := range []string{strings.TrimSpace(move.LibraryDir), currentLibrary, defaultLibrary} {
+			if candidate != "" && insideDir(candidate, move.From) {
+				targetLibrary = candidate
+				break
+			}
+		}
+		if targetLibrary == "" {
 			errorsOut = append(errorsOut, move.RequestID+"：恢复文件不在音乐库内")
 			continue
 		}
 		_, err := audiorelease.RecoverPublished(context.Background(), a.engine, audiorelease.RecoverInput{
 			RequestID: move.RequestID, RootID: move.RootID, Track: move.Track,
 			SHA256: move.SHA256, Format: move.Format, Origin: move.Origin,
-			SourceName: move.SourceName, PathHint: move.From, Library: library, Decoder: decoder,
+			SourceName: move.SourceName, PathHint: move.From, Library: targetLibrary, Decoder: decoder,
 		})
 		if err != nil {
 			errorsOut = append(errorsOut, move.RequestID+"："+scrub(err.Error()))
@@ -2024,7 +2036,7 @@ func (a *App) planArtistFolder(entry audiorelease.Entry, library string) artistF
 	var album string
 	switch strings.ToLower(filepath.Ext(full)) {
 	case ".flac":
-		if tags, err := flactags.ReadFile(full); err == nil {
+		if tags, err := readFLACTagsPrefix(full); err == nil {
 			if strings.TrimSpace(tags.AlbumArtist) != "" {
 				artists = []string{tags.AlbumArtist}
 			} else {

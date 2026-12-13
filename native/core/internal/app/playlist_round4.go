@@ -46,16 +46,15 @@ func (a *App) fetchNetease(ctx context.Context, spec remotePlatform, origin, id,
 	ids := neteaseIDs(decoded.Playlist.TrackIDs)
 	truncated := false
 	if len(ids) > len(tracks) {
-		missing := ids
-		if len(tracks) > 0 && len(tracks) < len(ids) {
-			missing = ids[len(tracks):]
+		missing := missingNeteaseTrackIDs(ids, decoded.Playlist.Tracks, tracks)
+		if len(missing) > 0 {
+			more, short, err := a.neteaseSongDetails(ctx, spec, origin, missing, cookie, bearer)
+			if err != nil {
+				return remotePlaylist{}, err
+			}
+			tracks = append(tracks, more...)
+			truncated = short
 		}
-		more, short, err := a.neteaseSongDetails(ctx, spec, origin, missing, cookie, bearer)
-		if err != nil {
-			return remotePlaylist{}, err
-		}
-		tracks = append(tracks, more...)
-		truncated = short
 	}
 	if len(tracks) == 0 {
 		return remotePlaylist{}, errors.New("网易云音乐歌单没有可读曲目")
@@ -65,6 +64,41 @@ func (a *App) fetchNetease(ctx context.Context, spec remotePlatform, origin, id,
 		name = spec.Name
 	}
 	return remotePlaylist{Platform: "netease", ID: id, Name: name, Tracks: tracks, Truncated: truncated}, nil
+}
+
+func missingNeteaseTrackIDs(ids []int, rawTracks []any, parsed []playlistTrack) []int {
+	if len(parsed) == 0 && len(rawTracks) == 0 {
+		return ids
+	}
+	have := make(map[int]bool, len(parsed)+len(rawTracks))
+	for _, track := range parsed {
+		if track.NeteaseSongID > 0 {
+			have[int(track.NeteaseSongID)] = true
+		}
+	}
+	for _, item := range rawTracks {
+		if row, ok := item.(map[string]any); ok {
+			if id := wideID(row["id"]); id > 0 {
+				have[id] = true
+			}
+		}
+	}
+	if len(have) == 0 {
+		// 兼容未携带 id 字段的旧响应或测试桩：按原始条数截断。
+		if len(rawTracks) < len(ids) {
+			return ids[len(rawTracks):]
+		}
+		return nil
+	}
+	seen := make(map[int]bool, len(ids))
+	missing := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if !have[id] && !seen[id] {
+			seen[id] = true
+			missing = append(missing, id)
+		}
+	}
+	return missing
 }
 
 func neteaseIDs(raw []any) []int {
@@ -511,8 +545,10 @@ func (a *App) fetchPaged(ctx context.Context, spec remotePlatform, platform, ori
 	var prevPage []playlistTrack
 	name := spec.Name
 	truncated := false
+	pageToken := ""
+	seenTokens := map[string]bool{}
 	for page := 0; page < 20; page++ {
-		payload, err := a.readPlaylistPage(ctx, spec, origin, id, page, header, bearer)
+		payload, err := a.readPlaylistPageWithToken(ctx, spec, origin, id, page, pageToken, header, bearer)
 		if err != nil {
 			return remotePlaylist{}, err
 		}
@@ -538,6 +574,21 @@ func (a *App) fetchPaged(ctx context.Context, spec remotePlatform, platform, ori
 		}
 		prevPage = part
 		tracks = append(tracks, part...)
+		if platform == "youtube" {
+			nextToken := extractNextPageToken(payload)
+			if nextToken == "" {
+				truncated = total > len(tracks)
+				break
+			}
+			if seenTokens[nextToken] {
+				truncated = true
+				break
+			}
+			seenTokens[nextToken] = true
+			pageToken = nextToken
+			truncated = page == 19
+			continue
+		}
 		if total <= len(tracks) {
 			truncated = false
 			break
@@ -548,6 +599,16 @@ func (a *App) fetchPaged(ctx context.Context, spec remotePlatform, platform, ori
 		return remotePlaylist{}, errors.New(spec.Name + " 歌单没有可读曲目")
 	}
 	return remotePlaylist{Platform: platform, ID: id, Name: name, Tracks: tracks, Truncated: truncated}, nil
+}
+
+func extractNextPageToken(payload []byte) string {
+	var body struct {
+		NextPageToken string `json:"nextPageToken"`
+	}
+	if json.Unmarshal(payload, &body) != nil {
+		return ""
+	}
+	return strings.TrimSpace(body.NextPageToken)
 }
 
 func samePlaylistPage(a, b []playlistTrack) bool {

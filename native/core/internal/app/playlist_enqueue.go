@@ -139,6 +139,7 @@ type playlistPresenceResult struct {
 type playlistPresenceFlight struct {
 	done      chan struct{}
 	unchanged bool
+	cacheable bool
 }
 
 // playlistPresenceCache lets workers share verification results. A common
@@ -159,33 +160,41 @@ func newPlaylistPresenceCache() *playlistPresenceCache {
 	}
 }
 
-func (cache *playlistPresenceCache) verify(id string, compute func() playlistPresenceResult) bool {
-	cache.mu.Lock()
-	if result, found := cache.results[id]; found {
+func (cache *playlistPresenceCache) verify(id string, compute func() (playlistPresenceResult, bool)) bool {
+	for {
+		cache.mu.Lock()
+		if result, found := cache.results[id]; found {
+			cache.mu.Unlock()
+			return result.unchanged
+		}
+		if flight, found := cache.flights[id]; found {
+			cache.mu.Unlock()
+			<-flight.done
+			if flight.cacheable {
+				return flight.unchanged
+			}
+			continue
+		}
+		flight := &playlistPresenceFlight{done: make(chan struct{})}
+		cache.flights[id] = flight
+		cache.mu.Unlock()
+
+		result, cacheable := compute()
+
+		cache.mu.Lock()
+		flight.unchanged = result.unchanged
+		flight.cacheable = cacheable
+		if cacheable {
+			cache.results[id] = result
+			if result.snapshot != nil {
+				cache.pending[id] = *result.snapshot
+			}
+		}
+		delete(cache.flights, id)
+		close(flight.done)
 		cache.mu.Unlock()
 		return result.unchanged
 	}
-	if flight, found := cache.flights[id]; found {
-		cache.mu.Unlock()
-		<-flight.done
-		return flight.unchanged
-	}
-	flight := &playlistPresenceFlight{done: make(chan struct{})}
-	cache.flights[id] = flight
-	cache.mu.Unlock()
-
-	result := compute()
-
-	cache.mu.Lock()
-	flight.unchanged = result.unchanged
-	cache.results[id] = result
-	if result.snapshot != nil {
-		cache.pending[id] = *result.snapshot
-	}
-	delete(cache.flights, id)
-	close(flight.done)
-	cache.mu.Unlock()
-	return result.unchanged
 }
 
 func (cache *playlistPresenceCache) takePending() []audiorelease.VerifiedPresence {
@@ -231,8 +240,25 @@ type playlistRecordingTags struct {
 }
 
 type playlistRecordingFlight struct {
-	done chan struct{}
-	tags playlistRecordingTags
+	done      chan struct{}
+	tags      playlistRecordingTags
+	cacheable bool
+}
+
+type playlistDerivedPairKey struct {
+	snapshot bool
+	key      [2]string
+}
+
+type playlistDerivedAlbumKey struct {
+	snapshot bool
+	album    string
+}
+
+type playlistValueFlight[T any] struct {
+	done      chan struct{}
+	value     T
+	cacheable bool
 }
 
 // playlistMetadataCache memoizes embedded tags and derived album views. A
@@ -242,199 +268,241 @@ type playlistMetadataCache struct {
 	mu                 sync.Mutex
 	recordings         map[string]playlistRecordingTags
 	recordingFlights   map[string]*playlistRecordingFlight
-	tagTitles          map[[2]string]map[string]bool
-	tagTitlesFlights   map[[2]string]chan struct{}
-	compilation        map[string]map[[2]string]bool
-	compilationFlights map[string]chan struct{}
-	albumGaps          map[[2]string]bool
-	albumGapFlights    map[[2]string]chan struct{}
-	albumStates        map[[2]string]playlistAlbumState
-	albumStateFlights  map[[2]string]chan struct{}
+	tagTitles          map[playlistDerivedPairKey]map[string]bool
+	tagTitlesFlights   map[playlistDerivedPairKey]*playlistValueFlight[map[string]bool]
+	compilation        map[playlistDerivedAlbumKey]map[[2]string]bool
+	compilationFlights map[playlistDerivedAlbumKey]*playlistValueFlight[map[[2]string]bool]
+	albumGaps          map[playlistDerivedPairKey]bool
+	albumGapFlights    map[playlistDerivedPairKey]*playlistValueFlight[bool]
+	albumStates        map[playlistDerivedPairKey]playlistAlbumState
+	albumStateFlights  map[playlistDerivedPairKey]*playlistValueFlight[playlistAlbumState]
 	trackTotals        map[string]int
-	trackTotalFlights  map[string]chan struct{}
+	trackTotalFlights  map[string]*playlistValueFlight[int]
 }
 
 func newPlaylistMetadataCache() *playlistMetadataCache {
 	return &playlistMetadataCache{
 		recordings:         map[string]playlistRecordingTags{},
 		recordingFlights:   map[string]*playlistRecordingFlight{},
-		tagTitles:          map[[2]string]map[string]bool{},
-		tagTitlesFlights:   map[[2]string]chan struct{}{},
-		compilation:        map[string]map[[2]string]bool{},
-		compilationFlights: map[string]chan struct{}{},
-		albumGaps:          map[[2]string]bool{},
-		albumGapFlights:    map[[2]string]chan struct{}{},
-		albumStates:        map[[2]string]playlistAlbumState{},
-		albumStateFlights:  map[[2]string]chan struct{}{},
+		tagTitles:          map[playlistDerivedPairKey]map[string]bool{},
+		tagTitlesFlights:   map[playlistDerivedPairKey]*playlistValueFlight[map[string]bool]{},
+		compilation:        map[playlistDerivedAlbumKey]map[[2]string]bool{},
+		compilationFlights: map[playlistDerivedAlbumKey]*playlistValueFlight[map[[2]string]bool]{},
+		albumGaps:          map[playlistDerivedPairKey]bool{},
+		albumGapFlights:    map[playlistDerivedPairKey]*playlistValueFlight[bool]{},
+		albumStates:        map[playlistDerivedPairKey]playlistAlbumState{},
+		albumStateFlights:  map[playlistDerivedPairKey]*playlistValueFlight[playlistAlbumState]{},
 		trackTotals:        map[string]int{},
-		trackTotalFlights:  map[string]chan struct{}{},
+		trackTotalFlights:  map[string]*playlistValueFlight[int]{},
 	}
 }
 
-func (cache *playlistMetadataCache) recording(path string, compute func() playlistRecordingTags) playlistRecordingTags {
-	cache.mu.Lock()
-	if result, found := cache.recordings[path]; found {
-		cache.mu.Unlock()
-		return result
-	}
-	if flight, found := cache.recordingFlights[path]; found {
-		cache.mu.Unlock()
-		<-flight.done
-		return flight.tags
-	}
-	flight := &playlistRecordingFlight{done: make(chan struct{})}
-	cache.recordingFlights[path] = flight
-	cache.mu.Unlock()
-
-	result := compute()
-
-	cache.mu.Lock()
-	flight.tags = result
-	cache.recordings[path] = result
-	delete(cache.recordingFlights, path)
-	close(flight.done)
-	cache.mu.Unlock()
-	return result
-}
-
-func (cache *playlistMetadataCache) trackTotalFor(path string, compute func() int) int {
-	cache.mu.Lock()
-	if result, found := cache.trackTotals[path]; found {
-		cache.mu.Unlock()
-		return result
-	}
-	if flight, found := cache.trackTotalFlights[path]; found {
-		cache.mu.Unlock()
-		<-flight
+func (cache *playlistMetadataCache) recording(path string, compute func() (playlistRecordingTags, bool)) playlistRecordingTags {
+	for {
 		cache.mu.Lock()
-		result := cache.trackTotals[path]
+		if result, found := cache.recordings[path]; found {
+			cache.mu.Unlock()
+			return result
+		}
+		if flight, found := cache.recordingFlights[path]; found {
+			cache.mu.Unlock()
+			<-flight.done
+			if flight.cacheable {
+				return flight.tags
+			}
+			continue
+		}
+		flight := &playlistRecordingFlight{done: make(chan struct{})}
+		cache.recordingFlights[path] = flight
+		cache.mu.Unlock()
+
+		result, cacheable := compute()
+
+		cache.mu.Lock()
+		flight.tags = result
+		flight.cacheable = cacheable
+		if cacheable {
+			cache.recordings[path] = result
+		}
+		delete(cache.recordingFlights, path)
+		close(flight.done)
 		cache.mu.Unlock()
 		return result
 	}
-	flight := make(chan struct{})
-	cache.trackTotalFlights[path] = flight
-	cache.mu.Unlock()
-
-	result := compute()
-
-	cache.mu.Lock()
-	cache.trackTotals[path] = result
-	delete(cache.trackTotalFlights, path)
-	close(flight)
-	cache.mu.Unlock()
-	return result
 }
 
-func (cache *playlistMetadataCache) tagTitlesFor(key [2]string, compute func() map[string]bool) map[string]bool {
-	cache.mu.Lock()
-	if result, found := cache.tagTitles[key]; found {
-		cache.mu.Unlock()
-		return result
-	}
-	if flight, found := cache.tagTitlesFlights[key]; found {
-		cache.mu.Unlock()
-		<-flight
+func (cache *playlistMetadataCache) trackTotalFor(path string, compute func() (int, bool)) int {
+	for {
 		cache.mu.Lock()
-		result := cache.tagTitles[key]
+		if result, found := cache.trackTotals[path]; found {
+			cache.mu.Unlock()
+			return result
+		}
+		if flight, found := cache.trackTotalFlights[path]; found {
+			cache.mu.Unlock()
+			<-flight.done
+			if flight.cacheable {
+				return flight.value
+			}
+			continue
+		}
+		flight := &playlistValueFlight[int]{done: make(chan struct{})}
+		cache.trackTotalFlights[path] = flight
+		cache.mu.Unlock()
+
+		result, cacheable := compute()
+
+		cache.mu.Lock()
+		flight.value = result
+		flight.cacheable = cacheable
+		if cacheable {
+			cache.trackTotals[path] = result
+		}
+		delete(cache.trackTotalFlights, path)
+		close(flight.done)
 		cache.mu.Unlock()
 		return result
 	}
-	flight := make(chan struct{})
-	cache.tagTitlesFlights[key] = flight
-	cache.mu.Unlock()
-
-	result := compute()
-
-	cache.mu.Lock()
-	cache.tagTitles[key] = result
-	delete(cache.tagTitlesFlights, key)
-	close(flight)
-	cache.mu.Unlock()
-	return result
 }
 
-func (cache *playlistMetadataCache) compilationFor(album string, compute func() map[[2]string]bool) map[[2]string]bool {
-	cache.mu.Lock()
-	if result, found := cache.compilation[album]; found {
-		cache.mu.Unlock()
-		return result
-	}
-	if flight, found := cache.compilationFlights[album]; found {
-		cache.mu.Unlock()
-		<-flight
+func (cache *playlistMetadataCache) tagTitlesFor(snapshot bool, key [2]string, compute func() (map[string]bool, bool)) map[string]bool {
+	ck := playlistDerivedPairKey{snapshot: snapshot, key: key}
+	for {
 		cache.mu.Lock()
-		result := cache.compilation[album]
+		if result, found := cache.tagTitles[ck]; found {
+			cache.mu.Unlock()
+			return result
+		}
+		if flight, found := cache.tagTitlesFlights[ck]; found {
+			cache.mu.Unlock()
+			<-flight.done
+			if flight.cacheable {
+				return flight.value
+			}
+			continue
+		}
+		flight := &playlistValueFlight[map[string]bool]{done: make(chan struct{})}
+		cache.tagTitlesFlights[ck] = flight
+		cache.mu.Unlock()
+
+		result, cacheable := compute()
+
+		cache.mu.Lock()
+		flight.value = result
+		flight.cacheable = cacheable
+		if cacheable {
+			cache.tagTitles[ck] = result
+		}
+		delete(cache.tagTitlesFlights, ck)
+		close(flight.done)
 		cache.mu.Unlock()
 		return result
 	}
-	flight := make(chan struct{})
-	cache.compilationFlights[album] = flight
-	cache.mu.Unlock()
-
-	result := compute()
-
-	cache.mu.Lock()
-	cache.compilation[album] = result
-	delete(cache.compilationFlights, album)
-	close(flight)
-	cache.mu.Unlock()
-	return result
 }
 
-func (cache *playlistMetadataCache) albumGapFor(key [2]string, compute func() bool) bool {
-	cache.mu.Lock()
-	if result, found := cache.albumGaps[key]; found {
-		cache.mu.Unlock()
-		return result
-	}
-	if flight, found := cache.albumGapFlights[key]; found {
-		cache.mu.Unlock()
-		<-flight
+func (cache *playlistMetadataCache) compilationFor(snapshot bool, album string, compute func() (map[[2]string]bool, bool)) map[[2]string]bool {
+	ck := playlistDerivedAlbumKey{snapshot: snapshot, album: album}
+	for {
 		cache.mu.Lock()
-		result := cache.albumGaps[key]
+		if result, found := cache.compilation[ck]; found {
+			cache.mu.Unlock()
+			return result
+		}
+		if flight, found := cache.compilationFlights[ck]; found {
+			cache.mu.Unlock()
+			<-flight.done
+			if flight.cacheable {
+				return flight.value
+			}
+			continue
+		}
+		flight := &playlistValueFlight[map[[2]string]bool]{done: make(chan struct{})}
+		cache.compilationFlights[ck] = flight
+		cache.mu.Unlock()
+
+		result, cacheable := compute()
+
+		cache.mu.Lock()
+		flight.value = result
+		flight.cacheable = cacheable
+		if cacheable {
+			cache.compilation[ck] = result
+		}
+		delete(cache.compilationFlights, ck)
+		close(flight.done)
 		cache.mu.Unlock()
 		return result
 	}
-	flight := make(chan struct{})
-	cache.albumGapFlights[key] = flight
-	cache.mu.Unlock()
-
-	result := compute()
-
-	cache.mu.Lock()
-	cache.albumGaps[key] = result
-	delete(cache.albumGapFlights, key)
-	close(flight)
-	cache.mu.Unlock()
-	return result
 }
 
-func (cache *playlistMetadataCache) albumStateFor(key [2]string, compute func() playlistAlbumState) playlistAlbumState {
-	cache.mu.Lock()
-	if result, found := cache.albumStates[key]; found {
-		cache.mu.Unlock()
-		return result
-	}
-	if flight, found := cache.albumStateFlights[key]; found {
-		cache.mu.Unlock()
-		<-flight
+func (cache *playlistMetadataCache) albumGapFor(snapshot bool, key [2]string, compute func() (bool, bool)) bool {
+	ck := playlistDerivedPairKey{snapshot: snapshot, key: key}
+	for {
 		cache.mu.Lock()
-		result := cache.albumStates[key]
+		if result, found := cache.albumGaps[ck]; found {
+			cache.mu.Unlock()
+			return result
+		}
+		if flight, found := cache.albumGapFlights[ck]; found {
+			cache.mu.Unlock()
+			<-flight.done
+			if flight.cacheable {
+				return flight.value
+			}
+			continue
+		}
+		flight := &playlistValueFlight[bool]{done: make(chan struct{})}
+		cache.albumGapFlights[ck] = flight
+		cache.mu.Unlock()
+
+		result, cacheable := compute()
+
+		cache.mu.Lock()
+		flight.value = result
+		flight.cacheable = cacheable
+		if cacheable {
+			cache.albumGaps[ck] = result
+		}
+		delete(cache.albumGapFlights, ck)
+		close(flight.done)
 		cache.mu.Unlock()
 		return result
 	}
-	flight := make(chan struct{})
-	cache.albumStateFlights[key] = flight
-	cache.mu.Unlock()
+}
 
-	result := compute()
+func (cache *playlistMetadataCache) albumStateFor(snapshot bool, key [2]string, compute func() (playlistAlbumState, bool)) playlistAlbumState {
+	ck := playlistDerivedPairKey{snapshot: snapshot, key: key}
+	for {
+		cache.mu.Lock()
+		if result, found := cache.albumStates[ck]; found {
+			cache.mu.Unlock()
+			return result
+		}
+		if flight, found := cache.albumStateFlights[ck]; found {
+			cache.mu.Unlock()
+			<-flight.done
+			if flight.cacheable {
+				return flight.value
+			}
+			continue
+		}
+		flight := &playlistValueFlight[playlistAlbumState]{done: make(chan struct{})}
+		cache.albumStateFlights[ck] = flight
+		cache.mu.Unlock()
 
-	cache.mu.Lock()
-	cache.albumStates[key] = result
-	delete(cache.albumStateFlights, key)
-	close(flight)
-	cache.mu.Unlock()
-	return result
+		result, cacheable := compute()
+
+		cache.mu.Lock()
+		flight.value = result
+		flight.cacheable = cacheable
+		if cacheable {
+			cache.albumStates[ck] = result
+		}
+		delete(cache.albumStateFlights, ck)
+		close(flight.done)
+		cache.mu.Unlock()
+		return result
+	}
 }
 
 var playlistTitleSeparators = strings.NewReplacer(
@@ -666,7 +734,7 @@ const (
 	playlistSnapshotRepairTimeout = 3 * time.Second
 )
 
-func (a *App) playlistLibrary() playlistLibraryIndex {
+func (a *App) loadPlaylistLibrary() (playlistLibraryIndex, error) {
 	// One immutable listing and its name index are reused by the preview and
 	// its immediate enqueue. Each file's state is still verified on first use.
 	a.playlistEntriesMu.Lock()
@@ -674,12 +742,13 @@ func (a *App) playlistLibrary() playlistLibraryIndex {
 	fresh := false
 	if !a.playlistEntriesCached || a.now().Sub(a.playlistEntriesAt) >= playlistLibraryCacheTTL {
 		entries, err := audiorelease.ListIndexed(a.engine)
-		if err == nil {
-			a.playlistEntriesCache = entries
-			a.playlistEntriesCached = true
-			a.playlistEntriesAt = a.now()
-			fresh = true
+		if err != nil {
+			return playlistLibraryIndex{}, err
 		}
+		a.playlistEntriesCache = entries
+		a.playlistEntriesCached = true
+		a.playlistEntriesAt = a.now()
+		fresh = true
 	}
 	if fresh || !a.playlistIndexCached {
 		var scan libraryAutomationScanDocument
@@ -689,7 +758,15 @@ func (a *App) playlistLibrary() playlistLibraryIndex {
 		a.playlistIndexCache = indexPlaylistLibraryWithMetadata(a.engine, a.playlistEntriesCache, scan.Root, scan.Files)
 		a.playlistIndexCached = true
 	}
-	return a.playlistIndexCache
+	return a.playlistIndexCache, nil
+}
+
+func (a *App) playlistLibrary() playlistLibraryIndex {
+	index, err := a.loadPlaylistLibrary()
+	if err != nil {
+		return indexPlaylistLibraryWithMetadata(a.engine, nil, "", nil)
+	}
+	return index
 }
 
 func (index playlistLibraryIndex) presenceWorker() playlistLibraryIndex {
@@ -712,7 +789,11 @@ func (a *App) playlistPresence(ctx context.Context, rows []playlistTrack) ([]boo
 	// The cached name index and shared verification memo stay valid for this
 	// cache window. Every library mutation explicitly invalidates both, while
 	// a repeated preview/enqueue no longer rebuilds the 75k-record map.
-	return playlistPresenceForIndexContext(ctx, a.playlistLibrary(), rows)
+	library, err := a.loadPlaylistLibrary()
+	if err != nil {
+		return nil, err
+	}
+	return playlistPresenceForIndexContext(ctx, library, rows)
 }
 
 func freshPlaylistVerificationIndex(index playlistLibraryIndex) playlistLibraryIndex {
@@ -1026,20 +1107,21 @@ func (index playlistLibraryIndex) albumTrackTotal(path string) int {
 	if index.useIndexSnapshot {
 		return 0
 	}
-	compute := func() int {
+	compute := func() (int, bool) {
 		if index.contextDone() {
-			return 0
+			return 0, false
 		}
 		tags, err := readFLACTagsPrefix(path)
 		if err != nil {
-			return 0
+			return 0, !index.contextDone()
 		}
-		return flacTrackTotal(tags)
+		return flacTrackTotal(tags), !index.contextDone()
 	}
 	if index.metadata != nil {
 		return index.metadata.trackTotalFor(path, compute)
 	}
-	return compute()
+	v, _ := compute()
+	return v
 }
 
 func (index playlistLibraryIndex) recording(path string) playlistRecordingTags {
@@ -1051,24 +1133,25 @@ func (index playlistLibraryIndex) recording(path string) playlistRecordingTags {
 	if index.useIndexSnapshot {
 		return playlistRecordingTags{}
 	}
-	compute := func() playlistRecordingTags {
+	compute := func() (playlistRecordingTags, bool) {
 		if index.contextDone() {
-			return playlistRecordingTags{}
+			return playlistRecordingTags{}, false
 		}
 		if strings.EqualFold(filepath.Ext(path), ".flac") {
 			if tags, err := readFLACTagsPrefix(path); err == nil {
 				duration, _ := flacDuration(tags.StreamInfo)
-				return playlistRecordingTags{artists: tags.Artists, album: tags.Album, title: tags.Title, duration: duration, trackTotal: flacTrackTotal(tags), trackTotalKnown: true}
+				return playlistRecordingTags{artists: tags.Artists, album: tags.Album, title: tags.Title, duration: duration, trackTotal: flacTrackTotal(tags), trackTotalKnown: true}, !index.contextDone()
 			}
-			return playlistRecordingTags{}
+			return playlistRecordingTags{}, !index.contextDone()
 		}
 		artists, album, title, duration := playlistRecordingEvidenceContext(index.ctx, path)
-		return playlistRecordingTags{artists: artists, album: album, title: title, duration: duration}
+		return playlistRecordingTags{artists: artists, album: album, title: title, duration: duration}, !index.contextDone()
 	}
 	if index.metadata != nil {
 		return index.metadata.recording(path, compute)
 	}
-	return compute()
+	v, _ := compute()
+	return v
 }
 
 func (index playlistLibraryIndex) trackTags(path string) (artists []string, album, title string) {
@@ -1077,11 +1160,11 @@ func (index playlistLibraryIndex) trackTags(path string) (artists []string, albu
 }
 
 func (index playlistLibraryIndex) albumTagTitles(key [2]string) map[string]bool {
-	build := func() map[string]bool {
+	build := func() (map[string]bool, bool) {
 		titles := map[string]bool{}
 		for _, id := range index.albums[key] {
 			if index.contextDone() {
-				return nil
+				return nil, false
 			}
 			if !index.isUnchanged(id) {
 				continue
@@ -1095,16 +1178,18 @@ func (index playlistLibraryIndex) albumTagTitles(key [2]string) map[string]bool 
 				titles[playlistMatchKey(tags.title)] = true
 			}
 		}
-		return titles
+		return titles, !index.contextDone()
 	}
 	if index.metadata != nil {
-		return index.metadata.tagTitlesFor(key, build)
+		return index.metadata.tagTitlesFor(index.useIndexSnapshot, key, build)
 	}
 	if titles, checked := index.tagTitles[key]; checked {
 		return titles
 	}
-	titles := build()
-	index.tagTitles[key] = titles
+	titles, cacheable := build()
+	if cacheable {
+		index.tagTitles[key] = titles
+	}
 	return titles
 }
 func (index playlistLibraryIndex) hasPlaylistRow(row playlistTrack) bool {
@@ -1491,11 +1576,11 @@ func (index playlistLibraryIndex) compilationMatches(album string) map[[2]string
 	if index.contextDone() {
 		return nil
 	}
-	build := func() map[[2]string]bool {
+	build := func() (map[[2]string]bool, bool) {
 		matches := map[[2]string]bool{}
 		for _, id := range index.albumMembers[album] {
 			if index.contextDone() {
-				return nil
+				return nil, false
 			}
 			if !index.isUnchanged(id) {
 				continue
@@ -1510,16 +1595,18 @@ func (index playlistLibraryIndex) compilationMatches(album string) map[[2]string
 				matches[[2]string{artistKey, playlistMatchKey(titleTag)}] = true
 			}
 		}
-		return matches
+		return matches, !index.contextDone()
 	}
 	if index.metadata != nil {
-		return index.metadata.compilationFor(album, build)
+		return index.metadata.compilationFor(index.useIndexSnapshot, album, build)
 	}
 	if matches, checked := index.compilationTags[album]; checked {
 		return matches
 	}
-	matches := build()
-	index.compilationTags[album] = matches
+	matches, cacheable := build()
+	if cacheable {
+		index.compilationTags[album] = matches
+	}
 	return matches
 }
 
@@ -1552,48 +1639,50 @@ func (index playlistLibraryIndex) isUnchanged(id string) bool {
 	if len(index.scanFiles) > 0 && index.scanPresence(id) {
 		return true
 	}
-	compute := func() playlistPresenceResult {
+	compute := func() (playlistPresenceResult, bool) {
 		ctx := index.ctx
 		if ctx == nil {
 			ctx = context.Background()
 		}
 		if err := ctx.Err(); err != nil {
-			return playlistPresenceResult{}
+			return playlistPresenceResult{}, false
 		}
 		if entry, found := index.records[id]; found {
 			path, pathFound := index.pathFor(id)
 			if !pathFound {
-				return playlistPresenceResult{}
+				return playlistPresenceResult{}, ctx.Err() == nil
 			}
 			info, statErr := os.Lstat(path)
 			if statErr != nil || !info.Mode().IsRegular() {
-				return playlistPresenceResult{}
+				return playlistPresenceResult{}, ctx.Err() == nil
 			}
 			if entry.HasIndexedStat() {
-				return playlistPresenceResult{unchanged: entry.IndexedStatMatches(info.Size(), info.ModTime().UnixNano())}
+				return playlistPresenceResult{unchanged: entry.IndexedStatMatches(info.Size(), info.ModTime().UnixNano())}, ctx.Err() == nil
 			}
 			// Playlist presence asks whether the indexed release still exists,
 			// not whether every byte is uncorrupted. A regular file at the indexed
 			// path is enough to stamp the current size/mtime snapshot. Content
 			// integrity remains the job of full-library verification, so a large
 			// playlist must never hash the whole music disk just to render.
-			return playlistPresenceResult{unchanged: true, snapshot: &audiorelease.VerifiedPresence{RequestID: id, RootID: entry.RootID, Track: entry.Track}}
+			return playlistPresenceResult{unchanged: true, snapshot: &audiorelease.VerifiedPresence{RequestID: id, RootID: entry.RootID, Track: entry.Track}}, ctx.Err() == nil
 		}
 		// Every indexed release is present in records above. An unknown id must
 		// not fall back to a full-file hash on a playlist request.
-		return playlistPresenceResult{}
+		return playlistPresenceResult{}, ctx.Err() == nil
 	}
 	if index.presence != nil {
 		return index.presence.verify(id, compute)
 	}
 	ok, checked := index.verified[id]
 	if !checked {
-		result := compute()
+		result, cacheable := compute()
 		ok = result.unchanged
-		if result.snapshot != nil {
-			index.pendingSnapshots[id] = *result.snapshot
+		if cacheable {
+			if result.snapshot != nil {
+				index.pendingSnapshots[id] = *result.snapshot
+			}
+			index.verified[id] = ok
 		}
-		index.verified[id] = ok
 	}
 	return ok
 }
@@ -1762,7 +1851,7 @@ func (index playlistLibraryIndex) albumCompletionState(artist, album string) pla
 		return playlistAlbumUnknown
 	}
 	key := [2]string{libraryPathKey(artist), libraryPathKey(album)}
-	build := func() playlistAlbumState {
+	build := func() (playlistAlbumState, bool) {
 		ids := append([]string(nil), index.albums[key]...)
 		exact := make(map[string]bool, len(ids))
 		for _, id := range ids {
@@ -1788,7 +1877,7 @@ func (index playlistLibraryIndex) albumCompletionState(artist, album string) pla
 		explicitTotal := 0
 		for _, id := range ids {
 			if index.contextDone() {
-				return playlistAlbumUnknown
+				return playlistAlbumUnknown, false
 			}
 			path, found := index.pathFor(id)
 			if !found || !index.isUnchanged(id) {
@@ -1819,28 +1908,32 @@ func (index playlistLibraryIndex) albumCompletionState(artist, album string) pla
 				continue
 			}
 			if explicitTotal != 0 && explicitTotal != trackTotal {
-				return playlistAlbumIncomplete
+				return playlistAlbumIncomplete, !index.contextDone()
 			}
 			explicitTotal = trackTotal
 		}
+		if index.contextDone() {
+			return playlistAlbumUnknown, false
+		}
 		switch {
 		case explicitTotal == 0:
-			return playlistAlbumUnknown
+			return playlistAlbumUnknown, true
 		case present < explicitTotal:
-			return playlistAlbumIncomplete
+			return playlistAlbumIncomplete, true
 		case present == explicitTotal:
-			return playlistAlbumComplete
+			return playlistAlbumComplete, true
 		default:
 			// Duplicate formats or stale extra rows exceed the advertised
 			// track total. They require verification instead of claiming the
 			// album is complete.
-			return playlistAlbumUnknown
+			return playlistAlbumUnknown, true
 		}
 	}
 	if index.metadata != nil {
-		return index.metadata.albumStateFor(key, build)
+		return index.metadata.albumStateFor(index.useIndexSnapshot, key, build)
 	}
-	return build()
+	v, _ := build()
+	return v
 }
 
 func (index playlistLibraryIndex) hasAlbumGap(artist, album string) bool {
@@ -1850,7 +1943,10 @@ func (index playlistLibraryIndex) hasAlbumGap(artist, album string) bool {
 // enqueuePlaylistTracks starts the work for the selected rows.
 func (a *App) enqueuePlaylistTracks(ctx context.Context, playlistJobID string, rows []playlistTrack, indices []int, opts playlistEnqueueOptions) (playlistEnqueueReport, error) {
 	report := playlistEnqueueReport{}
-	library := a.playlistLibrary()
+	library, err := a.loadPlaylistLibrary()
+	if err != nil {
+		return report, err
+	}
 	selectedRows := make([]playlistTrack, len(indices))
 	for position, index := range indices {
 		if index < 0 || index >= len(rows) {
@@ -2243,11 +2339,14 @@ func (a *App) playlistTracksView(w http.ResponseWriter, r *http.Request) {
 	}
 	includeTracks := r.URL.Query().Get("summary") != "1"
 	started := time.Now()
-	library := a.playlistLibrary()
+	library, err := a.loadPlaylistLibrary()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": "曲库索引读取失败：" + err.Error()})
+		return
+	}
 	log.Printf("playlist audit job=%s stage=index records=%d elapsed=%s", jobID, len(library.records), time.Since(started).Round(time.Millisecond))
 	playlistDigest := playlistRowsDigest(name, rows)
-	cache := a.loadPlaylistAuditCache(a.libraryDir())
-	if cached, found := cache.Entries[jobID]; found && cached.valid(playlistDigest, library.signature, len(rows), a.now()) && playlistAuditVerification(r) == "index_snapshot" {
+	if cached, found := a.loadPlaylistAuditCacheEntry(a.libraryDir(), jobID); found && cached.valid(playlistDigest, library.signature, len(rows), a.now()) && playlistAuditVerification(r) == "index_snapshot" {
 		var out any
 		if includeTracks {
 			tracks := make([]rowView, 0, len(rows))

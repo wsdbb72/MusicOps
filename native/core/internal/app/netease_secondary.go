@@ -20,7 +20,15 @@ func (a *App) recoverNeteaseByTitleDuration(ctx context.Context, plan SearchPlan
 	}
 	notes := []string{}
 	class := downloadpolicy.ClassNoResult
+	const (
+		maxSecondaryAttemptsTotal     = 6
+		maxSecondaryAttemptsPerSource = 3
+	)
+	attempts := 0
 	for _, source := range []string{"qqmusic", "kugou", "kuwo"} {
+		if ctx.Err() != nil || attempts >= maxSecondaryAttemptsTotal {
+			break
+		}
 		service, ok := streamServiceName(source)
 		if !ok {
 			continue
@@ -77,7 +85,13 @@ func (a *App) recoverNeteaseByTitleDuration(ctx context.Context, plan SearchPlan
 			matches = append(matches, candidate{song: card, delta: delta})
 		}
 		sort.SliceStable(matches, func(i, j int) bool { return matches[i].delta < matches[j].delta })
+		triedSource := 0
 		for _, match := range matches {
+			if ctx.Err() != nil || attempts >= maxSecondaryAttemptsTotal || triedSource >= maxSecondaryAttemptsPerSource {
+				break
+			}
+			attempts++
+			triedSource++
 			recoveryPlan := plan
 			recoveryPlan.ExpectedTitle = anchor.Name
 			recoveryPlan.ExpectedArtist = match.song.Artist

@@ -365,10 +365,10 @@ func findRecoveryFile(ctx context.Context, library, digest, format string, track
 		hinted, err := scanRecoveryFiles(ctx, library, digest, format, func(name string) bool {
 			return strings.EqualFold(name, hint) || strings.HasPrefix(strings.ToLower(name), strings.ToLower(trackPrefix))
 		}, 0)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrMissing) {
 			return "", err
 		}
-		if hinted != "" {
+		if err == nil && hinted != "" {
 			// The filename narrows the first hash pass. A second walk over all
 			// files of the same size proves the digest is still unique even if
 			// the same bytes were copied under another name.

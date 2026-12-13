@@ -54,6 +54,8 @@ func parseM3U(data []byte) ([]playlistTrack, string, error) {
 	var rows []playlistTrack
 	var name string
 	var album string
+	var explicitArtist, explicitTitle string
+	var hasExplicitArtist, hasExplicitTitle bool
 	var neteaseSong, neteaseAlbum int64
 	var pending *playlistTrack
 	for _, raw := range strings.Split(string(data), "\n") {
@@ -67,6 +69,16 @@ func parseM3U(data []byte) ([]playlistTrack, string, error) {
 		}
 		if strings.HasPrefix(value, "#MUSICOPS-ALBUM:") {
 			album = strings.TrimSpace(strings.TrimPrefix(value, "#MUSICOPS-ALBUM:"))
+			continue
+		}
+		if strings.HasPrefix(value, "#MUSICOPS-ARTIST:") {
+			explicitArtist = strings.TrimSpace(strings.TrimPrefix(value, "#MUSICOPS-ARTIST:"))
+			hasExplicitArtist = true
+			continue
+		}
+		if strings.HasPrefix(value, "#MUSICOPS-TITLE:") {
+			explicitTitle = strings.TrimSpace(strings.TrimPrefix(value, "#MUSICOPS-TITLE:"))
+			hasExplicitTitle = true
 			continue
 		}
 		if strings.HasPrefix(value, "#MUSICOPS-NETEASE:") {
@@ -91,6 +103,12 @@ func parseM3U(data []byte) ([]playlistTrack, string, error) {
 			if len(parts) == 2 {
 				track.Artist = parts[0]
 			}
+			if hasExplicitArtist {
+				track.Artist = explicitArtist
+			}
+			if hasExplicitTitle {
+				track.Title = explicitTitle
+			}
 			track.Album = album
 			if neteaseSong > 0 {
 				track.NeteaseSongID = neteaseSong
@@ -100,6 +118,8 @@ func parseM3U(data []byte) ([]playlistTrack, string, error) {
 			}
 			neteaseSong, neteaseAlbum = 0, 0
 			album = ""
+			explicitArtist, explicitTitle = "", ""
+			hasExplicitArtist, hasExplicitTitle = false, false
 			pending = &track
 			continue
 		}
@@ -296,10 +316,22 @@ func singleTrackAlbumStreamingCannotComplete(plan SearchPlan, neteaseAlbum bool)
 	return !neteaseAlbum && plan.Scene == "expand" && len(plan.LibraryTracks) > 0
 }
 func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Execution, held taskrepo.Token, job workflow.Job, plan SearchPlan) (scheduler.Outcome, error) {
+	checkCancel := func(phase, note string) error {
+		if execution != nil {
+			return execution.Checkpoint(ctx, phase, 0, note)
+		}
+		return ctx.Err()
+	}
+	if err := checkCancel("streaming_fallback", "准备流媒体回退"); err != nil {
+		return scheduler.Outcome{}, err
+	}
 	if staged := strings.TrimSpace(plan.QobuzStagedPath); staged != "" {
 		if info, statErr := os.Stat(staged); statErr == nil && info.Mode().IsRegular() && info.Size() > 0 {
 			if strings.TrimSpace(plan.PlaylistTrack) == "" {
 				plan.PlaylistTrack = strings.TrimSpace(plan.ExpectedTitle)
+			}
+			if err := checkCancel("streaming_publish", "准备入库暂存流媒体"); err != nil {
+				return scheduler.Outcome{}, err
 			}
 			return a.publishPlaylistStream(ctx, held, job, plan, staged)
 		}
@@ -333,8 +365,8 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 	var importedName string
 	validated := ""
 	for _, step := range steps {
-		if ctx.Err() != nil {
-			return scheduler.Outcome{}, ctx.Err()
+		if err := checkCancel("streaming_"+step.Name, "流媒体回退："+step.Name); err != nil {
+			return scheduler.Outcome{}, err
 		}
 		switch step.Name {
 		case "playlist":
@@ -415,14 +447,14 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 				validated = path
 			}
 		}
-		if err := ctx.Err(); err != nil {
+		if err := checkCancel("streaming_"+step.Name, "流媒体回退完成："+step.Name); err != nil {
 			return scheduler.Outcome{}, err
 		}
 		if validated != "" {
 			break
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	if err := checkCancel("streaming_done", "流媒体回退汇总"); err != nil {
 		return scheduler.Outcome{}, err
 	}
 	walk, err := downloadpolicy.Apply(steps, outcomes, int(job.SearchRetryCount))
@@ -459,6 +491,9 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 		complete.Message += fmt.Sprintf("（%d 秒后可重试）", walk.RetryAfterSec)
 	}
 	if shouldPublishPlaylistStream(plan, validated) {
+		if err := checkCancel("streaming_publish", "准备入库流媒体音频"); err != nil {
+			return scheduler.Outcome{}, err
+		}
 		return a.publishPlaylistStream(ctx, held, job, plan, validated)
 	}
 	complete.Evidence = []workflow.EvidenceInput{{

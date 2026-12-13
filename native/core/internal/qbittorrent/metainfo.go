@@ -586,7 +586,18 @@ func ParseMetainfo(data []byte) (Metainfo, error) {
 	}
 	files := filesV1
 	if !isV1 {
-		files = filesV2
+		// BEP 52 纯 v2 种子：单文件且顶层文件名等于 info.name 时直接位于保存目录根下，
+		// 其余情况（多文件、子目录或单文件名与 info.name 不同）均位于 info.name 根目录下。
+		if len(filesV2) == 1 && !strings.Contains(filesV2[0].Path, "/") && filesV2[0].Path == name {
+			files = filesV2
+		} else {
+			rooted := make([]MetainfoFile, len(filesV2))
+			for i, f := range filesV2 {
+				f.Path = name + "/" + f.Path
+				rooted[i] = f
+			}
+			files = rooted
+		}
 	}
 	if len(files) == 0 || len(files) > maxMetainfoFiles {
 		return Metainfo{}, ErrInvalidMetainfo

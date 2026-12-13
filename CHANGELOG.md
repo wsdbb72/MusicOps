@@ -1,3 +1,10 @@
+MusicOps 1.0.75
+
+- 集中清零静态审查 GitHub Issues **#9 ～ #19 全部 P2 问题** 并完成独立全量代码审阅与四平台（Windows / Linux / macOS arm64 / macOS amd64）交叉编译验收：
+  - **下载、归档与入库链（#11）**：`mediatx` Replace 中断自愈、完成/候选失败消息按 UTF-8 4000B 边界截断、开放导入幂等键纳入源文件 SHA256、缓存回收释放全局锁并容错 qBittorrent 离线、取消下载实删 qBittorrent 种子、流媒体回退补齐 Checkpoint、IPv6 zone RFC 6874 转义、v2 种子补齐根目录名、`ReconcilePublishedRoot` 保护活动任务、`ErrRequestNotSent` 释放未发送令牌。
+  - **曲库、去重、歌单与刮削（#12 / #13 / #14）**：曲库索引/字段锁 fail-closed、令牌账本历史终态淘汰与 `spentKey` 归档、写标签统一刷新摘要与自动化扫描缓存、路径推断防库根当艺人、权限跳过保护剪枝、FLAC 读标签改前缀读取、M3U 无艺人含 `" - "` 互逆编解码、审计缓存按 jobID 位图压缩、YouTube `nextPageToken` 全量翻页、网易云缺失曲目差集防错位、订阅统一 `upsert`、AI 复核仅成功递增计数、CAS 冲突有界重试、4 MiB AI 响应上限、FLAC 标签流式写入。
+  - **媒体、迁移、协议与跨模块（#15 ～ #19）**：`audiorelease` 路径锁大小写归一与删文件重发自愈、`wavflac` 唯一临时文件与流式内嵌封面、SQLite 导入 O(1) 流式游标、`tokenledger` 边界账号匹配与 `EXPIRED` 恢复、`open.cd` 分页解析、求解器超时对齐、托管引擎健康检查防重定向与回环校验、桌面进程身份校验与 `Stop` 等待退出、macOS 菜单栏补齐「检查更新」与「开机自动启动」、Win32 回调 `sync.Once` 复用、媒体抓取 SSRF 严格域名白名单与私网拦截，以及全量审阅发现的 `App.Close()` `engineStopping` 并发关闭竞态修复。
+
 MusicOps 1.0.74
 
 - 修复取消任务时按路径裸删库文件的回归（#22）：`Release` 现在返回 `Created`，只有本次真正创建、且没有其他 root 记录引用、磁盘摘要仍与本次写入一致的音频才会被回滚删除；歌词 sidecar 只在本次确实写入时才删除。

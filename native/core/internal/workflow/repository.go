@@ -1,9 +1,12 @@
 package workflow
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
@@ -173,8 +176,15 @@ func (r *Repository) RecordRelease(in RecordReleaseInput) (Result, error) {
 		}
 		return Result{}, ErrNotFound
 	}
+	payloadSum := sha256.Sum256(payload)
+	payloadHash := hex.EncodeToString(payloadSum[:])
 	spec := taskrepo.Spec{ID: stageTaskID(in.JobID, "publishing"), Command: cmdPublish, Lane: "publish", Priority: jobPriority(*live), CreatedNS: in.NowNS}
-	result, err := r.tasks.CreateFollowup(in.RequestID, spec, payload, in.JobID, nil, func(v *dataengine.View, _, after *taskrepo.Task, _ []taskrepo.Task) ([]dataengine.Condition, []dataengine.Mutation, json.RawMessage, error) {
+	result, err := r.tasks.CreateFollowup(in.RequestID, spec, payload, in.JobID, nil, func(v *dataengine.View, before, after *taskrepo.Task, _ []taskrepo.Task) ([]dataengine.Condition, []dataengine.Mutation, json.RawMessage, error) {
+		if before != nil && len(payload) > 0 && before.PayloadHash != "" && before.PayloadHash != payloadHash && !strings.HasPrefix(in.Evidence.ID, "rel-") {
+			// 同一 job 的第二次发布请求（非逐轨 rel-* 证据追加）传入不同 payload 时，
+			// CreateFollowup 会复用旧任务而忽略新 payload，必须显式报错拒绝静默丢弃。
+			return nil, nil, nil, taskrepo.ErrRequestConflict
+		}
 		live, raw, err := readJob(v, in.JobID)
 		if err != nil || live == nil {
 			if err != nil {
@@ -879,6 +889,16 @@ func (r *Repository) ReconcilePublishedRoot(rootID string, beforeNS, nowNS int64
 		if current.RootID != current.ID || (!publicationBoundary && !reconcilableVerifyFailure) || current.UpdatedNS > beforeNS {
 			return current, false, nil
 		}
+		// 禁止在活动发布任务仍在排队、暂停或执行中时将所属 job 置为 completed，防止任务永久卡死在 running。
+		if current.ActiveTaskID != "" && r.tasks != nil {
+			activeTask, taskErr := r.tasks.Get(current.ActiveTaskID)
+			if taskErr != nil {
+				return nil, false, taskErr
+			}
+			if activeTask != nil && (activeTask.State == "running" || activeTask.State == "queued" || activeTask.State == "paused") {
+				return current, false, nil
+			}
+		}
 		next := *current
 		next.Stage = "completed"
 		next.Message = "已入库并完成发布校验"
@@ -1026,45 +1046,51 @@ func (r *Repository) Interrupt(requestID string, token taskrepo.Token, nowNS int
 	if len(reason) > 4000 {
 		return Result{}, dataengine.ErrInvalidRequest
 	}
-	task, err := r.tasks.Get(token.ID)
-	if err != nil {
-		return Result{}, err
-	}
-	if task == nil || task.WorkflowJobID == "" {
-		return Result{}, ErrNotFound
-	}
-	extra, _ := json.Marshal(struct{ JobID, Reason string }{task.WorkflowJobID, reason})
-	result, err := r.tasks.InterruptOwned(requestID, token, nowNS, reason, extra, func(v *dataengine.View, before, _ *taskrepo.Task, _ []taskrepo.Task) ([]dataengine.Condition, []dataengine.Mutation, json.RawMessage, error) {
-		if before == nil || before.WorkflowJobID != task.WorkflowJobID {
-			return nil, nil, nil, errRetry
+	for attempt := 0; attempt < 8; attempt++ {
+		task, err := r.tasks.Get(token.ID)
+		if err != nil {
+			return Result{}, err
 		}
-		live, raw, err := readJob(v, task.WorkflowJobID)
-		if err != nil || live == nil {
+		if task == nil || task.WorkflowJobID == "" {
+			return Result{}, ErrNotFound
+		}
+		extra, _ := json.Marshal(struct{ JobID, Reason string }{task.WorkflowJobID, reason})
+		result, err := r.tasks.InterruptOwned(requestID, token, nowNS, reason, extra, func(v *dataengine.View, before, _ *taskrepo.Task, _ []taskrepo.Task) ([]dataengine.Condition, []dataengine.Mutation, json.RawMessage, error) {
+			if before == nil || before.WorkflowJobID != task.WorkflowJobID {
+				return nil, nil, nil, errRetry
+			}
+			live, raw, err := readJob(v, task.WorkflowJobID)
+			if err != nil || live == nil {
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				return nil, nil, nil, ErrNotFound
+			}
+			if terminalStage(live.Stage) || live.ActiveTaskID != token.ID {
+				return nil, nil, nil, ErrStale
+			}
+			next := *live
+			next.Stage = "needs_review"
+			next.ReviewKind = "interrupted"
+			next.ErrorClass = "RECOVERY_REQUIRED"
+			next.Message = reason
+			updated, err := bump(next, nowNS, true)
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			return nil, nil, nil, ErrNotFound
+			condition, writes, err := putJob(raw, updated)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			attached, err := json.Marshal(Result{Job: &updated})
+			return []dataengine.Condition{condition}, writes, attached, err
+		})
+		if errors.Is(err, errRetry) {
+			continue
 		}
-		if terminalStage(live.Stage) || live.ActiveTaskID != token.ID {
-			return nil, nil, nil, ErrStale
-		}
-		next := *live
-		next.Stage = "needs_review"
-		next.ReviewKind = "interrupted"
-		next.ErrorClass = "RECOVERY_REQUIRED"
-		next.Message = reason
-		updated, err := bump(next, nowNS, true)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		condition, writes, err := putJob(raw, updated)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		attached, err := json.Marshal(Result{Job: &updated})
-		return []dataengine.Condition{condition}, writes, attached, err
-	})
-	return decode(result, err)
+		return decode(result, err)
+	}
+	return Result{}, ErrStale
 }
 
 // BlockUnregistered records that no executor exists. It does not create a successor.

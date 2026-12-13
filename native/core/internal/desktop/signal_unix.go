@@ -26,23 +26,36 @@ func pidAlive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil
 }
 
+// inspectCoreProcess reports whether pid belongs to a musicops-core process
+// and whether the process identity could be determined.
+func inspectCoreProcess(pid int) (matched bool, known bool) {
+	if pid <= 0 {
+		return false, true
+	}
+	if target, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); err == nil {
+		return coreProcessName(filepath.Base(target)), true
+	}
+	// macOS has no /proc; ask ps.
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
+	if err != nil {
+		return false, false
+	}
+	trimmed := strings.TrimSpace(string(out))
+	if trimmed == "" {
+		return false, false
+	}
+	return coreProcessName(filepath.Base(trimmed)), true
+}
+
 // processLooksLikeCore reports whether pid belongs to a musicops-core
 // process. A stale rendezvous file can outlive the core; without this check
 // the shell treats an unrelated process that reused the PID as a live core.
 func processLooksLikeCore(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	if target, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); err == nil {
-		return coreProcessName(filepath.Base(target))
-	}
-	// macOS has no /proc; ask ps. If that fails too, keep the previous
-	// behaviour (assume it could be ours) rather than starting a duplicate.
-	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
-	if err != nil {
+	matched, known := inspectCoreProcess(pid)
+	if !known {
 		return true
 	}
-	return coreProcessName(filepath.Base(strings.TrimSpace(string(out))))
+	return matched
 }
 
 // signalPID delivers SIGTERM or SIGKILL to pid.

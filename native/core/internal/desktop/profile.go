@@ -221,8 +221,8 @@ func LinuxDefaultKeyFile() string {
 	return path
 }
 
-// privateDirectory creates dir with mode 0700, refusing a symlink, mirroring
-// platforms.private_directory (including the same-owner check on Unix).
+// privateDirectory creates dir with mode 0700 (or a private current-user ACL
+// on Windows), refusing a symlink/reparse point, and verifying ownership.
 func privateDirectory(path string) error {
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return errors.New("private runtime directory must not be a symbolic link")
@@ -230,17 +230,7 @@ func privateDirectory(path string) error {
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return err
 	}
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(path, 0700); err != nil {
-			return err
-		}
-		if info, err := os.Stat(path); err == nil {
-			if st, ok := statUID(info); ok && st != os.Getuid() {
-				return errors.New("private runtime directory does not belong to the current user")
-			}
-		}
-	}
-	return nil
+	return hardenPrivateDirectory(path)
 }
 
 // atomicWriteFile writes data to path via a temp file in the same directory

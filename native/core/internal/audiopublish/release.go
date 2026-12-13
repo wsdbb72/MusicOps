@@ -181,6 +181,41 @@ func Publish(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 	return resultFrom(rec, false), nil
 }
 
+// RollbackUnrecorded removes a controlled-audio release file and its private
+// audiopublish keys when downstream catalogue registration rejects the file,
+// so a subsequent retry can fetch a fresh copy instead of endlessly replaying
+// the rejected file.
+func RollbackUnrecorded(engine *dataengine.Engine, requestID, path, digest string) error {
+	if engine == nil || !validID(requestID) || strings.TrimSpace(path) == "" || strings.TrimSpace(digest) == "" {
+		return nil
+	}
+	existing, found, err := read(engine, requestID)
+	if err != nil || !found {
+		return err
+	}
+	if existing.Path != path || existing.SHA256 != digest {
+		return nil
+	}
+	if sameFile(path, digest) == nil {
+		_ = os.Remove(path)
+	}
+	pathSum := sha256.Sum256([]byte(path))
+	pathKey := []byte("library/path/" + hex.EncodeToString(pathSum[:]))
+	releaseKey := []byte("library/release/" + requestID)
+	rawRelease, releaseFound, err := readRaw(engine, releaseKey)
+	if err != nil || !releaseFound {
+		return err
+	}
+	conds := []dataengine.Condition{{Key: releaseKey, Value: rawRelease}}
+	muts := []dataengine.Mutation{{Key: releaseKey, Delete: true}}
+	if owner, ownerFound, ownerErr := readRaw(engine, pathKey); ownerErr == nil && ownerFound && string(owner) == requestID {
+		conds = append(conds, dataengine.Condition{Key: pathKey, Value: owner})
+		muts = append(muts, dataengine.Mutation{Key: pathKey, Delete: true})
+	}
+	_, err = engine.CompareAndSwap(conds, muts)
+	return err
+}
+
 func fetch(ctx context.Context, endpoint *url.URL) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {

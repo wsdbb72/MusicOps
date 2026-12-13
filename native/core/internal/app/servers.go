@@ -38,6 +38,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -65,10 +66,19 @@ type librarySettings struct {
 }
 
 // workDir returns the effective staging directory: the saved one, or the
-// state directory when nothing was saved.
+// state directory when nothing was saved. On a transient store read failure,
+// it logs the error and reuses the last known-good setting instead of silently
+// falling back to the default directory.
 func (a *App) workDir() string {
 	settings, err := a.loadLibrarySettings()
-	if err != nil || strings.TrimSpace(settings.WorkDir) == "" {
+	if err != nil {
+		log.Printf("workDir: failed to load library settings: %v", err)
+		if cached, ok := a.cachedLibraryConfig(); ok && strings.TrimSpace(cached.WorkDir) != "" {
+			return cached.WorkDir
+		}
+		return a.Dir
+	}
+	if strings.TrimSpace(settings.WorkDir) == "" {
 		return a.Dir
 	}
 	return settings.WorkDir
@@ -88,13 +98,38 @@ func (a *App) defaultLibraryDir() string {
 }
 
 // libraryDir returns the effective library directory: the saved one, or
-// the default when nothing was saved or the saved document cannot be read.
+// the default when nothing was saved. On a transient store read failure,
+// it logs the error and reuses the last known-good setting instead of silently
+// falling back to the default directory.
 func (a *App) libraryDir() string {
 	settings, err := a.loadLibrarySettings()
-	if err != nil || settings.LibraryDir == "" {
+	if err != nil {
+		log.Printf("libraryDir: failed to load library settings: %v", err)
+		if cached, ok := a.cachedLibraryConfig(); ok && strings.TrimSpace(cached.LibraryDir) != "" {
+			return cached.LibraryDir
+		}
+		return a.defaultLibraryDir()
+	}
+	if strings.TrimSpace(settings.LibraryDir) == "" {
 		return a.defaultLibraryDir()
 	}
 	return settings.LibraryDir
+}
+
+func (a *App) cachedLibraryConfig() (librarySettings, bool) {
+	a.librarySettingsMu.RLock()
+	defer a.librarySettingsMu.RUnlock()
+	if a.cachedLibrarySettings == nil {
+		return librarySettings{}, false
+	}
+	return *a.cachedLibrarySettings, true
+}
+
+func (a *App) setCachedLibraryConfig(settings librarySettings) {
+	a.librarySettingsMu.Lock()
+	defer a.librarySettingsMu.Unlock()
+	copied := settings
+	a.cachedLibrarySettings = &copied
 }
 
 // entryLibraryDir returns the library root one record was published under,
@@ -128,8 +163,10 @@ func (a *App) loadLibrarySettings() (librarySettings, error) {
 		return librarySettings{}, err
 	}
 	if !found {
+		a.setCachedLibraryConfig(librarySettings{})
 		return librarySettings{}, nil
 	}
+	a.setCachedLibraryConfig(out)
 	return out, nil
 }
 
@@ -142,6 +179,7 @@ func (a *App) saveLibrarySettings(in librarySettings) (librarySettings, error) {
 	if err := a.casSaveJSON(librarySettingsKey, encoded); err != nil {
 		return librarySettings{}, err
 	}
+	a.setCachedLibraryConfig(in)
 	return in, nil
 }
 
@@ -228,16 +266,32 @@ func (a *App) librarySettingsHandler(w http.ResponseWriter, r *http.Request) {
 // Python's save_setup creates it.
 func (a *App) saveLibrary(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		LibraryDir string `json:"library_dir"`
-		WorkDir    string `json:"work_dir"`
+		LibraryDir *string `json:"library_dir"`
+		WorkDir    *string `json:"work_dir"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
-	dir := strings.TrimSpace(body.LibraryDir)
-	work := strings.TrimSpace(body.WorkDir)
-	next := librarySettings{}
+	existing, err := a.loadLibrarySettings()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
+		return
+	}
+	next := existing
+	var dir, work string
+	if body.LibraryDir != nil {
+		dir = strings.TrimSpace(*body.LibraryDir)
+		if dir == "" {
+			next.LibraryDir = ""
+		}
+	}
+	if body.WorkDir != nil {
+		work = strings.TrimSpace(*body.WorkDir)
+		if work == "" {
+			next.WorkDir = ""
+		}
+	}
 	if dir != "" {
 		if !filepath.IsAbs(dir) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "音乐库目录须为绝对路径"})
@@ -245,10 +299,6 @@ func (a *App) saveLibrary(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := a.validateLibraryDir(dir); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": err.Error()})
-			return
-		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "音乐库目录无法创建"})
 			return
 		}
 		next.LibraryDir = filepath.Clean(dir)
@@ -263,23 +313,33 @@ func (a *App) saveLibrary(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "临时目录不能是磁盘根目录"})
 			return
 		}
-		// Staging inside the library would put half-finished downloads where
-		// the library scan and dedup walk expect finished files.
-		library := a.libraryDir()
-		if dir != "" {
-			library = next.LibraryDir
+		next.WorkDir = cleaned
+	}
+	// 无论只提交 library_dir 还是同时提交 work_dir，只要存在自定义暂存目录，
+	// 都必须校验其与最终生效的音乐库目录不重叠。
+	if next.WorkDir != "" {
+		effectiveLibrary := next.LibraryDir
+		if effectiveLibrary == "" {
+			effectiveLibrary = a.defaultLibraryDir()
 		}
-		resolvedWork := resolveExisting(cleaned)
-		resolvedLibrary := resolveExisting(filepath.Clean(library))
+		resolvedWork := resolveExisting(filepath.Clean(next.WorkDir))
+		resolvedLibrary := resolveExisting(filepath.Clean(effectiveLibrary))
 		if resolvedWork == resolvedLibrary || insideDir(resolvedLibrary, resolvedWork) || insideDir(resolvedWork, resolvedLibrary) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "临时目录不能与音乐库重叠"})
 			return
 		}
-		if err := os.MkdirAll(cleaned, 0o755); err != nil {
+	}
+	if dir != "" {
+		if err := os.MkdirAll(next.LibraryDir, 0o755); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "音乐库目录无法创建"})
+			return
+		}
+	}
+	if work != "" {
+		if err := os.MkdirAll(next.WorkDir, 0o755); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "临时目录无法创建"})
 			return
 		}
-		next.WorkDir = cleaned
 	}
 	saved, err := a.saveLibrarySettings(next)
 	if err != nil {

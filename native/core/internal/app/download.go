@@ -1025,7 +1025,37 @@ func (a *App) downloadCancelRequested(execution *scheduler.Execution) bool {
 // reported as cancelled instead of erroring.
 func (a *App) cancelDownload(execution *scheduler.Execution) (scheduler.Outcome, error) {
 	token := execution.Token()
-	message := "已取消下载；种子已从 qBittorrent 移除（文件保留），尚未入库"
+	message := "已取消下载；尚未入库"
+	if raw, found, err := a.tasks.Data(token.ID, "arguments", 0); err == nil && found && len(raw) > 0 {
+		var plan downloadPlan
+		if json.Unmarshal(raw, &plan) == nil && strings.TrimSpace(plan.InfoHash) != "" {
+			creds, ok := a.qbittorrentSecret(plan.JobID)
+			if !ok {
+				if effective, resolved := a.effectiveDownloadRequest(downloadRequest{}); resolved {
+					if _, saved, _, _, valid := a.validDownloadSettings(effective); valid {
+						creds, ok = saved, true
+					}
+				}
+			}
+			if ok {
+				if client, clientErr := qbittorrent.NewClient(qbittorrent.Config{BaseURL: creds.BaseURL, Username: creds.Username, Password: creds.Password}); clientErr == nil {
+					cancelCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					if loginErr := client.Login(cancelCtx); loginErr == nil {
+						if delErr := client.Delete(cancelCtx, plan.InfoHash, false); delErr == nil {
+							message = "已取消下载；种子已从 qBittorrent 移除（文件保留），尚未入库"
+						} else {
+							message = "已取消下载；任务已停止，但未能从 qBittorrent 移除种子（文件保留），尚未入库"
+						}
+					} else {
+						message = "已取消下载；任务已停止，但未能登录 qBittorrent 移除种子（文件保留），尚未入库"
+					}
+					cancel()
+				}
+			} else {
+				message = "已取消下载；任务已停止，但缺少 qBittorrent 登录凭据，未从客户端移除种子（文件保留），尚未入库"
+			}
+		}
+	}
 	_, err := a.flows.Complete(intentID("download", token.ID, token.Fence), token, workflow.Complete{
 		Edge: workflow.EdgeTerminal, NextStage: "cancelled", TaskState: "cancelled",
 		Message: message, NowNS: a.now().UnixNano(),
@@ -1659,6 +1689,14 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		}
 		incomingName := fmt.Sprintf("dl-%s-%02d-%s", short, track, filepath.Base(f.Path))
 		copiedName := incomingName
+		convertedName := ""
+		cleanupIncoming := func(names ...string) {
+			for _, cached := range names {
+				if cached != "" && filepath.Base(cached) == cached && (strings.HasPrefix(cached, "dl-") || strings.HasPrefix(cached, "scraped-dl-")) {
+					_ = os.Remove(filepath.Join(incoming, cached))
+				}
+			}
+		}
 		if err := a.copyIncoming(source, filepath.Join(incoming, incomingName)); err != nil {
 			if df, ok := err.(*downloadFailure); ok {
 				return nil, df
@@ -1668,8 +1706,10 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		if ext == ".wav" {
 			compared, convErr := a.compareIncomingIdentity(incoming, incomingName)
 			if convErr != nil {
+				cleanupIncoming(copiedName)
 				return nil, downloadError("INGEST_FAILED", "WAV 还没有无损转成 FLAC："+filepath.Base(f.Path))
 			}
+			convertedName = compared.PublishedName
 			incomingName = compared.PublishedName
 			if planArtist == "" && compared.After.Artist != "" && compared.After.FromFile {
 				trackArtist = compared.After.Artist
@@ -1691,6 +1731,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 			var err error
 			incomingName, title, scrape, err = a.scrapePlaylistIncoming(ctx, incoming, incomingName, trackArtist, publishedAlbumArtist, publishedAlbum, title, position)
 			if err != nil {
+				cleanupIncoming(copiedName, convertedName, incomingName)
 				return nil, downloadError("SCRAPE_FAILED", "刮削未写完："+filepath.Base(f.Path))
 			}
 		}
@@ -1706,6 +1747,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 			Incoming: incoming, Library: library, Decoder: audiorelease.SystemDecoder(), InternalDownload: true, TorrentManaged: true,
 		})
 		if err != nil {
+			cleanupIncoming(copiedName, convertedName, incomingName)
 			class := "INGEST_FAILED"
 			switch {
 			case errors.Is(err, audiorelease.ErrMissing):
@@ -1722,20 +1764,18 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		a.invalidatePlaylistLibraryCache()
 		publishedPath, pathFound, pathErr := audiorelease.PathFor(a.engine, result.RequestID)
 		if pathErr != nil || !pathFound {
+			cleanupIncoming(copiedName, convertedName, incomingName)
 			return nil, downloadError("INGEST_FAILED", "已发布音频，但无法确认最终入库路径")
 		}
 		wroteLyrics := false
 		if scrape != nil && scrape.lyrics != "" && !hasLyricsSidecar(publishedPath) {
 			if err := writeLyricsSidecar(publishedPath, scrape.lyrics); err != nil {
+				cleanupIncoming(copiedName, convertedName, incomingName)
 				return nil, downloadError("SCRAPE_FAILED", "歌词侧车写入失败")
 			}
 			wroteLyrics = true
 		}
-		for _, cached := range []string{copiedName, incomingName} {
-			if filepath.Base(cached) == cached && (strings.HasPrefix(cached, "dl-") || strings.HasPrefix(cached, "scraped-dl-")) {
-				_ = os.Remove(filepath.Join(incoming, cached))
-			}
-		}
+		cleanupIncoming(copiedName, convertedName, incomingName)
 		receipts = append(receipts, publishReceipt{
 			TrackID: strconv.Itoa(position), RequestID: result.RequestID, Path: publishedPath, SHA256: result.SHA256,
 			Format: result.Format, Origin: result.Origin, SourceName: result.SourceName,

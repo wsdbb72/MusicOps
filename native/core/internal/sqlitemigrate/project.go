@@ -484,7 +484,7 @@ func collectRefs(value any, refs *[]string) {
 }
 
 func decodeEnc(enc string) (string, bool) {
-	if enc == "N" {
+	if enc == "N" || enc == "T" {
 		return "", true
 	}
 	if len(enc) < 2 {

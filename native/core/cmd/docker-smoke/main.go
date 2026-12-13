@@ -248,12 +248,16 @@ func (r *runner) checkBundle() {
 		v, err := smoke.BinaryVersion(corePath, "version")
 		r.version = v
 		r.recordErr("core_version", err)
+		if r.opts.tag != "" {
+			r.record("core_version_matches_tag", r.version == r.opts.tag)
+		}
 	} else {
 		r.record("core_version", true)
 		r.skipped = append(r.skipped, "core_version")
-	}
-	if r.opts.tag != "" {
-		r.record("core_version_matches_tag", r.version == r.opts.tag)
+		if r.opts.tag != "" {
+			r.record("core_version_matches_tag", true)
+			r.skipped = append(r.skipped, "core_version_matches_tag")
+		}
 	}
 	if err := smoke.CheckManifest(r.bundleDir, "manifest.json", false); err != nil {
 		if errors.Is(err, smoke.ErrNotApplicable) {
@@ -335,16 +339,12 @@ func (r *runner) runContainerChecks() {
 	r.record("version_matches", versionOK)
 
 	status, doc, _, err := r.get("/v1/jobs", true)
-	jobsOK := err == nil && status == http.StatusOK && doc["ok"] == true
-	if jobs, ok := doc["jobs"].([]any); ok && len(jobs) != 0 {
-		jobsOK = false
-	}
+	jobs, jobsPresent := doc["jobs"].([]any)
+	jobsOK := err == nil && status == http.StatusOK && doc["ok"] == true && jobsPresent && len(jobs) == 0
 	r.record("jobs_empty", jobsOK)
 	status, doc, _, err = r.get("/v1/library", true)
-	libraryOK := err == nil && status == http.StatusOK && doc["ok"] == true
-	if count, ok := doc["count"].(float64); ok && count != 0 {
-		libraryOK = false
-	}
+	count, countPresent := doc["count"].(float64)
+	libraryOK := err == nil && status == http.StatusOK && doc["ok"] == true && countPresent && count == 0
 	r.record("library_empty", libraryOK)
 	status, doc, _, err = r.get("/v1/settings/download", true)
 	r.record("settings_download_ok", err == nil && status == http.StatusOK && doc["ok"] == true && doc["streaming_fallback_wired"] == true)

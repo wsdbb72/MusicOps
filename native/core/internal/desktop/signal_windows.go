@@ -35,26 +35,41 @@ func pidAlive(pid int) bool {
 	return code == 259
 }
 
-// processLooksLikeCore reports whether pid belongs to a musicops-core
-// process. Windows reuses PIDs, so a stale rendezvous file can point at an
-// unrelated program; treating that as "the core is running but unhealthy"
-// makes the shell refuse to start at all.
-func processLooksLikeCore(pid int) bool {
+// inspectCoreProcess reports whether pid belongs to a musicops-core process
+// and whether the image path could be queried. When known is false (for
+// example transient access denial), callers must not assume the process is
+// unrelated and delete a live core's rendezvous.
+func inspectCoreProcess(pid int) (matched bool, known bool) {
 	if pid <= 0 {
-		return false
+		return false, true
 	}
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer windows.CloseHandle(handle)
-	buf := make([]uint16, windows.MAX_PATH)
-	size := uint32(len(buf))
-	if err := windows.QueryFullProcessImageName(handle, 0, &buf[0], &size); err != nil {
-		return false
+	bufSize := uint32(windows.MAX_PATH)
+	for bufSize <= 32768 {
+		buf := make([]uint16, bufSize)
+		size := bufSize
+		err := windows.QueryFullProcessImageName(handle, 0, &buf[0], &size)
+		if err == nil {
+			base := strings.ToLower(filepath.Base(windows.UTF16ToString(buf[:size])))
+			return coreProcessName(base), true
+		}
+		if err != windows.ERROR_INSUFFICIENT_BUFFER {
+			return false, false
+		}
+		bufSize *= 2
 	}
-	base := strings.ToLower(filepath.Base(windows.UTF16ToString(buf[:size])))
-	return coreProcessName(base)
+	return false, false
+}
+
+// processLooksLikeCore reports whether pid belongs to a musicops-core
+// process.
+func processLooksLikeCore(pid int) bool {
+	matched, known := inspectCoreProcess(pid)
+	return known && matched
 }
 
 // signalPID delivers a shutdown request to pid. Windows has no SIGTERM:

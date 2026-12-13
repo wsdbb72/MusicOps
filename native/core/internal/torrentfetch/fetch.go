@@ -61,21 +61,26 @@ type Receipt struct {
 	Synthetic          bool   `json:"synthetic"`
 }
 
+var ErrRequestNotSent = errors.New("torrent request was not sent")
+
 // Fetch stores a parsed torrent. It does not follow redirects and does not mark an album downloaded.
 func Fetch(ctx context.Context, req Request) (Receipt, error) {
 	if !positiveID.MatchString(req.Resource) || strings.ContainsAny(req.Cookie, "\r\n") || strings.TrimSpace(req.Cookie) == "" {
-		return Receipt{}, dataengine.ErrInvalidRequest
+		return Receipt{}, fmt.Errorf("%w: %w", ErrRequestNotSent, dataengine.ErrInvalidRequest)
 	}
 	endpoint, official, err := downloadURL(req)
 	if err != nil {
-		return Receipt{}, err
+		return Receipt{}, fmt.Errorf("%w: %w", ErrRequestNotSent, err)
 	}
 	if !allowedDownload(req.Site, endpoint) {
-		return Receipt{}, dataengine.ErrInvalidRequest
+		return Receipt{}, fmt.Errorf("%w: %w", ErrRequestNotSent, dataengine.ErrInvalidRequest)
+	}
+	if err := ctx.Err(); err != nil {
+		return Receipt{}, fmt.Errorf("%w: %w", ErrRequestNotSent, err)
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
-		return Receipt{}, err
+		return Receipt{}, fmt.Errorf("%w: %w", ErrRequestNotSent, err)
 	}
 	httpReq.Header.Set("Cookie", req.Cookie)
 	httpReq.Header.Set("Accept", "application/x-bittorrent")

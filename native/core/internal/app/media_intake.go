@@ -5,8 +5,10 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -23,94 +25,217 @@ var (
 	reHTMLTitle = regexp.MustCompile(`(?i)<title[^>]*>([^<]+)</title>`)
 )
 
-// detectMediaURLKind 识别音乐链接类型：playlist / album / track。
+// intakeAllowedDomains 列出了媒体链接解析允许访问的外部音乐平台与元数据域名白名单，
+// 防止认证用户通过恶意 URL 触发 SSRF 访问内网或本机服务。
+var intakeAllowedDomains = []string{
+	"qobuz.com",
+	"deezer.com",
+	"music.apple.com",
+	"itunes.apple.com",
+	"open.spotify.com",
+	"spotify.com",
+	"music.163.com",
+	"163cn.tv",
+	"y.qq.com",
+	"qq.com",
+	"qishui.douyin.com",
+	"luna.music",
+	"kuwo.cn",
+	"kugou.com",
+	"youtube.com",
+	"youtu.be",
+	"musicbrainz.org",
+	"song.link",
+	"odesli.co",
+}
+
+func intakeHostMatches(host, domain string) bool {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
+	if host == "" || domain == "" {
+		return false
+	}
+	return host == domain || strings.HasSuffix(host, "."+domain)
+}
+
+func isIntakePublicIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		// 拒绝 CGNAT 100.64.0.0/10 与 0.0.0.0/8
+		if v4[0] == 0 || (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127) {
+			return false
+		}
+	}
+	return true
+}
+
+// validateIntakeFetchURL 严格校验外部抓取 URL：仅允许 http/https、无 userinfo、
+// 非 IP 字面量且域名位于白名单音乐平台内。
+func validateIntakeFetchURL(raw string) (*url.URL, error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, err
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if (scheme != "http" && scheme != "https") || parsed.User != nil {
+		return nil, errors.New("unsupported media URL scheme")
+	}
+	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	if host == "" || net.ParseIP(host) != nil {
+		return nil, errors.New("media URL host is not an allowed domain")
+	}
+	for _, domain := range intakeAllowedDomains {
+		if intakeHostMatches(host, domain) {
+			return parsed, nil
+		}
+	}
+	return nil, fmt.Errorf("media URL host %q is not in allowed platforms", host)
+}
+
+func newSafeIntakeHTTPClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+			if err != nil {
+				return nil, err
+			}
+			for _, ip := range ips {
+				if !isIntakePublicIP(ip) {
+					return nil, fmt.Errorf("blocked non-public IP %s for host %s", ip.String(), host)
+				}
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("no IP resolved for host %s", host)
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+		},
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			if _, err := validateIntakeFetchURL(req.URL.String()); err != nil {
+				return err
+			}
+			return nil
+		},
+	}
+}
+
+// detectMediaURLKind 基于解析后的合法 URL 主机名与路径识别音乐链接类型：playlist / album / track。
 func detectMediaURLKind(raw string) (kind string, platform string) {
-	u := strings.ToLower(strings.TrimSpace(raw))
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "playlist", "auto"
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "playlist", "auto"
+	}
+	host := strings.ToLower(parsed.Hostname())
+	path := strings.ToLower(parsed.Path)
+	query := strings.ToLower(parsed.RawQuery)
+	frag := strings.ToLower(parsed.Fragment)
+	pathAndFrag := path + "#" + frag
 	switch {
-	case strings.Contains(u, "qobuz.com"):
+	case intakeHostMatches(host, "qobuz.com"):
 		platform = "qobuz"
-		if strings.Contains(u, "/album/") {
+		if strings.Contains(path, "/album/") {
 			return "album", platform
 		}
-		if strings.Contains(u, "/track/") {
+		if strings.Contains(path, "/track/") {
 			return "track", platform
 		}
 		return "playlist", platform
-	case strings.Contains(u, "deezer.com"):
+	case intakeHostMatches(host, "deezer.com"):
 		platform = "deezer"
-		if strings.Contains(u, "/album/") {
+		if strings.Contains(path, "/album/") {
 			return "album", platform
 		}
-		if strings.Contains(u, "/track/") {
+		if strings.Contains(path, "/track/") {
 			return "track", platform
 		}
 		return "playlist", platform
-	case strings.Contains(u, "music.apple.com"):
+	case intakeHostMatches(host, "music.apple.com"):
 		platform = "apple"
-		if strings.Contains(u, "/album/") {
-			if strings.Contains(u, "i=") {
+		if strings.Contains(path, "/album/") {
+			if parsed.Query().Get("i") != "" {
 				return "track", platform
 			}
 			return "album", platform
 		}
-		if strings.Contains(u, "/song/") {
+		if strings.Contains(path, "/song/") {
 			return "track", platform
 		}
 		return "playlist", platform
-	case strings.Contains(u, "open.spotify.com"):
+	case intakeHostMatches(host, "open.spotify.com"):
 		platform = "spotify"
-		if strings.Contains(u, "/album/") {
+		if strings.Contains(path, "/album/") {
 			return "album", platform
 		}
-		if strings.Contains(u, "/track/") {
+		if strings.Contains(path, "/track/") {
 			return "track", platform
 		}
 		return "playlist", platform
-	case strings.Contains(u, "music.163.com"):
+	case intakeHostMatches(host, "music.163.com"):
 		platform = "netease"
-		if strings.Contains(u, "/album") {
+		if strings.Contains(pathAndFrag, "/album") {
 			return "album", platform
 		}
-		if strings.Contains(u, "/song") {
+		if strings.Contains(pathAndFrag, "/song") {
 			return "track", platform
 		}
 		return "playlist", platform
-	case strings.Contains(u, "y.qq.com"):
+	case intakeHostMatches(host, "y.qq.com"):
 		platform = "qq"
-		if strings.Contains(u, "/album") {
+		if strings.Contains(pathAndFrag, "/album") {
 			return "album", platform
 		}
-		if strings.Contains(u, "/song") {
+		if strings.Contains(pathAndFrag, "/song") {
 			return "track", platform
 		}
 		return "playlist", platform
-	case strings.Contains(u, "qishui.") || strings.Contains(u, "luna.music"):
+	case intakeHostMatches(host, "qishui.douyin.com") || intakeHostMatches(host, "luna.music"):
 		platform = "qishui"
-		if strings.Contains(u, "track_id=") || strings.Contains(u, "/track") {
+		if strings.Contains(query, "track_id=") || strings.Contains(path, "/track") {
 			return "track", platform
 		}
 		return "playlist", platform
-	case strings.Contains(u, "kuwo.cn"):
+	case intakeHostMatches(host, "kuwo.cn"):
 		platform = "kuwo"
-		if strings.Contains(u, "/album_detail") {
+		if strings.Contains(path, "/album_detail") {
 			return "album", platform
 		}
-		if strings.Contains(u, "/play_detail") {
+		if strings.Contains(path, "/play_detail") {
 			return "track", platform
 		}
 		return "playlist", platform
-	case strings.Contains(u, "kugou.com"):
+	case intakeHostMatches(host, "kugou.com"):
 		platform = "kugou"
-		if strings.Contains(u, "/album") {
+		if strings.Contains(path, "/album") {
 			return "album", platform
 		}
-		if strings.Contains(u, "/song") || strings.Contains(u, "/mixsong") {
+		if strings.Contains(path, "/song") || strings.Contains(path, "/mixsong") {
 			return "track", platform
 		}
 		return "playlist", platform
-	case strings.Contains(u, "music.youtube.com") || strings.Contains(u, "youtube.com") || strings.Contains(u, "youtu.be"):
+	case intakeHostMatches(host, "youtube.com") || intakeHostMatches(host, "youtu.be"):
 		platform = "youtube"
-		if strings.Contains(u, "list=") {
+		if parsed.Query().Get("list") != "" {
 			return "playlist", platform
 		}
 		return "track", platform
@@ -127,13 +252,17 @@ type resolvedMediaMeta struct {
 }
 
 func httpGetJSON(ctx context.Context, rawURL string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	safeURL, err := validateIntakeFetchURL(rawURL)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, safeURL.String(), nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", intakeUserAgent)
 	req.Header.Set("Accept", "application/json")
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := newSafeIntakeHTTPClient(15 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -146,13 +275,17 @@ func httpGetJSON(ctx context.Context, rawURL string, out any) error {
 }
 
 func fetchHTMLOGMeta(ctx context.Context, rawURL string) (string, string) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	safeURL, err := validateIntakeFetchURL(rawURL)
+	if err != nil {
+		return "", ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, safeURL.String(), nil)
 	if err != nil {
 		return "", ""
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-	client := &http.Client{Timeout: 12 * time.Second}
+	client := newSafeIntakeHTTPClient(12 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", ""
@@ -741,7 +874,7 @@ func (a *App) intakeURLHandler(w http.ResponseWriter, r *http.Request) {
 			IncludeExisting: true,
 			NextCheck:       time.Now().UTC().Format(time.RFC3339),
 		}
-		if err := a.updateStoredSubscription(sub); err != nil {
+		if err := a.upsertStoredSubscription(sub); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
@@ -853,6 +986,7 @@ func (a *App) intakeArtistApplyHandler(w http.ResponseWriter, r *http.Request) {
 			queued++
 		}
 	}
+	subscribed := false
 	if body.Subscribe {
 		hours := clampedIntervalHours(body.IntervalHours, 24)
 		sub := playlistSubscription{
@@ -866,7 +1000,19 @@ func (a *App) intakeArtistApplyHandler(w http.ResponseWriter, r *http.Request) {
 			NextCheck:       now.Add(time.Duration(hours) * time.Hour).UTC().Format(time.RFC3339),
 			LastResult:      fmt.Sprintf("已入队 %d 张正规专辑/EP", queued),
 		}
-		_ = a.updateStoredSubscription(sub)
+		if err := a.upsertStoredSubscription(sub); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"ok":         false,
+				"artist":     body.Name,
+				"mbid":       body.MBID,
+				"releases":   len(releases),
+				"queued":     queued,
+				"subscribed": false,
+				"error":      "订阅保存失败：" + err.Error(),
+			})
+			return
+		}
+		subscribed = true
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
@@ -874,7 +1020,7 @@ func (a *App) intakeArtistApplyHandler(w http.ResponseWriter, r *http.Request) {
 		"mbid":       body.MBID,
 		"releases":   len(releases),
 		"queued":     queued,
-		"subscribed": body.Subscribe,
+		"subscribed": subscribed,
 	})
 }
 

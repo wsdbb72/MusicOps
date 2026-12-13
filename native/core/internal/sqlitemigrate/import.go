@@ -144,42 +144,40 @@ func importSource(engine *dataengine.Engine, source string, stopAfter int) (Repo
 		if position != nil && table < position.Table {
 			continue
 		}
-		rows, err := readTable(db, table)
-		if err != nil {
-			return Report{}, err
-		}
-		startIdx := 0
-		if position != nil && table == position.Table {
-			foundCursor := false
-			for idx, row := range rows {
+		pastCursor := position == nil || table != position.Table
+		err = walkTable(db, table, func(row Record) error {
+			if !pastCursor {
 				if row.PK == position.PK {
-					startIdx = idx + 1
-					foundCursor = true
-					break
+					pastCursor = true
+					return nil
 				}
-			}
-			if !foundCursor {
-				for startIdx < len(rows) && comparePK(rows[startIdx].PK, position.PK) <= 0 {
-					startIdx++
+				if comparePK(row.PK, position.PK) <= 0 {
+					return nil
 				}
+				pastCursor = true
 			}
-		}
-		for _, row := range rows[startIdx:] {
-			if err = putRow(engine, row); err != nil {
-				return Report{}, err
+			if err := putRow(engine, row); err != nil {
+				return err
 			}
 			state.Rows++
 			state.Tables[table]++
 			written++
-			if err = writeCursor(engine, cursor{Table: table, PK: row.PK, Rows: state.Rows}); err != nil {
-				return Report{}, err
+			if err := writeCursor(engine, cursor{Table: table, PK: row.PK, Rows: state.Rows}); err != nil {
+				return err
 			}
-			if err = writeManifest(engine, state); err != nil {
-				return Report{}, err
+			if err := writeManifest(engine, state); err != nil {
+				return err
 			}
 			if stopAfter > 0 && written >= stopAfter {
-				return Report{UserVersion: version, SourceSHA256: before.sum, SourceBytes: before.bytes, Tables: state.Tables, Rows: state.Rows, State: "copying", Resumed: resumed}, ErrPaused
+				return ErrPaused
 			}
+			return nil
+		})
+		if errors.Is(err, ErrPaused) {
+			return Report{UserVersion: version, SourceSHA256: before.sum, SourceBytes: before.bytes, Tables: state.Tables, Rows: state.Rows, State: "copying", Resumed: resumed}, ErrPaused
+		}
+		if err != nil {
+			return Report{}, err
 		}
 	}
 	after, err := fingerprint(source)
@@ -249,21 +247,23 @@ func verify(engine *dataengine.Engine, source string, expected manifest) (Report
 	counts := map[string]int{}
 	rows := 0
 	for _, table := range tables {
-		read, err := readTable(db, table)
+		tableCount := 0
+		err := walkTable(db, table, func(row Record) error {
+			tableCount++
+			rows++
+			stored, found, err := Get(engine, table, row.PK)
+			if err != nil {
+				return err
+			}
+			if !found || stored.SHA256 != row.SHA256 {
+				return ErrConflict
+			}
+			return nil
+		})
 		if err != nil {
 			return Report{}, err
 		}
-		counts[table] = len(read)
-		rows += len(read)
-		for _, row := range read {
-			stored, found, err := Get(engine, table, row.PK)
-			if err != nil {
-				return Report{}, err
-			}
-			if !found || stored.SHA256 != row.SHA256 {
-				return Report{}, ErrConflict
-			}
-		}
+		counts[table] = tableCount
 	}
 	if rows != expected.Rows {
 		return Report{}, ErrConflict
@@ -473,10 +473,11 @@ type columnInfo struct {
 	pk   int
 }
 
-func readTable(db *sql.DB, table string) ([]Record, error) {
+// walkTable 以流式游标逐行遍历 SQLite 表，避免将整张大表载入内存导致 OOM。
+func walkTable(db *sql.DB, table string, fn func(Record) error) error {
 	infoRows, err := db.Query("PRAGMA table_info(" + table + ")")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	columns := []columnInfo{}
 	for infoRows.Next() {
@@ -486,21 +487,21 @@ func readTable(db *sql.DB, table string) ([]Record, error) {
 		var dflt any
 		if err = infoRows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
 			infoRows.Close()
-			return nil, err
+			return err
 		}
 		if !safeName(name) {
 			infoRows.Close()
-			return nil, ErrSchema
+			return ErrSchema
 		}
 		columns = append(columns, columnInfo{name: name, pk: pk})
 	}
 	if err = infoRows.Err(); err != nil {
 		infoRows.Close()
-		return nil, err
+		return err
 	}
 	infoRows.Close()
 	if len(columns) == 0 {
-		return nil, ErrSchema
+		return ErrSchema
 	}
 	order := append([]columnInfo(nil), columns...)
 	sort.SliceStable(order, func(i, j int) bool {
@@ -519,30 +520,34 @@ func readTable(db *sql.DB, table string) ([]Record, error) {
 	parts = append(parts, "rowid")
 	rows, err := db.Query(query + strings.Join(parts, ", "))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	records := []Record{}
+	values := make([]any, len(columns)+1)
+	targets := make([]any, len(values))
+	for i := range values {
+		targets[i] = &values[i]
+	}
 	for rows.Next() {
-		values := make([]any, len(columns)+1)
-		targets := make([]any, len(values))
 		for i := range values {
-			targets[i] = &values[i]
+			values[i] = nil
 		}
 		if err = rows.Scan(targets...); err != nil {
-			return nil, err
+			return err
 		}
 		record, err := encodeRow(table, columns, values[1:])
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if record.PK == "" {
 			record.PK = strconv.FormatInt(asInt(values[0]), 10)
 			record.SHA256 = hashRecord(record)
 		}
-		records = append(records, record)
+		if err = fn(record); err != nil {
+			return err
+		}
 	}
-	return records, rows.Err()
+	return rows.Err()
 }
 
 func quotedColumns(columns []columnInfo) string {

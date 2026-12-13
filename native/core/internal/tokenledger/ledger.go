@@ -169,7 +169,7 @@ func (l *Ledger) Reserve(now time.Time, quote Quote) (Result, error) {
 	for range 8 {
 		var snap indexDoc
 		var raw, previous []byte
-		var found bool
+		var found, spentArchived bool
 		var existing row
 		err := l.engine.View(func(v *dataengine.View) error {
 			var err error
@@ -178,6 +178,10 @@ func (l *Ledger) Reserve(now time.Time, quote Quote) (Result, error) {
 				return err
 			}
 			existing, previous, err = readReplay(v, quote)
+			if err != nil {
+				return err
+			}
+			_, spentArchived, err = v.Get(spentKey(quote.Site, quote.ResourceID))
 			return err
 		})
 		if err != nil {
@@ -188,7 +192,7 @@ func (l *Ledger) Reserve(now time.Time, quote Quote) (Result, error) {
 			return resultFrom(existing), nil
 		}
 		snap.Items = compactIndex(snap.Items)
-		next, item, reject := decide(now, quote, snap)
+		next, item, reject := decide(now, quote, snap, spentArchived)
 		// Account holds are recorded before any site request. Re-evaluate
 		// them on retry, but only replace the row when a reservation succeeds.
 		if retryingHold && reject.Class != "" {
@@ -205,7 +209,13 @@ func (l *Ledger) Reserve(now time.Time, quote Quote) (Result, error) {
 			return Result{}, err
 		}
 		snap.Generation++
-		snap.Items = append(snap.Items, item)
+		if item.State != StateReleased && item.State != StateRejected {
+			snap.Items = append(snap.Items, item)
+		}
+		var archivedSpent []indexItem
+		if len(snap.Items) > maxIndexItems {
+			snap.Items, archivedSpent = evictTerminalIndexItems(snap.Items, quote.BudgetRef, observed(quote), maxIndexItems)
+		}
 		if len(snap.Items) > maxIndexItems {
 			return Result{}, dataengine.ErrInvalidRequest
 		}
@@ -222,11 +232,17 @@ func (l *Ledger) Reserve(now time.Time, quote Quote) (Result, error) {
 		if retryingHold {
 			conditions[2].Value = []byte(existing.ID)
 		}
-		ok, err := l.engine.CompareAndSwap(conditions, []dataengine.Mutation{
+		mutations := []dataengine.Mutation{
 			{Key: indexKey(quote.Site), Value: encodedIndex},
 			{Key: rowKey(next.ID), Value: encodedRow},
 			{Key: requestKey(quote.Site, quote.RequestID), Value: []byte(next.ID)},
-		})
+		}
+		for _, evicted := range archivedSpent {
+			if evicted.ResourceID != "" {
+				mutations = append(mutations, dataengine.Mutation{Key: spentKey(quote.Site, evicted.ResourceID), Value: []byte(evicted.ID)})
+			}
+		}
+		ok, err := l.engine.CompareAndSwap(conditions, mutations)
 		if err != nil {
 			return Result{}, err
 		}
@@ -294,6 +310,7 @@ func (l *Ledger) advance(now time.Time, site, requestID, state, note string, exp
 		if (state == StateReleased || state == StateRejected) && inFlight(current.State) && note == "" {
 			return Result{}, ErrReconciliation
 		}
+		prevState := current.State
 		current.State = state
 		current.Note = note
 		current.UpdatedNS = now.UnixNano()
@@ -313,6 +330,19 @@ func (l *Ledger) advance(now time.Time, site, requestID, state, note string, exp
 			}
 		}
 		if !found || !replaced {
+			if prevState == StateConsumed && state == StateConfirmed {
+				ok, err := l.engine.CompareAndSwap(
+					[]dataengine.Condition{{Key: rowKey(current.ID), Value: rawRow}},
+					[]dataengine.Mutation{{Key: rowKey(current.ID), Value: encodedRow}},
+				)
+				if err != nil {
+					return Result{}, err
+				}
+				if ok {
+					return resultFrom(current), nil
+				}
+				continue
+			}
 			return Result{}, dataengine.ErrInvalidRequest
 		}
 		snap.Generation++
@@ -400,12 +430,15 @@ func (l *Ledger) Get(site, requestID string) (Result, bool, error) {
 	return result, found, err
 }
 
-func decide(now time.Time, quote Quote, snap indexDoc) (row, indexItem, Result) {
+func decide(now time.Time, quote Quote, snap indexDoc, spentArchived bool) (row, indexItem, Result) {
 	if !quote.BalanceKnown {
 		return row{}, indexItem{}, Result{Class: ClassBalanceUnknown}
 	}
 	if quote.ObservedAt.IsZero() || now.Before(quote.ObservedAt) || now.Sub(quote.ObservedAt) > balanceTTL {
 		return row{}, indexItem{}, Result{Class: ClassBalanceStale}
+	}
+	if spentArchived {
+		return row{}, indexItem{}, Result{Class: ClassSpent, Scope: "resource", Basis: "该资源的令牌消耗已经确认，不重复扣费"}
 	}
 	otherFlight := false
 	for _, item := range snap.Items {
@@ -535,6 +568,9 @@ func allow(from, to string) bool {
 		return oneOf(to, StateUnknown, StateConsumed, StateConfirmed, StateReleased, StateRejected, StateExpired)
 	case StateConsumed:
 		return to == StateConfirmed
+	case StateExpired:
+		// 拿到确凿扣费或未扣费证据后允许从 EXPIRED 结算，避免资源被永久封死在黑洞态。
+		return oneOf(to, StateConsumed, StateConfirmed, StateReleased, StateRejected)
 	default:
 		return false
 	}
@@ -552,6 +588,48 @@ func compactIndex(items []indexItem) []indexItem {
 		kept = append(kept, item)
 	}
 	return kept
+}
+
+// evictTerminalIndexItems 淘汰历史已完成（CONFIRMED / 必要时 CONSUMED）的旧条目，
+// 避免每站索引在长期运行中达到 maxIndexItems 上限后永久拒绝新预留；
+// 被淘汰的条目会由调用方归档到 spentKey，继续阻止同一资源的重复扣费。
+func evictTerminalIndexItems(items []indexItem, activeBudgetRef string, observedNS int64, limit int) ([]indexItem, []indexItem) {
+	if len(items) <= limit {
+		return items, nil
+	}
+	need := len(items) - limit
+	evict := make([]bool, len(items))
+	var evicted []indexItem
+	pick := func(state string, requireBeforeObserved bool) {
+		for i, item := range items {
+			if len(evicted) >= need {
+				return
+			}
+			if evict[i] || item.State != state || item.BudgetRef == activeBudgetRef {
+				continue
+			}
+			if requireBeforeObserved && observedNS > 0 && item.UpdatedNS >= observedNS {
+				continue
+			}
+			evict[i] = true
+			evicted = append(evicted, item)
+		}
+	}
+	// 优先淘汰早于当前余额观测时间的历史 CONFIRMED 记录，其次才考虑历史 CONSUMED。
+	pick(StateConfirmed, true)
+	if len(evicted) < need {
+		pick(StateConsumed, true)
+	}
+	if len(evicted) == 0 {
+		return items, nil
+	}
+	kept := make([]indexItem, 0, len(items)-len(evicted))
+	for i, item := range items {
+		if !evict[i] {
+			kept = append(kept, item)
+		}
+	}
+	return kept, evicted
 }
 
 func inFlight(state string) bool {
@@ -624,4 +702,7 @@ func indexKey(site string) []byte { return []byte("fl/idx/" + site) }
 func rowKey(id string) []byte     { return []byte("fl/row/" + id) }
 func requestKey(site, request string) []byte {
 	return []byte("fl/req/" + site + "/" + request)
+}
+func spentKey(site, resource string) []byte {
+	return []byte("fl/spent/" + site + "/" + resource)
 }

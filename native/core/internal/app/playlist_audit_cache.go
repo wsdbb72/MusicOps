@@ -11,14 +11,27 @@ import (
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
+	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 )
 
-var playlistAuditCacheKey = []byte("app/library/playlist-audit-cache-v1")
+var (
+	playlistAuditCacheKey = []byte("app/library/playlist-audit-cache-v1")
+	playlistAuditIndexKey = []byte("app/library/playlist-audit-index-v2")
+)
 
 const (
-	playlistAuditCacheVersion = 3
+	playlistAuditCacheVersion = 4
 	playlistAuditCacheTTL     = 6 * time.Hour
 	playlistAuditCacheEntries = 16
+	playlistAuditMaxEntrySize = 4 << 20
+)
+
+const (
+	auditFlagPresent byte = 1 << iota
+	auditFlagAlbumPresent
+	auditFlagAlbumIncomplete
+	auditFlagAlbumCompletionNeeded
+	auditFlagAlbumCompletionUnknown
 )
 
 type playlistAuditRowState struct {
@@ -42,7 +55,8 @@ type playlistAuditSummary struct {
 type playlistAuditCacheEntry struct {
 	PlaylistDigest   string                  `json:"playlist_digest"`
 	LibrarySignature string                  `json:"library_signature"`
-	States           []playlistAuditRowState `json:"states"`
+	States           []playlistAuditRowState `json:"states,omitempty"`
+	PackedStates     []byte                  `json:"packed_states,omitempty"`
 	Summary          playlistAuditSummary    `json:"summary"`
 	CheckedNS        int64                   `json:"checked_ns"`
 }
@@ -53,51 +67,168 @@ type playlistAuditCacheDocument struct {
 	Entries map[string]playlistAuditCacheEntry `json:"entries"`
 }
 
-func (a *App) loadPlaylistAuditCache(root string) playlistAuditCacheDocument {
-	empty := playlistAuditCacheDocument{Version: playlistAuditCacheVersion, Root: filepath.Clean(root), Entries: map[string]playlistAuditCacheEntry{}}
-	doc := playlistAuditCacheDocument{}
-	found, err := a.loadJSONSetting(playlistAuditCacheKey, &doc)
+type playlistAuditIndexDocument struct {
+	Version int              `json:"version"`
+	Root    string           `json:"root"`
+	Entries map[string]int64 `json:"entries"`
+}
+
+func playlistAuditEntryKey(jobID string) []byte {
+	sum := sha256.Sum256([]byte(jobID))
+	return []byte("app/library/playlist-audit-entry-v2/" + hex.EncodeToString(sum[:16]))
+}
+
+func packPlaylistAuditStates(states []playlistAuditRowState) []byte {
+	if len(states) == 0 {
+		return nil
+	}
+	packed := make([]byte, len(states))
+	for i, s := range states {
+		var b byte
+		if s.Present {
+			b |= auditFlagPresent
+		}
+		if s.AlbumPresent {
+			b |= auditFlagAlbumPresent
+		}
+		if s.AlbumIncomplete {
+			b |= auditFlagAlbumIncomplete
+		}
+		if s.AlbumCompletionNeeded {
+			b |= auditFlagAlbumCompletionNeeded
+		}
+		if s.AlbumCompletionUnknown {
+			b |= auditFlagAlbumCompletionUnknown
+		}
+		packed[i] = b
+	}
+	return packed
+}
+
+func unpackPlaylistAuditStates(packed []byte) []playlistAuditRowState {
+	if len(packed) == 0 {
+		return nil
+	}
+	states := make([]playlistAuditRowState, len(packed))
+	for i, b := range packed {
+		states[i] = playlistAuditRowState{
+			Present:                b&auditFlagPresent != 0,
+			AlbumPresent:           b&auditFlagAlbumPresent != 0,
+			AlbumIncomplete:        b&auditFlagAlbumIncomplete != 0,
+			AlbumCompletionNeeded:  b&auditFlagAlbumCompletionNeeded != 0,
+			AlbumCompletionUnknown: b&auditFlagAlbumCompletionUnknown != 0,
+		}
+	}
+	return states
+}
+
+func (a *App) loadPlaylistAuditIndex(root string) playlistAuditIndexDocument {
+	empty := playlistAuditIndexDocument{Version: playlistAuditCacheVersion, Root: filepath.Clean(root), Entries: map[string]int64{}}
+	doc := playlistAuditIndexDocument{}
+	found, err := a.loadJSONSetting(playlistAuditIndexKey, &doc)
 	if err != nil || !found || doc.Entries == nil || doc.Version != playlistAuditCacheVersion || !strings.EqualFold(filepath.Clean(doc.Root), empty.Root) {
 		return empty
 	}
 	return doc
 }
 
-func (a *App) savePlaylistAuditCacheEntry(root, jobID string, entry playlistAuditCacheEntry) error {
+// loadPlaylistAuditCacheEntry 按 jobID 独立读取单条审计缓存，避免反序列化整份多歌单大文档。
+func (a *App) loadPlaylistAuditCacheEntry(root, jobID string) (playlistAuditCacheEntry, bool) {
 	if a == nil || strings.TrimSpace(jobID) == "" {
+		return playlistAuditCacheEntry{}, false
+	}
+	idx := a.loadPlaylistAuditIndex(root)
+	if _, ok := idx.Entries[jobID]; !ok {
+		return playlistAuditCacheEntry{}, false
+	}
+	var entry playlistAuditCacheEntry
+	found, err := a.loadJSONSetting(playlistAuditEntryKey(jobID), &entry)
+	if err != nil || !found {
+		return playlistAuditCacheEntry{}, false
+	}
+	if len(entry.States) == 0 && len(entry.PackedStates) > 0 {
+		entry.States = unpackPlaylistAuditStates(entry.PackedStates)
+	}
+	return entry, len(entry.States) > 0
+}
+
+func (a *App) loadPlaylistAuditCache(root string) playlistAuditCacheDocument {
+	empty := playlistAuditCacheDocument{Version: playlistAuditCacheVersion, Root: filepath.Clean(root), Entries: map[string]playlistAuditCacheEntry{}}
+	idx := a.loadPlaylistAuditIndex(root)
+	for jobID := range idx.Entries {
+		if entry, ok := a.loadPlaylistAuditCacheEntry(root, jobID); ok {
+			empty.Entries[jobID] = entry
+		}
+	}
+	return empty
+}
+
+func (a *App) savePlaylistAuditCacheEntry(root, jobID string, entry playlistAuditCacheEntry) error {
+	if a == nil || strings.TrimSpace(jobID) == "" || len(entry.States) == 0 {
+		return nil
+	}
+	// 以单字节位图紧凑编码状态行，不重复序列化冗长的布尔结构体切片。
+	compact := playlistAuditCacheEntry{
+		PlaylistDigest:   entry.PlaylistDigest,
+		LibrarySignature: entry.LibrarySignature,
+		PackedStates:     packPlaylistAuditStates(entry.States),
+		Summary:          entry.Summary,
+		CheckedNS:        entry.CheckedNS,
+	}
+	entryRaw, err := json.Marshal(compact)
+	if err != nil {
+		return err
+	}
+	if len(entryRaw) > playlistAuditMaxEntrySize {
 		return nil
 	}
 	a.playlistAuditMu.Lock()
 	defer a.playlistAuditMu.Unlock()
-	doc := a.loadPlaylistAuditCache(root)
-	if doc.Entries == nil {
-		doc.Entries = map[string]playlistAuditCacheEntry{}
+	if err := a.casSaveJSON(playlistAuditEntryKey(jobID), entryRaw); err != nil {
+		return err
 	}
-	doc.Entries[jobID] = entry
+	idx := a.loadPlaylistAuditIndex(root)
+	if idx.Entries == nil {
+		idx.Entries = map[string]int64{}
+	}
+	idx.Entries[jobID] = compact.CheckedNS
 	cutoff := a.now().Add(-playlistAuditCacheTTL).UnixNano()
 	type staleEntry struct {
 		id string
 		at int64
 	}
-	stale := make([]staleEntry, 0, len(doc.Entries))
-	for id, cached := range doc.Entries {
-		if cached.CheckedNS < cutoff || len(cached.States) == 0 {
-			delete(doc.Entries, id)
+	stale := make([]staleEntry, 0, len(idx.Entries))
+	var evicted []string
+	for id, checkedNS := range idx.Entries {
+		if checkedNS < cutoff {
+			delete(idx.Entries, id)
+			evicted = append(evicted, id)
 			continue
 		}
-		stale = append(stale, staleEntry{id: id, at: cached.CheckedNS})
+		stale = append(stale, staleEntry{id: id, at: checkedNS})
 	}
-	if len(doc.Entries) > playlistAuditCacheEntries {
+	if len(idx.Entries) > playlistAuditCacheEntries {
 		sort.Slice(stale, func(i, j int) bool { return stale[i].at < stale[j].at })
-		for _, item := range stale[:len(doc.Entries)-playlistAuditCacheEntries] {
-			delete(doc.Entries, item.id)
+		for _, item := range stale[:len(idx.Entries)-playlistAuditCacheEntries] {
+			delete(idx.Entries, item.id)
+			evicted = append(evicted, item.id)
 		}
 	}
-	raw, err := json.Marshal(doc)
+	idxRaw, err := json.Marshal(idx)
 	if err != nil {
 		return err
 	}
-	return a.casSaveJSON(playlistAuditCacheKey, raw)
+	if err := a.casSaveJSON(playlistAuditIndexKey, idxRaw); err != nil {
+		return err
+	}
+	if a.engine != nil && len(evicted) > 0 {
+		mutations := make([]dataengine.Mutation, 0, len(evicted))
+		for _, id := range evicted {
+			mutations = append(mutations, dataengine.Mutation{Key: playlistAuditEntryKey(id), Delete: true})
+		}
+		_, _ = a.engine.CompareAndSwap(nil, mutations)
+	}
+	return nil
 }
 
 func playlistRowsDigest(name string, rows []playlistTrack) string {

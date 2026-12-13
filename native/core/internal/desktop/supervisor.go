@@ -138,8 +138,11 @@ type healthRecord struct {
 	LastError string `json:"last_error,omitempty"`
 }
 
-// ensureCoreDirs creates the Go state/backup directories (0700).
+// ensureCoreDirs creates the state and Go state/backup directories (0700 / private ACL).
 func ensureCoreDirs(profile string) error {
+	if err := privateDirectory(filepath.Join(profile, "state")); err != nil {
+		return err
+	}
 	if err := privateDirectory(stateDir(profile)); err != nil {
 		return err
 	}
@@ -631,6 +634,42 @@ func validCoreLoopbackURL(raw string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// isLiveCoreHealthz probes /healthz on a loopback URL without following
+// redirects and verifies that the response identifies a MusicOps Go core.
+func isLiveCoreHealthz(rawURL string) bool {
+	if !validCoreLoopbackURL(rawURL) {
+		return false
+	}
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Get(strings.TrimSuffix(rawURL, "/") + "/healthz")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return false
+	}
+	var doc struct {
+		OK          bool   `json:"ok"`
+		Application string `json:"application"`
+		Python      *bool  `json:"python"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return false
+	}
+	return doc.OK && doc.Application == "musicops" && doc.Python != nil && !*doc.Python
+}
+
 // attachCore tries to attach to the core described by the rendezvous files.
 // It returns (nil, nil) when no rendezvous exists or the recorded process
 // is gone. A live process that cannot be authenticated is an error: starting
@@ -651,13 +690,26 @@ func attachCore(profile string) (*runningCore, error) {
 		_ = os.Remove(healthPath(profile))
 		return nil, nil
 	}
-	if !pidAlive(rec.PID) || !processLooksLikeCore(rec.PID) {
+	if !pidAlive(rec.PID) {
 		// The record is stale (including missing or undecryptable core-password
 		// after a crash or vault key rotation): clear all rendezvous files so
 		// the next start does not stay permanently wedged.
 		clearRendezvous(profile)
 		_ = os.Remove(healthPath(profile))
 		return nil, nil
+	}
+	matched, known := inspectCoreProcess(rec.PID)
+	if known && !matched {
+		// Confirmed PID reuse by an unrelated executable: clear stale files.
+		clearRendezvous(profile)
+		_ = os.Remove(healthPath(profile))
+		return nil, nil
+	}
+	if !known && !isLiveCoreHealthz(rec.URL) {
+		// Process is alive but we could not inspect its executable name and
+		// /healthz did not confirm it; refuse to delete rendezvous and spawn a
+		// duplicate core against the same state directory.
+		return nil, fmt.Errorf("core process %d is alive but its identity could not be verified", rec.PID)
 	}
 	blob, err := readRendezvousFile(corePasswordPath(profile))
 	if err != nil {
@@ -741,18 +793,15 @@ func CoreStatus(profile string) (CoreStatusInfo, error) {
 	if !pidAlive(rec.PID) {
 		return CoreStatusInfo{PID: rec.PID, URL: rec.URL, StartedAtUnix: rec.StartedAtUnix}, nil
 	}
+	if matched, known := inspectCoreProcess(rec.PID); known && !matched {
+		return CoreStatusInfo{PID: rec.PID, URL: rec.URL, StartedAtUnix: rec.StartedAtUnix}, nil
+	}
 	if !validCoreLoopbackURL(rec.URL) {
 		return CoreStatusInfo{PID: rec.PID, URL: rec.URL, StartedAtUnix: rec.StartedAtUnix}, fmt.Errorf("core.json contains a non-loopback URL: %q", rec.URL)
 	}
-	// /healthz needs no credentials; a live core answers 200.
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(strings.TrimSuffix(rec.URL, "/") + "/healthz")
-	if err != nil {
-		return CoreStatusInfo{PID: rec.PID, URL: rec.URL, StartedAtUnix: rec.StartedAtUnix}, nil
-	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	// /healthz needs no credentials; verify the body belongs to MusicOps core
+	// and never follow redirects.
+	if !isLiveCoreHealthz(rec.URL) {
 		return CoreStatusInfo{PID: rec.PID, URL: rec.URL, StartedAtUnix: rec.StartedAtUnix}, nil
 	}
 	return CoreStatusInfo{Running: true, URL: rec.URL, PID: rec.PID, StartedAtUnix: rec.StartedAtUnix}, nil
@@ -773,7 +822,20 @@ func StopCore(profile string) error {
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return fmt.Errorf("core.json is corrupt: %w", err)
 	}
+	// Record the intentional stop marker before signalling so a running
+	// Supervisor.monitorLoop will not immediately respawn the core.
+	_ = os.WriteFile(stopFilePath(profile), []byte("external stop"), 0600)
 	if pidAlive(rec.PID) {
+		matched, known := inspectCoreProcess(rec.PID)
+		if known && !matched {
+			// PID was reused by an unrelated process: never kill it, just clear
+			// the stale rendezvous record.
+			clearRendezvous(profile)
+			return nil
+		}
+		if !known && !isLiveCoreHealthz(rec.URL) {
+			return fmt.Errorf("refusing to signal process %d: cannot verify it is a MusicOps core", rec.PID)
+		}
 		_ = signalPID(rec.PID, sigTerm)
 		deadline := time.Now().Add(stopTimeout)
 		for pidAlive(rec.PID) && time.Now().Before(deadline) {
@@ -783,6 +845,9 @@ func StopCore(profile string) error {
 			_ = signalPID(rec.PID, sigKill)
 			for i := 0; i < 50 && pidAlive(rec.PID); i++ {
 				time.Sleep(100 * time.Millisecond)
+			}
+			if pidAlive(rec.PID) {
+				return fmt.Errorf("core process %d did not exit after SIGKILL", rec.PID)
 			}
 		}
 	}
@@ -916,15 +981,19 @@ func (s *Supervisor) Stop() error {
 		if rc != nil {
 			err = s.terminateCore(rc)
 		}
-		clearRendezvous(s.profile)
-		s.mu.Lock()
-		if s.lockFile != nil {
-			releaseDesktopLock(s.lockFile)
-			s.lockFile = nil
-		}
-		s.mu.Unlock()
-		appendLifecycle(s.profile, "supervisor_stopped", nil)
 		s.wg.Wait()
+		if err == nil {
+			clearRendezvous(s.profile)
+			s.mu.Lock()
+			if s.lockFile != nil {
+				releaseDesktopLock(s.lockFile)
+				s.lockFile = nil
+			}
+			s.mu.Unlock()
+			appendLifecycle(s.profile, "supervisor_stopped", nil)
+		} else {
+			appendLifecycle(s.profile, "supervisor_stop_failed", map[string]any{"error": err.Error()})
+		}
 		close(s.doneCh)
 	})
 	return err
@@ -966,7 +1035,21 @@ func (s *Supervisor) terminateCore(rc *runningCore) error {
 			return fmt.Errorf("core process %d did not exit after SIGKILL", pid)
 		}
 	}
+	killDeadline := time.Now().Add(5 * time.Second)
+	for pidAlive(pid) && time.Now().Before(killDeadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if pidAlive(pid) {
+		return fmt.Errorf("core process %d did not exit after SIGKILL", pid)
+	}
 	return nil
+}
+
+// hasExternalStop reports whether an intentional stop marker exists on disk
+// (written by Supervisor.Stop or an external StopCore call).
+func (s *Supervisor) hasExternalStop() bool {
+	_, err := os.Stat(stopFilePath(s.profile))
+	return err == nil
 }
 
 // monitorLoop restarts the core whenever it exits unexpectedly, applying
@@ -986,13 +1069,19 @@ func (s *Supervisor) monitorLoop(ctx context.Context) {
 		if exited == exitContextDone {
 			return
 		}
+		if s.isStopping() || s.hasExternalStop() {
+			appendLifecycle(s.profile, "supervisor_external_stop", map[string]any{
+				"pid": rc.handle.PID, "url": rc.handle.URL,
+			})
+			return
+		}
 		// Unexpected exit.
 		appendLifecycle(s.profile, "core_exited", map[string]any{
 			"pid": rc.handle.PID, "url": rc.handle.URL, "started_by_us": rc.handle.StartedByUs,
 		})
 		s.logger.Printf("core %d exited unexpectedly; restarting", rc.handle.PID)
 		for {
-			if s.isStopping() {
+			if s.isStopping() || s.hasExternalStop() {
 				return
 			}
 			s.mu.Lock()

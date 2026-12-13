@@ -281,11 +281,15 @@ func ValidateBaseURL(raw string) (string, error) {
 	}
 	originHost := host
 	if strings.Contains(host, ":") {
-		originHost = "[" + host + "]"
+		// RFC 6874: IPv6 zone identifier 中的 '%' 在重建 URL 时必须转义为 "%25"。
+		originHost = "[" + strings.ReplaceAll(host, "%", "%25") + "]"
 	}
 	origin := scheme + "://" + originHost
 	if port != "" {
 		origin += ":" + port
+	}
+	if _, err := url.Parse(origin); err != nil {
+		return "", ErrInvalidBaseURL
 	}
 	return origin, nil
 }

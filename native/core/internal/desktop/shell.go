@@ -92,6 +92,54 @@ func Run(opts Options) error {
 		}
 		bringNativeWindowToFront()
 	}
+	trayActions := TrayActions{
+		Show: func() { showWindow(appCtx) },
+		OpenInBrowser: func() {
+			if appCtx == nil {
+				return
+			}
+			if current := sup.Handle(); current != nil && current.URL != "" {
+				wailsruntime.BrowserOpenURL(appCtx, current.URL)
+			}
+		},
+		CheckUpdates: func() {
+			if appCtx == nil {
+				return
+			}
+			if current := sup.Handle(); current != nil {
+				checkForUpdates(appCtx, logger, current)
+			}
+		},
+		AutostartEnabled: func() bool {
+			on, err := Enabled()
+			if err != nil {
+				logger.Printf("autostart query failed: %v", err)
+				return false
+			}
+			return on
+		},
+		ToggleAutostart: func(enable bool) {
+			if enable {
+				exe, err := os.Executable()
+				if err != nil {
+					logger.Printf("autostart resolve executable failed: %v", err)
+					return
+				}
+				if err := Enable(exe); err != nil {
+					logger.Printf("autostart enable failed: %v", err)
+				}
+				return
+			}
+			if err := Disable(); err != nil {
+				logger.Printf("autostart disable failed: %v", err)
+			}
+		},
+		Quit: func() {
+			if appCtx != nil {
+				wailsruntime.Quit(appCtx)
+			}
+		},
+	}
 	app := &options.App{
 		Title:             "MusicOps",
 		Width:             1280,
@@ -127,20 +175,6 @@ func Run(opts Options) error {
 		},
 		OnStartup: func(ctx context.Context) {
 			appCtx = ctx
-			trayActions := TrayActions{
-				Show: func() { showWindow(ctx) },
-				OpenInBrowser: func() {
-					if current := sup.Handle(); current != nil && current.URL != "" {
-						wailsruntime.BrowserOpenURL(ctx, current.URL)
-					}
-				},
-				CheckUpdates: func() {
-					if current := sup.Handle(); current != nil {
-						checkForUpdates(ctx, logger, current)
-					}
-				},
-				Quit:         func() { wailsruntime.Quit(ctx) },
-			}
 			_ = BuildTrayMenu(trayActions)
 			stopTray = startNativeTray(trayActions, logger)
 			go func() {
@@ -162,6 +196,9 @@ func Run(opts Options) error {
 			stopTray()
 			_ = sup.Stop()
 		},
+	}
+	if runtime.GOOS == "darwin" {
+		app.Menu = BuildAppMenu(trayActions)
 	}
 	if opts.Minimized {
 		app.WindowStartState = options.Minimised

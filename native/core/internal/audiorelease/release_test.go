@@ -621,7 +621,7 @@ func TestSourceRemovedAfterPublishReturnsReceipt(t *testing.T) {
 	}
 }
 
-func TestReleaseMapsMissingCommittedTargetToErrMissing(t *testing.T) {
+func TestReleaseRepublishesWhenCommittedTargetDeleted(t *testing.T) {
 	engine, incoming, library := openRelease(t)
 	writeSource(t, incoming, "song.wav", wav(20))
 	req := sample(incoming, library, "song.wav")
@@ -636,8 +636,62 @@ func TestReleaseMapsMissingCommittedTargetToErrMissing(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Release(context.Background(), engine, req); !errors.Is(err, ErrMissing) {
-		t.Fatalf("missing committed target error = %v", err)
+	// 库内目标文件被删、但源文件仍在时，允许重导/重发并恢复库内文件。
+	republished, err := Release(context.Background(), engine, req)
+	if err != nil {
+		t.Fatalf("expected republish to succeed after committed target deletion, got %v", err)
+	}
+	if republished.Replayed || !republished.Created {
+		t.Fatalf("expected fresh republish, got %+v", republished)
+	}
+	if _, err := Verify(engine, released.RequestID); err != nil {
+		t.Fatalf("expected republished target to verify, got %v", err)
+	}
+	// 当库内目标文件与源文件同时不存在时，才返回 ErrMissing。
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(incoming, "song.wav")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Release(context.Background(), engine, req)
+	if !errors.Is(err, ErrMissing) || got.Class != "audio_missing" {
+		t.Fatalf("missing target and source = (%+v, %v)", got, err)
+	}
+}
+
+func TestRecoverPublishedFallsBackToUniqueDigestWhenHintMisses(t *testing.T) {
+	engine, _, library := openRelease(t)
+	body := wav(24)
+	renamed := filepath.Join(library, "Artist", "Album", "renamed-unique.wav")
+	if err := os.MkdirAll(filepath.Dir(renamed), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(renamed, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	digest := hex.EncodeToString(sum[:])
+	// SourceName 和 Track 前缀都与实际文件名不匹配，验证会回退到全库唯一摘要扫描。
+	recovered, err := RecoverPublished(context.Background(), engine, RecoverInput{
+		RequestID:  "recover-fallback-1",
+		RootID:     "root-fallback-1",
+		Library:    library,
+		Track:      1,
+		SourceName: "totally-different.wav",
+		Format:     "wav",
+		SHA256:     digest,
+		Origin:     "local_import",
+	})
+	if err != nil {
+		t.Fatalf("expected unique-digest fallback recovery to succeed, got %v", err)
+	}
+	if recovered.SHA256 != digest {
+		t.Fatalf("recovered digest mismatch: %+v", recovered)
+	}
+	gotPath, ok, err := PathFor(engine, "recover-fallback-1")
+	if err != nil || !ok || gotPath != renamed {
+		t.Fatalf("expected recovered path %s, got (%s, %v, %v)", renamed, gotPath, ok, err)
 	}
 }
 

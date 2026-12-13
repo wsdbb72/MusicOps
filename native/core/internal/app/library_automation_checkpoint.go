@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -69,9 +68,10 @@ func (a *App) updateLibraryAutomationCheckpoint(mutate func(*libraryAutomationSc
 		checkpoint := libraryAutomationSchedule{Version: libraryAutomationCheckpointVersion}
 		if present {
 			if err := json.Unmarshal(current, &checkpoint); err != nil {
-				return fmt.Errorf("自动维护检查点损坏: %w", err)
-			}
-			if checkpoint.Version != libraryAutomationCheckpointVersion {
+				// 检查点 JSON 损坏时以干净默认值重建并通过 CAS 覆盖坏数据，
+				// 防止后续写入永久报错并导致每 5 分钟全库重扫。
+				checkpoint = libraryAutomationSchedule{Version: libraryAutomationCheckpointVersion}
+			} else if checkpoint.Version != libraryAutomationCheckpointVersion {
 				checkpoint = libraryAutomationSchedule{Version: libraryAutomationCheckpointVersion}
 			}
 		}

@@ -59,10 +59,24 @@ var (
 )
 
 var (
-	cachedIconMu    sync.Mutex
-	cachedIconCache = map[int]uintptr{}
-	appIDOnce       sync.Once
+	cachedIconMu      sync.Mutex
+	cachedIconCache   = map[int]uintptr{}
+	appIDOnce         sync.Once
+	enumWindowsMu     sync.Mutex
+	enumWindowsOnce   sync.Once
+	enumWindowsCB     uintptr
+	enumWindowsPID    uint32
+	enumWindowsResult []windows.HWND
 )
+
+func enumWailsWindowsProc(hwnd uintptr, _ uintptr) uintptr {
+	var ownerID uint32
+	if _, err := windows.GetWindowThreadProcessId(windows.HWND(hwnd), &ownerID); err == nil &&
+		ownerID == enumWindowsPID && isWailsWindow(windows.HWND(hwnd)) {
+		enumWindowsResult = append(enumWindowsResult, windows.HWND(hwnd))
+	}
+	return 1
+}
 
 func ensureWindowsAppUserModelID() {
 	appIDOnce.Do(func() {
@@ -76,19 +90,19 @@ func ensureWindowsAppUserModelID() {
 }
 
 func findWailsWindows() ([]windows.HWND, error) {
-	processID := windows.GetCurrentProcessId()
-	handles := make([]windows.HWND, 0, 2)
-	callback := windows.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
-		var ownerID uint32
-		if _, err := windows.GetWindowThreadProcessId(windows.HWND(hwnd), &ownerID); err == nil &&
-			ownerID == processID && isWailsWindow(windows.HWND(hwnd)) {
-			handles = append(handles, windows.HWND(hwnd))
-		}
-		return 1
+	enumWindowsOnce.Do(func() {
+		enumWindowsCB = windows.NewCallback(enumWailsWindowsProc)
 	})
-	if err := windows.EnumWindows(callback, nil); err != nil {
+	enumWindowsMu.Lock()
+	defer enumWindowsMu.Unlock()
+	enumWindowsPID = windows.GetCurrentProcessId()
+	enumWindowsResult = make([]windows.HWND, 0, 2)
+	if err := windows.EnumWindows(enumWindowsCB, nil); err != nil {
+		enumWindowsResult = nil
 		return nil, fmt.Errorf("enumerate MusicOps windows: %w", err)
 	}
+	handles := enumWindowsResult
+	enumWindowsResult = nil
 	return handles, nil
 }
 

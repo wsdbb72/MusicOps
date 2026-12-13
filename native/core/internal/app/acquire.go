@@ -263,13 +263,13 @@ func candidateFailureSummary(failures []candidateUnavailable) string {
 	parts := make([]string, 0, len(failures))
 	for _, failure := range failures {
 		if len(parts) < 6 {
-			parts = append(parts, failure.message)
+			parts = append(parts, truncateUTF8Bytes(failure.message, 320))
 		}
 	}
 	if len(failures) > len(parts) {
 		parts = append(parts, fmt.Sprintf("另有 %d 个候选未获取", len(failures)-len(parts)))
 	}
-	return strings.Join(parts, "；")
+	return truncateUTF8Bytes(strings.Join(parts, "；"), 1800)
 }
 
 func (a *App) finishCandidateExhaustion(ctx context.Context, execution *scheduler.Execution, held taskrepo.Token, job workflow.Job, plan SearchPlan, failures []candidateUnavailable) (scheduler.Outcome, error) {
@@ -283,7 +283,7 @@ func (a *App) finishCandidateExhaustion(ctx context.Context, execution *schedule
 			// The source-platform fallback is allowed to replace the message
 			// visible to the user, but it must not erase why every tracker
 			// candidate was refused before qBittorrent saw a torrent.
-			outcome.Message = "四站候选未获取：" + summary + "；流媒体回退：" + outcome.Message
+			outcome.Message = truncateUTF8Bytes("四站候选未获取："+summary+"；流媒体回退："+outcome.Message, 4000)
 		}
 		return outcome, nil
 	}
@@ -411,6 +411,13 @@ func (a *App) acquireWithToken(ctx context.Context, execution *scheduler.Executi
 		}
 		return scheduler.Outcome{}, unavailableTokenCandidate("站点已被全局允许列表停用，未发令牌请求", "site_disabled")
 	}
+	// 先执行 checkpoint 与上下文检查，确保请求真正发出前若任务被取消不会把账本推进到 REQUESTING/REQUEST_UNKNOWN。
+	if err := execution.Checkpoint(ctx, "fetch_"+strings.ReplaceAll(site, ".", "_"), 0, site); err != nil {
+		if _, releaseErr := a.ledger.Advance(a.now(), site, tokenRequestID, tokenledger.StateReleased, "checkpoint-before-fetch"); releaseErr != nil {
+			return scheduler.Outcome{}, releaseErr
+		}
+		return scheduler.Outcome{}, err
+	}
 	if _, err = a.ledger.Advance(a.now(), site, tokenRequestID, tokenledger.StateRequesting, ""); err != nil {
 		return scheduler.Outcome{}, err
 	}
@@ -420,6 +427,15 @@ func (a *App) acquireWithToken(ctx context.Context, execution *scheduler.Executi
 			return scheduler.Outcome{}, releaseErr
 		}
 		return scheduler.Outcome{}, unavailableTokenCandidate("站点已被全局允许列表停用，未读取种子", "site_disabled")
+	}
+	if errors.Is(fetchErr, torrentfetch.ErrRequestNotSent) || errors.Is(fetchErr, scheduler.ErrCancelled) {
+		if _, releaseErr := a.ledger.Advance(a.now(), site, tokenRequestID, tokenledger.StateReleased, "request-not-sent"); releaseErr != nil {
+			return scheduler.Outcome{}, releaseErr
+		}
+		if errors.Is(fetchErr, scheduler.ErrCancelled) {
+			return scheduler.Outcome{}, fetchErr
+		}
+		return scheduler.Outcome{}, unavailableTokenCandidate("令牌请求未发出（参数或认证信息不完整）", "request_not_sent")
 	}
 	var receiptPtr *torrentfetch.Receipt
 	if fetchErr == nil {
@@ -760,6 +776,7 @@ func (a *App) fetchTorrent(ctx context.Context, execution *scheduler.Execution, 
 // normal download would add real volume to the account, which is never done
 // without a person asking for it.
 func (a *App) finishSkipAcquire(held taskrepo.Token, job workflow.Job, message string) (scheduler.Outcome, error) {
+	message = truncateUTF8Bytes(message, 4000)
 	complete := workflow.Complete{
 		Edge: workflow.EdgeTerminal, NextStage: "skipped", TaskState: "completed",
 		Message: message, NowNS: a.now().UnixNano(),
@@ -771,6 +788,7 @@ func (a *App) finishSkipAcquire(held taskrepo.Token, job workflow.Job, message s
 }
 
 func (a *App) finishAcquire(held taskrepo.Token, job workflow.Job, review, message, class string, receipt *torrentfetch.Receipt) (scheduler.Outcome, error) {
+	message = truncateUTF8Bytes(message, 4000)
 	complete := workflow.Complete{
 		Edge: workflow.EdgeTerminal, NextStage: "needs_review", ReviewKind: review, TaskState: "blocked",
 		ErrorClass: class, Message: message, NowNS: a.now().UnixNano(),

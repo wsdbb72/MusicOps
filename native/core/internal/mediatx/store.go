@@ -182,14 +182,22 @@ func (s *Store) Publish(requestID string) (Result, error) {
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		if rec.Replace {
-			os.Remove(temp)
-			return Result{}, dataengine.ErrInvalidRequest
+			if fileExists(hold) {
+				// 上一次 Replace 已将旧文件移入 hold 但尚未完成落盘/提交，允许本次重试自愈。
+				rec.HeldPrevious = true
+			} else {
+				os.Remove(temp)
+				return Result{}, dataengine.ErrInvalidRequest
+			}
 		}
 	case err != nil:
 		os.Remove(temp)
 		return Result{}, err
 	case previous == rec.SHA256:
 		os.Remove(temp)
+		if rec.Replace && fileExists(hold) {
+			rec.HeldPrevious = true
+		}
 	default:
 		if !rec.Replace {
 			os.Remove(temp)

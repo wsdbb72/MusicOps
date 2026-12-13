@@ -104,19 +104,34 @@ func Open(directory string) (*Engine, error) {
 }
 
 func writeOwner(directory string) error {
-	file, err := os.OpenFile(filepath.Join(directory, ownerFile), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	// 通过同目录临时文件 + Sync + Rename 原子落盘 owner 标记，避免首次打开中断留下半截文件导致永久 ErrForeignDirectory。
+	file, err := os.CreateTemp(directory, ".musicops-engine-*.tmp")
 	if err != nil {
 		return err
 	}
-	_, err = file.Write([]byte(owner))
-	if err == nil {
-		err = file.Sync()
-	}
-	closeErr := file.Close()
-	if err != nil {
+	tempPath := file.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tempPath)
+		}
+	}()
+	if _, err = file.Write([]byte(owner)); err != nil {
+		_ = file.Close()
 		return err
 	}
-	return closeErr
+	if err = file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err = file.Close(); err != nil {
+		return err
+	}
+	if err = os.Rename(tempPath, filepath.Join(directory, ownerFile)); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func validKey(key []byte) bool {

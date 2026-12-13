@@ -193,6 +193,16 @@ func (a *App) confirmExternalSearchIdentity(ctx context.Context, token taskrepo.
 	if plan == nil {
 		return false
 	}
+	// 仅对明确的单曲搜索任务（歌单/单曲点歌，或外部客户端以 scene=upgrade 且无本地替换基线
+	// LibraryTracks 提交的单曲点歌）执行在线单曲核身；裸专辑搜索必须停在人工核对检查点，
+	// 绝不能把专辑名当成单曲名去匹配并伪造 TracklistVerified 证据。
+	isExplicitSingleTrack := strings.TrimSpace(plan.PlaylistTrack) != "" ||
+		plan.NeteaseTrackOnly ||
+		plan.Scene == "playlist" ||
+		(plan.Scene == "upgrade" && len(plan.LibraryTracks) == 0)
+	if !isExplicitSingleTrack {
+		return false
+	}
 	wantTitle := strings.TrimSpace(firstNonEmpty(plan.PlaylistTrack, plan.ExpectedTitle, plan.Query))
 	if wantTitle == "" {
 		return false
@@ -514,6 +524,15 @@ func (a *App) observe(ctx context.Context, execution *scheduler.Execution, job w
 			})
 			if nextErr == nil && next.Status == "OK" {
 				observation.Candidates = append(observation.Candidates, next.Candidates...)
+				if next.Page > 0 {
+					observation.Page = next.Page
+				}
+				if next.Pages != nil {
+					observation.Pages = next.Pages
+				}
+				if next.SearchComplete || (observation.Pages != nil && observation.Page >= *observation.Pages) {
+					observation.SearchComplete = true
+				}
 			}
 		}
 		row, sitePicks, sitePool := summarizeSiteCandidates(*plan, site, observation)

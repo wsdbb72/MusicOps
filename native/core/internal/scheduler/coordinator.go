@@ -422,6 +422,9 @@ func (c *Coordinator) execute(ctx context.Context, claimed taskrepo.Task) {
 				fresh, getErr := c.repo.Get(claimed.ID)
 				if getErr != nil {
 					c.failure(claimed.Lane, getErr)
+					if _, releaseErr := c.repo.ReleaseClaim("begin-gate-release-"+nonce(), token, time.Now().UnixNano()); releaseErr != nil && !errors.Is(releaseErr, taskrepo.ErrStale) {
+						c.failure(claimed.Lane, releaseErr)
+					}
 					return
 				}
 				if fresh == nil || fresh.Owner != token.Owner || fresh.Fence != token.Fence {
@@ -431,6 +434,9 @@ func (c *Coordinator) execute(ctx context.Context, claimed taskrepo.Task) {
 				if gateErr != nil || skip {
 					if gateErr != nil {
 						c.failure(claimed.Lane, gateErr)
+						if _, releaseErr := c.repo.ReleaseClaim("begin-gate-release-"+nonce(), token, time.Now().UnixNano()); releaseErr != nil && !errors.Is(releaseErr, taskrepo.ErrStale) {
+							c.failure(claimed.Lane, releaseErr)
+						}
 					}
 					return
 				}

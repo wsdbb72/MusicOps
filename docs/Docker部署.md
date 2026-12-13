@@ -2,7 +2,7 @@
 
 镜像：`wsdbb72/muiscops:latest`（仓库名按最初提供的 **MuiscOps** 转为小写，注意拼写）。仅提供 `linux/amd64`，适合 Intel / AMD 64 位 Linux 设备。
 
-容器的 **8080 端口提供原生 HTML WebUI / HTTP 服务**，电脑和手机浏览器均可访问。当前公开镜像仍是 0.4.31：页面与桌面版共用同一套后台命令、任务数据库和入库事务，包含歌单入库、四站检索、资料补全、音质升级、任务批量处理及连续核对。正在开发的 Go 进程会自己提供同一套业务的网页，那个网页进入镜像之前，不要把开发分支的状态页当成这份部署。浏览器断开不会停止任务。网页不依赖 VNC、远程桌面或 Qt 窗口。内置 FlareSolverr 在 Linux 上按需使用 Xvfb 执行浏览器验证，这个私有浏览器显示与网页界面无关。
+容器的 **8080 端口提供原生 HTML WebUI / HTTP 服务**，电脑和手机浏览器均可访问。当前版本为 Go 原生实现（与桌面版共用同一套核心与网页），包含歌单入库、四站检索、资料补全、音质升级、任务批量处理及连续核对。浏览器断开不会停止任务。网页不依赖 VNC、远程桌面或 Qt 窗口。内置 FlareSolverr 在 Linux 上按需使用 Xvfb 执行浏览器验证，这个私有浏览器显示与网页界面无关。
 
 ![MusicOps 原生 HTML WebUI](images/docker-webui.png)
 
@@ -65,7 +65,7 @@ docker compose start
 
 ## 更新与日志
 
-Compose 默认使用 `latest`，跟随已通过完整发布验收的新版。需要锁定版本时，可把 image 改为 `wsdbb72/muiscops:0.4.23`。保留原来的配置和媒体挂载，执行以下命令更新：
+Compose 默认使用 `latest`，跟随已通过完整发布验收的新版。需要锁定版本时，可把 image 改为对应发行版本号（例如 `wsdbb72/muiscops:1.0.75`）。保留原来的配置和媒体挂载，执行以下命令更新：
 
 ```bash
 docker compose pull
@@ -83,4 +83,4 @@ docker build --platform linux/amd64 -f docker/Dockerfile -t musicops-local .
 
 GitHub Actions 会在原生 Linux amd64 上构建镜像，实际验证网页登录、原生 HTML、受 CSRF 保护的后台命令、后台 IPC、加密凭据重启恢复、媒体默认路径、FFmpeg，以及两个内置服务和 Chromium 的本地页面渲染。验收只使用合成资料，不消费 FL 或下载真实音乐。通过后将**同一个已测试镜像**推到 Docker Hub；Windows/macOS 同提交验收和正式 Release 完成后才推进 `latest`。
 
-仓库 Actions Secret `DOCKERHUB_TOKEN` 保存 Docker Hub 用户 `wsdbb72` 的写入令牌。令牌不进入构建参数、镜像层或源码。镜像保留依赖许可证；系统包许可及对应源码获取说明位于 `/usr/share/doc`，可按 Debian 软件源使用 `apt source` 获取与安装版本对应的源码；引擎对应源码在 `/opt/musicops/engines/licenses/engine-sources.zip`。
+仓库 Actions Secret `DOCKERHUB_TOKEN` 保存 Docker Hub 用户 `wsdbb72` 的写入令牌。令牌不进入构建参数、镜像层或源码。镜像保留依赖许可证；系统包许可及对应源码获取说明位于 `/usr/share/doc`，可按 Debian 软件源使用 `apt source` 获取与安装版本对应的源码；内置引擎许可说明位于 `/opt/musicops/engines/licenses/`。

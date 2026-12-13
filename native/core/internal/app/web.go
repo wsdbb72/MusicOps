@@ -662,7 +662,12 @@ const appJS = `(function () {
         var response = await fetch("/v1/jobs/batch", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({job_ids: chunk, action: action})});
         var body = await response.json();
         if (!response.ok || !body || !body.ok) {
-          setStatus("fail", "批量操作失败。" + (body && body.code ? "（" + body.code + "）" : ""));
+          var codeText = body && body.code ? "（" + body.code + "）" : "";
+          if (succeeded > 0 || failedCount > 0) {
+            await reloadThen("review", "批量操作中途失败" + codeText + "：已成功 " + succeeded + " 个，失败 " + failedCount + " 个，剩余未提交。");
+          } else {
+            setStatus("fail", "批量操作失败。" + codeText);
+          }
           return;
         }
         succeeded += Number(body.succeeded || 0);
@@ -673,7 +678,11 @@ const appJS = `(function () {
       if (failedCount) await reloadThen("review", "批量完成：成功 " + succeeded + " 个，失败 " + failedCount + " 个。" + failed.slice(0, 8).join("；") + (failed.length > 8 ? "；另有 " + (failed.length - 8) + " 项" : ""));
       else await reloadThen("ok", "批量完成：成功 " + succeeded + " 个。");
     } catch (err) {
-      setStatus("fail", "批量操作中断。");
+      if (succeeded > 0 || failedCount > 0) {
+        await reloadThen("review", "批量操作中途中断：已成功 " + succeeded + " 个，失败 " + failedCount + " 个，剩余未提交。");
+      } else {
+        setStatus("fail", "批量操作中断。");
+      }
     } finally {
       setBusy(false);
     }
@@ -788,7 +797,6 @@ const appJS = `(function () {
     if (v.indexOf("kuwo.cn") >= 0) return "kuwo";
     if (v.indexOf("qishui") >= 0 || v.indexOf("douyin") >= 0) return "qishui";
     if (v.indexOf("migu.cn") >= 0) return "migu";
-    if (/^https?:\/\//.test(v)) return "netease";
     return "";
   }
   function renderAcquire() {
@@ -921,8 +929,12 @@ const appJS = `(function () {
         submitBtn.textContent = "搜索并入库";
       }
     }
+    var autoSwitchedPlaylist = false;
     document.querySelectorAll("button[data-acquire-kind]").forEach(function (btn) {
-      btn.addEventListener("click", function () { syncAcquireKind(btn.getAttribute("data-acquire-kind"), ""); });
+      btn.addEventListener("click", function () {
+        autoSwitchedPlaylist = false;
+        syncAcquireKind(btn.getAttribute("data-acquire-kind"), "");
+      });
     });
     if (qInput) {
       qInput.addEventListener("input", function () {
@@ -930,7 +942,13 @@ const appJS = `(function () {
         var pf = detectPlaylistPlatform(val);
         var rid = document.getElementById("remote-playlist-id");
         if (rid) rid.value = val;
-        if (pf) syncAcquireKind("playlist", pf);
+        if (pf) {
+          if (acquireKind !== "playlist") autoSwitchedPlaylist = true;
+          syncAcquireKind("playlist", pf);
+        } else if (autoSwitchedPlaylist && acquireKind === "playlist") {
+          autoSwitchedPlaylist = false;
+          syncAcquireKind("search", "");
+        }
       });
     }
     ["playlist-enqueue", "playlist-auto-subscribe", "playlist-mode"].forEach(function (id) {
@@ -1382,7 +1400,6 @@ const appJS = `(function () {
     if (run) run.addEventListener("click", preflight);
   }
   function renderSettings() {
-    setStatus("", "");
     var sections = [
       {id: "download", label: "下载源"},
       {id: "general", label: "目录与网络"},
@@ -2098,7 +2115,11 @@ const appJS = `(function () {
       // list; switching to tasks is what makes the result visible.
       if (body.job_id && mode === "pick") {
         await reloadThen("ok", (body.note || "") + " 下面是曲目，勾选后点「入库选中」；库里已有的会标出来。");
-        await showPlaylistTracks(body.job_id);
+        try {
+          await showPlaylistTracks(body.job_id);
+        } catch (trackErr) {
+          setStatus("review", "歌单已保存并创建任务，但曲目列表读取失败。" + (trackErr && trackErr.message ? "（" + trackErr.message + "）" : ""));
+        }
         return;
       }
       if (body.job_id) view = "tasks";
@@ -2371,6 +2392,7 @@ const appJS = `(function () {
     if (report.errors && report.errors.length) text += " · " + report.errors.slice(-2).join(" | ");
     return text;
   }
+  var libraryRunFailCount = 0;
   function scheduleLibraryRunRefresh(running) {
     clearTimeout(libraryRunTimer);
     var statusBox = document.getElementById("auto-maintenance-status");
@@ -2385,6 +2407,7 @@ const appJS = `(function () {
         var response = await fetch("/v1/library/automation", {headers:{Accept:"application/json"}});
         var body = await response.json();
         if (!response.ok || !body || !body.ok) throw new Error("status");
+        libraryRunFailCount = 0;
         libraryAutomation = body;
         statusBox.textContent = libraryAutomationSummary(body.report || {}, !!body.running);
         statusBox.classList.toggle("running", !!body.running);
@@ -2394,7 +2417,12 @@ const appJS = `(function () {
         }
         scheduleLibraryRunRefresh(!!body.running);
       } catch (err) {
-        libraryRunTimer = setTimeout(function () { scheduleLibraryRunRefresh(true); }, 5000);
+        if (view !== "library") return;
+        libraryRunFailCount = Math.min(libraryRunFailCount + 1, 5);
+        var backoff = Math.min(60000, 5000 * Math.pow(2, libraryRunFailCount - 1));
+        libraryRunTimer = setTimeout(function () {
+          if (view === "library") scheduleLibraryRunRefresh(!!running);
+        }, backoff);
       }
     }, running ? 3000 : 10000);
   }
@@ -2722,8 +2750,10 @@ const appJS = `(function () {
     if (report.error) parts.push(report.error);
     return parts.join("；") + "。";
   }
+  var lyricsBackfillPoll = 0;
   async function backfillLyricsSidecars(dryRun) {
     var result = document.getElementById("backfill-lrc-result");
+    if (lyricsBackfillPoll) { clearInterval(lyricsBackfillPoll); lyricsBackfillPoll = 0; }
     try {
       var response = await fetch("/v1/library/lyrics/backfill", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({dry_run: dryRun})});
       var body = await response.json();
@@ -2732,13 +2762,14 @@ const appJS = `(function () {
         return;
       }
       if (result) result.textContent = lyricsReportLine(body.report || {}, true, dryRun);
-      var poll = setInterval(async function () {
+      lyricsBackfillPoll = setInterval(async function () {
         try {
           var status = await (await fetch("/v1/library/lyrics/backfill", {headers: {Accept: "application/json"}})).json();
           if (result) result.textContent = lyricsReportLine(status.report || {}, status.running, dryRun);
-          if (!status.running) clearInterval(poll);
+          if (!status.running) { clearInterval(lyricsBackfillPoll); lyricsBackfillPoll = 0; }
         } catch (err) {
-          clearInterval(poll);
+          clearInterval(lyricsBackfillPoll);
+          lyricsBackfillPoll = 0;
           if (result) result.textContent = err.message;
         }
       }, 2000);
@@ -3200,8 +3231,12 @@ const appJS = `(function () {
     if (extra && extra.value.trim()) extra.value.split(/\n/).forEach(function (line) { if (line.trim()) paths.push(line.trim()); });
     if (source && source.value.trim()) paths.push(source.value.trim());
     if (!paths.length && !(dir && dir.value.trim())) { setStatus("fail", "先选择 WAV 文件或目录。"); return; }
+    var totalPaths = paths.length;
+    if (paths.length > 200) {
+      paths = paths.slice(0, 200);
+    }
     setBusy(true);
-    setStatus("info", "正在提交转换");
+    setStatus("info", totalPaths > 200 ? ("正在提交前 200 个文件（共 " + totalPaths + " 个，可分批继续）") : "正在提交转换");
     try {
       var response = await fetch("/v1/library/transcode/batch", {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify({paths: paths, dir: dir ? dir.value.trim() : "", wav_disposal: document.getElementById("wav-disposal").value})});
       var body = await response.json();
@@ -3696,8 +3731,10 @@ const appJS = `(function () {
     if (!nextView) return;
     if (viewAliases[nextView]) nextView = viewAliases[nextView];
     view = nextView;
+    jobsExpanded = false;
     closeDrawer();
     closeConfirm();
+    setStatus("", "");
     lastTasksSig = "";
     load();
   }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
@@ -119,12 +120,14 @@ func RefreshPathDigests(engine *dataengine.Engine, paths []string) (int, error) 
 			}
 
 			albumPrefix := pathAlbumIndexPrefix(target.Path)
+			albumMatched := 0
 			if err := scan(albumPrefix, func(_ []byte, albumKey []byte) error {
 				raw, found, err := view.Get(albumKey)
 				if err != nil {
 					return err
 				}
 				if found {
+					albumMatched++
 					return addUpdate(albumKey, raw, target)
 				}
 				return nil
@@ -132,31 +135,35 @@ func RefreshPathDigests(engine *dataengine.Engine, paths []string) (int, error) 
 				return err
 			}
 
-			if len(releaseIDs) > 0 {
+			if len(releaseIDs) > 0 && albumMatched > 0 {
 				continue
 			}
 			// A record created by an older process after the one-time backfill
 			// may lack an index row. Repair that path conservatively with a full
 			// scan; normal writes keep this fallback out of the hot path.
-			if err := scan([]byte("library/audio/"), func(key, raw []byte) error {
-				var rec record
-				if json.Unmarshal(raw, &rec) != nil || rec.State != "published" || !rec.Verified || !rec.LibraryPublished || !sameReleasePath(rec.Path, target.Path) {
-					return nil
+			if len(releaseIDs) == 0 {
+				if err := scan([]byte("library/audio/"), func(key, raw []byte) error {
+					var rec record
+					if json.Unmarshal(raw, &rec) != nil || rec.State != "published" || !rec.Verified || !rec.LibraryPublished || !sameReleasePath(rec.Path, target.Path) {
+						return nil
+					}
+					lateIndexes[string(pathReleaseIndexKey(rec.Path, rec.RequestID))] = pathReleaseIndexEntry(rec.Path, rec.RequestID)
+					return addUpdate(key, raw, target)
+				}); err != nil {
+					return err
 				}
-				lateIndexes[string(pathReleaseIndexKey(rec.Path, rec.RequestID))] = pathReleaseIndexEntry(rec.Path, rec.RequestID)
-				return addUpdate(key, raw, target)
-			}); err != nil {
-				return err
 			}
-			if err := scan([]byte("library/album-audio/"), func(key, raw []byte) error {
-				var rec record
-				if json.Unmarshal(raw, &rec) != nil || rec.State != "published" || !rec.Verified || !rec.LibraryPublished || !sameReleasePath(rec.Path, target.Path) {
-					return nil
+			if albumMatched == 0 {
+				if err := scan([]byte("library/album-audio/"), func(key, raw []byte) error {
+					var rec record
+					if json.Unmarshal(raw, &rec) != nil || rec.State != "published" || !rec.Verified || !rec.LibraryPublished || !sameReleasePath(rec.Path, target.Path) {
+						return nil
+					}
+					lateIndexes[string(pathAlbumIndexKey(rec.Path, rec.RequestID, key))] = pathAlbumIndexEntry(rec.Path, rec.RequestID, key)
+					return addUpdate(key, raw, target)
+				}); err != nil {
+					return err
 				}
-				lateIndexes[string(pathAlbumIndexKey(rec.Path, rec.RequestID, key))] = pathAlbumIndexEntry(rec.Path, rec.RequestID, key)
-				return addUpdate(key, raw, target)
-			}); err != nil {
-				return err
 			}
 		}
 		return nil
@@ -169,6 +176,7 @@ func RefreshPathDigests(engine *dataengine.Engine, paths []string) (int, error) 
 		for _, entry := range lateIndexes {
 			ordered = append(ordered, entry)
 		}
+		sort.Slice(ordered, func(i, j int) bool { return string(ordered[i].key) < string(ordered[j].key) })
 		if err := installPathIndexEntries(engine, ordered); err != nil {
 			return 0, err
 		}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -182,13 +183,38 @@ func exitCodeForState(state string) int {
 	return 0
 }
 
+// maxTimeoutSeconds caps float64 seconds before converting to time.Duration
+// so huge values cannot overflow int64 nanoseconds into a negative duration.
+const maxTimeoutSeconds = 365 * 24 * 60 * 60 // 1 year
+
+func parseTimeoutSeconds(sec float64, allowZero bool) (time.Duration, error) {
+	if math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 || sec > maxTimeoutSeconds {
+		return 0, errors.New("timeout out of range")
+	}
+	if !allowZero && sec == 0 {
+		return 0, errors.New("timeout must be positive")
+	}
+	if sec == 0 {
+		return 0, nil
+	}
+	dur := time.Duration(sec * float64(time.Second))
+	if dur <= 0 {
+		return 0, errors.New("timeout out of range")
+	}
+	return dur, nil
+}
+
 // waitSettled polls GET /v1/jobs/{id} every 200ms until the state leaves
 // queued/running/paused. It returns the last fetched response and whether
 // the wait timed out. timeoutSec 0 means no deadline.
 func (c *coreClient) waitSettled(ctx context.Context, id string, timeoutSec float64) (json.RawMessage, string, bool, error) {
 	var deadline time.Time
 	if timeoutSec > 0 {
-		deadline = time.Now().Add(time.Duration(timeoutSec * float64(time.Second)))
+		dur, err := parseTimeoutSeconds(timeoutSec, false)
+		if err != nil {
+			return nil, "", false, err
+		}
+		deadline = time.Now().Add(dur)
 	}
 	for {
 		raw, err := c.getJob(ctx, id)

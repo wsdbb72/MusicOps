@@ -62,6 +62,9 @@ func PrepareDedupeAlias(engine *dataengine.Engine, input DedupeAliasInput) (Dedu
 	if rec.RootID != input.RootID {
 		return empty, fmt.Errorf("%w: published root does not match merge receipt", ErrConflict)
 	}
+	if strings.TrimSpace(input.Library) == "" || strings.TrimSpace(input.KeeperPath) == "" {
+		return empty, dataengine.ErrInvalidRequest
+	}
 	library, err := filepath.Abs(filepath.Clean(input.Library))
 	if err != nil || library != filepath.Clean(library) {
 		return empty, dataengine.ErrInvalidRequest
@@ -170,7 +173,10 @@ func PrepareDedupeAlias(engine *dataengine.Engine, input DedupeAliasInput) (Dedu
 	matched := 0
 	for _, key := range keys {
 		keyRaw, ok, readErr := readRaw(engine, key)
-		if readErr != nil || !ok {
+		if readErr != nil {
+			return empty, readErr
+		}
+		if !ok {
 			continue
 		}
 		var keyed record

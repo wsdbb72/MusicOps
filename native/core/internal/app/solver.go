@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -136,8 +137,9 @@ func validateSolverURL(raw string) error {
 	if !isLoopbackHost(host) {
 		return errors.New("FlareSolverr 地址须为本机回环地址")
 	}
-	if u.Port() == "" || u.Port() == "0" {
-		return errors.New("地址须带非 0 端口")
+	port, portErr := strconv.Atoi(u.Port())
+	if portErr != nil || port < 1 || port > 65535 {
+		return errors.New("地址端口须在 1-65535 之间")
 	}
 	return nil
 }

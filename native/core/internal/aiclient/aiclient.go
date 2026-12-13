@@ -56,6 +56,8 @@ var (
 	// any other non-200 status, or a response whose JSON or fields do not
 	// match the recognition contract.
 	ErrContract = errors.New("aiclient: AI response contract error")
+	// errStructuredRejected marks an HTTP 400/422 rejection of strict JSON schema.
+	errStructuredRejected = errors.New("structured output rejected")
 	// ErrRefused maps Python AI_REFUSED.
 	ErrRefused = errors.New("aiclient: AI refused to answer")
 	// ErrEmptyOutput maps Python AI_EMPTY_OUTPUT.
@@ -144,11 +146,11 @@ func (c *Client) Complete(ctx context.Context, prompt []byte) ([]byte, error) {
 		{Role: "user", Content: string(prompt)},
 	}
 	text, err := c.call(ctx, input, true)
-	if errors.Is(err, ErrContract) {
+	if errors.Is(err, errStructuredRejected) {
 		// Some Responses-compatible gateways reject strict JSON-schema output
-		// even though they can answer the same system/user prompt. Retry once
-		// without the optional structured-output field and still enforce the
-		// local schema parser below.
+		// with HTTP 400/422 even though they can answer the same system/user
+		// prompt. Only retry on explicit schema rejection, never on a 200
+		// contract/parse failure that already incurred model billing.
 		text, err = c.call(ctx, input, false)
 	}
 	if err != nil {
@@ -489,6 +491,9 @@ func (c *Client) call(ctx context.Context, input []inputMessage, structured bool
 	case resp.StatusCode >= 500:
 		return "", fmt.Errorf("%w: HTTP %d", ErrTransient, resp.StatusCode)
 	case resp.StatusCode != http.StatusOK:
+		if structured && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
+			return "", fmt.Errorf("%w: %w: HTTP %d", ErrContract, errStructuredRejected, resp.StatusCode)
+		}
 		return "", fmt.Errorf("%w: HTTP %d", ErrContract, resp.StatusCode)
 	}
 	return extractOutputText(payload)

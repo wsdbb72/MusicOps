@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -228,6 +230,15 @@ func (a *App) rebuildReviewReport(job workflow.Job, plan SearchPlan, observation
 	return report
 }
 
+// boundedReviewRequestID 在核对幂等键超过 128 字节时做确定性短哈希，避免长任务 ID 被工作流层拒绝。
+func boundedReviewRequestID(raw string) string {
+	if len(raw) <= 128 {
+		return raw
+	}
+	sum := sha256.Sum256([]byte(raw))
+	return "rev-" + hex.EncodeToString(sum[:24])
+}
+
 // reviewJob applies one human decision to a blocked or failed job.
 func (a *App) reviewJob(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -247,7 +258,7 @@ func (a *App) reviewJob(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	nowNS := time.Now().UnixNano()
-	requestID := "review-" + id + "-" + body.Action + "-" + strconv.FormatInt(nowNS, 10)
+	requestID := boundedReviewRequestID("review-" + id + "-" + body.Action + "-" + strconv.FormatInt(nowNS, 10))
 	if body.Action == "ai" {
 		a.reviewWithAI(w, r, id, requestID, nowNS)
 		return

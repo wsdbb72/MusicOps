@@ -286,6 +286,9 @@ func (r *Repository) Complete(requestID string, token taskrepo.Token, in Complet
 		return Result{}, dataengine.ErrInvalidRequest
 	}
 	for attempt := 0; attempt < 8; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 2 * time.Millisecond)
+		}
 		result, err := r.completeOnce(requestID, token, in)
 		if errors.Is(err, errRetry) {
 			continue
@@ -715,14 +718,15 @@ func (r *Repository) finishDomain(v *dataengine.View, planned Job, in Complete, 
 		return nil, nil, nil, errRetry
 	}
 	paused := children[0].PauseRequested || children[0].State == "paused"
-	if (live.Paused || rootPaused) && !paused {
+	shouldPause := live.Paused || rootPaused || (before != nil && before.PauseRequested)
+	if shouldPause != paused {
 		return nil, nil, nil, errRetry
 	}
 	if child.Job != nil {
 		if children[0].WorkflowJobID != child.Job.ID {
 			return nil, nil, nil, errRetry
 		}
-		child.Job.Paused = paused || live.Paused || rootPaused
+		child.Job.Paused = paused || shouldPause
 		return r.commitJob(v, raw, rootRaw, *live, in, evidence, payloads, child.Job, "", decision, false)
 	}
 	if children[0].WorkflowJobID != live.ID {

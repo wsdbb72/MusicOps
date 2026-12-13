@@ -20,10 +20,10 @@ func Normalize(value string) string {
 	b.Grow(len(value))
 	for _, r := range value {
 		switch {
-		case unicode.Is(unicode.Cf, r), unicode.Is(unicode.Cc, r), r == '\u00ad':
-			continue
 		case unicode.IsSpace(r):
 			b.WriteByte(' ')
+			continue
+		case unicode.Is(unicode.Cf, r), unicode.Is(unicode.Cc, r), r == '\u00ad':
 			continue
 		}
 		switch r {

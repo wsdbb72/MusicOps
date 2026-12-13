@@ -871,9 +871,26 @@ func decodePlan(payload []byte) (SearchPlan, error) {
 }
 
 func boundedTrackerQuery(query, title, artist string) string {
-	query = textnorm.Normalize(strings.TrimSpace(query))
-	if len([]rune(query)) <= 300 {
-		return query
+	raw := strings.TrimSpace(query)
+	normalized := textnorm.Normalize(raw)
+	if normalized == "" {
+		// 纯符号/标点类查询词归一化后为空时，回退到艺人+标题或原始查询词，避免传空串被 trackersearch 误判为 contract_error。
+		normTitle := textnorm.Normalize(strings.TrimSpace(title))
+		normArtist := textnorm.Normalize(strings.TrimSpace(artist))
+		primaryArtist := strings.TrimSpace(strings.SplitN(normArtist, " / ", 2)[0])
+		for _, candidate := range []string{
+			strings.TrimSpace(primaryArtist + " " + normTitle),
+			normTitle,
+			raw,
+		} {
+			if candidate != "" {
+				normalized = candidate
+				break
+			}
+		}
+	}
+	if len([]rune(normalized)) <= 300 {
+		return normalized
 	}
 	title = textnorm.Normalize(strings.TrimSpace(title))
 	artist = textnorm.Normalize(strings.TrimSpace(artist))
@@ -886,7 +903,7 @@ func boundedTrackerQuery(query, title, artist string) string {
 			return candidate
 		}
 	}
-	runes := []rune(query)
+	runes := []rune(normalized)
 	return strings.TrimSpace(string(runes[:300]))
 }
 

@@ -21,6 +21,14 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
+)
+
+const (
+	maxWAVFormatChunkBytes = 64 << 10
+	maxWAVLISTChunkBytes   = 4 << 20
+	maxWAVID3ChunkBytes    = 16 << 20
+	maxFLACBlockBytes      = 0xffffff
 )
 
 // Error is a refusal with a stable code. The source file is left unchanged.
@@ -151,6 +159,9 @@ func readFormat(file *os.File, offset, size int64, info *Info) error {
 	if size < 16 {
 		return refuse("BAD_WAV", "WAV 格式块太短，没有转换")
 	}
+	if size > maxWAVFormatChunkBytes {
+		return refuse("BAD_WAV", "WAV 格式块过大，没有转换")
+	}
 	buf := make([]byte, size)
 	if _, err := file.ReadAt(buf, offset); err != nil {
 		return refuse("BAD_WAV", "WAV 格式块不完整，没有转换")
@@ -201,7 +212,7 @@ func readFormat(file *os.File, offset, size int64, info *Info) error {
 }
 
 func readLIST(file *os.File, offset, size int64, tags *Tags) {
-	if size < 4 {
+	if size < 4 || size > maxWAVLISTChunkBytes {
 		return
 	}
 	buf := make([]byte, size)
@@ -219,7 +230,7 @@ func readLIST(file *os.File, offset, size int64, tags *Tags) {
 		if n < 0 || n > len(rest) {
 			return
 		}
-		value := trimCString(string(rest[:n]))
+		value := trimCString(decodeWAVText(rest[:n]))
 		next := n + n&1
 		if next > len(rest) {
 			return
@@ -259,13 +270,13 @@ func readBext(file *os.File, offset, size int64, tags *Tags) {
 	if size < 346 {
 		return
 	}
-	buf := make([]byte, size)
-	if _, err := file.ReadAt(buf, offset); err != nil {
+	var buf [346]byte
+	if _, err := file.ReadAt(buf[:], offset); err != nil {
 		return
 	}
-	setTag(tags, "comment", trimCString(string(buf[0:256])), "bext")
-	setTag(tags, "encoder", trimCString(string(buf[256:288])), "bext")
-	setTag(tags, "date", trimCString(string(buf[320:330])), "bext")
+	setTag(tags, "comment", trimCString(decodeWAVText(buf[0:256])), "bext")
+	setTag(tags, "encoder", trimCString(decodeWAVText(buf[256:288])), "bext")
+	setTag(tags, "date", trimCString(decodeWAVText(buf[320:330])), "bext")
 }
 
 func setTag(tags *Tags, key, value, source string) {
@@ -315,7 +326,7 @@ func setTag(tags *Tags, key, value, source string) {
 }
 
 func readID3(file *os.File, offset, size int64, tags *Tags) {
-	if size < 10 {
+	if size < 10 || size > maxWAVID3ChunkBytes {
 		return
 	}
 	buf := make([]byte, size)
@@ -394,15 +405,31 @@ func syncsafe(b []byte) int {
 	return int(b[0]&0x7f)<<21 | int(b[1]&0x7f)<<14 | int(b[2]&0x7f)<<7 | int(b[3]&0x7f)
 }
 
+func decodeLatin1(data []byte) string {
+	var b strings.Builder
+	b.Grow(len(data))
+	for _, ch := range data {
+		b.WriteRune(rune(ch))
+	}
+	return b.String()
+}
+
+func decodeWAVText(data []byte) string {
+	if utf8.Valid(data) {
+		return string(data)
+	}
+	return decodeLatin1(data)
+}
+
 func id3Text(data []byte) string {
 	if len(data) == 0 {
 		return ""
 	}
 	switch data[0] {
 	case 0:
-		return trimCString(string(data[1:]))
+		return trimCString(decodeLatin1(data[1:]))
 	case 3:
-		return trimCString(string(data[1:]))
+		return trimCString(strings.ToValidUTF8(string(data[1:]), "\uFFFD"))
 	case 1:
 		return trimCString(utf16Decode(data[1:], true))
 	case 2:
@@ -418,11 +445,16 @@ func id3Comm(data []byte) string {
 	}
 	rest := data[4:]
 	switch data[0] {
-	case 0, 3:
+	case 0:
 		if i := bytes.IndexByte(rest, 0); i >= 0 {
 			rest = rest[i+1:]
 		}
-		return trimCString(string(rest))
+		return trimCString(decodeLatin1(rest))
+	case 3:
+		if i := bytes.IndexByte(rest, 0); i >= 0 {
+			rest = rest[i+1:]
+		}
+		return trimCString(strings.ToValidUTF8(string(rest), "\uFFFD"))
 	default:
 		return id3Text(data)
 	}
@@ -601,8 +633,11 @@ func flacPCMHash(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if decoded.bits < 4 || decoded.bits > 32 {
+		return "", refuse("BAD_FLAC", fmt.Sprintf("不支持的 FLAC 位深：%d", decoded.bits))
+	}
 	sh := sha256.New()
-	width := decoded.bits / 8
+	width := (decoded.bits + 7) / 8
 	buf := make([]byte, width)
 	for _, sample := range decoded.samples {
 		writeCanonical(buf, sample, decoded.bits)
@@ -612,18 +647,19 @@ func flacPCMHash(path string) (string, error) {
 }
 
 func writeCanonical(dst []byte, sample int32, bits int) {
-	switch bits {
-	case 8:
+	width := (bits + 7) / 8
+	u := uint32(sample)
+	switch width {
+	case 1:
 		dst[0] = byte(int8(sample))
-	case 16:
-		binary.LittleEndian.PutUint16(dst, uint16(int16(sample)))
-	case 24:
-		u := uint32(sample)
+	case 2:
+		binary.LittleEndian.PutUint16(dst, uint16(u))
+	case 3:
 		dst[0] = byte(u)
 		dst[1] = byte(u >> 8)
 		dst[2] = byte(u >> 16)
 	default:
-		binary.LittleEndian.PutUint32(dst, uint32(sample))
+		binary.LittleEndian.PutUint32(dst, u)
 	}
 }
 
@@ -954,6 +990,9 @@ func vorbisComment(tags Tags) []byte {
 }
 
 func writeBlock(w io.Writer, typ byte, payload []byte, last bool) error {
+	if len(payload) > maxFLACBlockBytes {
+		return refuse("METADATA_TOO_LARGE", fmt.Sprintf("FLAC 元数据块过大（%d 字节），超过 24 位长度上限", len(payload)))
+	}
 	header := typ & 0x7f
 	if last {
 		header |= 0x80

@@ -174,7 +174,7 @@ func Run(ctx context.Context, cfg Config) Report {
 	version := ""
 	r.check("core_is_go_built", func() error { return CheckGoBuilt(corePath) })
 	r.check("core_version", func() error {
-		v, err := BinaryVersion(corePath, "version")
+		v, err := binaryVersionWithTimeout(r.cfg.Timeout, corePath, "version")
 		version = v
 		return err
 	})
@@ -183,7 +183,7 @@ func Run(ctx context.Context, cfg Config) Report {
 		desktopPath := filepath.Join(cfg.BundleDir, cfg.binRel(cfg.DesktopName))
 		r.check("desktop_is_go_built", func() error { return CheckGoBuilt(desktopPath) })
 		r.check("desktop_version", func() error {
-			v, err := BinaryVersion(desktopPath, "--version")
+			v, err := binaryVersionWithTimeout(r.cfg.Timeout, desktopPath, "--version")
 			if err != nil {
 				return err
 			}
@@ -198,7 +198,7 @@ func Run(ctx context.Context, cfg Config) Report {
 	}
 	r.check("manifest_hashes_match", func() error { return CheckManifest(cfg.BundleDir, cfg.ManifestRel, cfg.RequireManifest) })
 	r.check("engines_present", func() error { return CheckEngines(cfg.ServicesDir, cfg.RequireEngines) })
-	r.check("ffmpeg_present", func() error { return checkFFmpeg(cfg.ToolsDir) })
+	r.check("ffmpeg_present", func() error { return checkFFmpegWithTimeout(cfg.ToolsDir, cfg.Timeout) })
 	if !r.report.Checks["core_present_and_executable"] || !r.report.Checks["core_is_go_built"] {
 		r.finish()
 		return r.report
@@ -350,7 +350,16 @@ func CheckGoBuilt(path string) error {
 // version it reports. The core uses the `version` subcommand, the desktop
 // shell uses the --version flag; both print {"version": "..."}.
 func BinaryVersion(path string, args ...string) (string, error) {
-	out, err := exec.Command(path, args...).Output()
+	return binaryVersionWithTimeout(15*time.Second, path, args...)
+}
+
+func binaryVersionWithTimeout(timeout time.Duration, path string, args ...string) (string, error) {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, args...).Output()
 	if err != nil {
 		return "", fmt.Errorf("cannot run %s %s: %w", path, strings.Join(args, " "), err)
 	}
@@ -483,6 +492,13 @@ func CheckEngines(servicesDir string, required bool) error {
 // tools directory or PATH) — the transcode executor resolves them via
 // exec.LookPath.
 func checkFFmpeg(toolsDir string) error {
+	return checkFFmpegWithTimeout(toolsDir, 15*time.Second)
+}
+
+func checkFFmpegWithTimeout(toolsDir string, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
 	for _, name := range []string{"ffmpeg", "ffprobe"} {
 		full, err := exec.LookPath(name)
 		if err != nil {
@@ -497,8 +513,11 @@ func checkFFmpeg(toolsDir string) error {
 			}
 			full = candidate
 		}
-		cmd := exec.Command(full, "-version")
-		if err := cmd.Run(); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		cmd := exec.CommandContext(ctx, full, "-version")
+		err = cmd.Run()
+		cancel()
+		if err != nil {
 			return fmt.Errorf("%s -version failed: %w", name, err)
 		}
 	}

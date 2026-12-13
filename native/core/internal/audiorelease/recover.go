@@ -54,6 +54,9 @@ func RecoverPublished(ctx context.Context, engine *dataengine.Engine, input Reco
 	if format != "" && !supportedIndexFormat(format) {
 		return empty, dataengine.ErrInvalidRequest
 	}
+	if strings.TrimSpace(input.Library) == "" {
+		return empty, dataengine.ErrInvalidRequest
+	}
 	library, err := filepath.Abs(input.Library)
 	if err != nil || library != filepath.Clean(library) {
 		return empty, dataengine.ErrInvalidRequest
@@ -175,8 +178,11 @@ func RecoverPublished(ctx context.Context, engine *dataengine.Engine, input Reco
 
 func restoreAliasedRelease(engine *dataengine.Engine, requestID, path, expected, format, decodeState, library string) (Result, error) {
 	raw, found, err := readRaw(engine, releaseKey(requestID))
-	if err != nil || !found {
+	if err != nil {
 		return Result{}, err
+	}
+	if !found {
+		return Result{}, ErrMissing
 	}
 	var rec record
 	if json.Unmarshal(raw, &rec) != nil || rec.AliasedFrom == nil || (rec.AliasedFrom.SHA256 != expected && rec.AliasedFrom.SHA256 != "") {
@@ -220,7 +226,10 @@ func restoreAliasedRelease(engine *dataengine.Engine, requestID, path, expected,
 	}
 	for _, key := range keys {
 		keyRaw, ok, readErr := readRaw(engine, key)
-		if readErr != nil || !ok {
+		if readErr != nil {
+			return Result{}, readErr
+		}
+		if !ok {
 			continue
 		}
 		var keyed record
@@ -372,8 +381,8 @@ func findRecoveryFile(ctx context.Context, library, digest, format string, track
 			// The filename narrows the first hash pass. A second walk over all
 			// files of the same size proves the digest is still unique even if
 			// the same bytes were copied under another name.
-			info, statErr := os.Stat(hinted)
-			if statErr != nil {
+			info, statErr := os.Lstat(hinted)
+			if statErr != nil || !info.Mode().IsRegular() {
 				return "", fmt.Errorf("%w: recovery candidate disappeared", ErrMissing)
 			}
 			return scanRecoveryFiles(ctx, library, digest, format, nil, info.Size())

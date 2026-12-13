@@ -10,6 +10,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -111,9 +112,15 @@ func (a *App) maintenancePlaylistRowsContext(ctx context.Context) ([]playlistTra
 				continue
 			}
 			seenFiles[canonical] = true
-			info, statErr := entry.Info()
+			if !entry.Type().IsRegular() {
+				continue
+			}
+			info, statErr := os.Stat(path)
 			if statErr != nil {
 				return nil, statErr
+			}
+			if !info.Mode().IsRegular() {
+				continue
 			}
 			if info.Size() > maxPlaylistBytes {
 				return nil, fmt.Errorf("歌单文件超过安全上限：%s", path)
@@ -121,9 +128,17 @@ func (a *App) maintenancePlaylistRowsContext(ctx context.Context) ([]playlistTra
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			data, readErr := os.ReadFile(path)
+			f, openErr := os.Open(path)
+			if openErr != nil {
+				return nil, openErr
+			}
+			data, readErr := io.ReadAll(io.LimitReader(f, maxPlaylistBytes+1))
+			_ = f.Close()
 			if readErr != nil {
 				return nil, readErr
+			}
+			if len(data) > maxPlaylistBytes {
+				return nil, fmt.Errorf("歌单文件超过安全上限：%s", path)
 			}
 			parsed, _, parseErr := parseM3U(data)
 			if parseErr != nil {

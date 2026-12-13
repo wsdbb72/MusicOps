@@ -90,11 +90,13 @@ type playlistEnqueueOptions struct {
 }
 
 type playlistEnqueueReport struct {
-	Created   []string `json:"created"`
-	Skipped   []string `json:"skipped"`
-	Unmatched []string `json:"unmatched"`
-	Albums    int      `json:"albums"`
-	Tracks    int      `json:"tracks"`
+	Created    []string `json:"created"`
+	Reused     []string `json:"reused,omitempty"`
+	Skipped    []string `json:"skipped"`
+	Duplicates []string `json:"duplicates,omitempty"`
+	Unmatched  []string `json:"unmatched"`
+	Albums     int      `json:"albums"`
+	Tracks     int      `json:"tracks"`
 }
 
 type playlistAlbumState uint8
@@ -891,14 +893,16 @@ func playlistPresenceForIndexContextMode(ctx context.Context, index playlistLibr
 			if index.useIndexSnapshot {
 				continue
 			}
-			select {
-			case <-runCtx.Done():
-				return nil, runCtx.Err()
-			case <-time.After(playlistPresencePause):
-			}
 			if (i+1)%playlistPresenceFlushBatch == 0 {
 				if err := index.flushPresenceSnapshots(); err != nil {
 					return nil, err
+				}
+				timer := time.NewTimer(playlistPresencePause)
+				select {
+				case <-runCtx.Done():
+					timer.Stop()
+					return nil, runCtx.Err()
+				case <-timer.C:
 				}
 			}
 		}
@@ -1988,6 +1992,8 @@ func (a *App) enqueuePlaylistTracks(ctx context.Context, playlistJobID string, r
 	}
 	seenTracks := map[string]bool{}
 	seenAlbums := map[string]bool{}
+	createdSet := map[string]bool{}
+	reusedSet := map[string]bool{}
 	for _, index := range indices {
 		if err := ctx.Err(); err != nil {
 			return report, err
@@ -2006,7 +2012,9 @@ func (a *App) enqueuePlaylistTracks(ctx context.Context, playlistJobID string, r
 			trackKey = "netease:" + strconv.FormatInt(row.NeteaseSongID, 10)
 		}
 		if seenTracks[trackKey] {
-			report.Skipped = append(report.Skipped, artist+" - "+title+"（歌单内重复）")
+			dup := artist + " - " + title + "（歌单内重复）"
+			report.Skipped = append(report.Skipped, dup)
+			report.Duplicates = append(report.Duplicates, dup)
 			continue
 		}
 		seenTracks[trackKey] = true
@@ -2026,22 +2034,38 @@ func (a *App) enqueuePlaylistTracks(ctx context.Context, playlistJobID string, r
 			if seenAlbums[key] {
 				continue
 			}
-			jobID, err := a.startPlaylistAlbumJob(ctx, client, playlistJobID, sites, budget, row, albumCompletion, opts.NeteaseOnly)
+			jobID, reused, err := a.startPlaylistAlbumJobWithStatus(ctx, client, playlistJobID, sites, budget, row, albumCompletion, opts.NeteaseOnly)
 			if err != nil {
 				report.Unmatched = append(report.Unmatched, artist+" - "+album+": "+err.Error())
 				continue
 			}
-			report.Created = append(report.Created, jobID)
 			seenAlbums[key] = true
-			report.Albums++
+			if reused {
+				if !reusedSet[jobID] {
+					reusedSet[jobID] = true
+					report.Reused = append(report.Reused, jobID)
+				}
+			} else if !createdSet[jobID] {
+				createdSet[jobID] = true
+				report.Created = append(report.Created, jobID)
+				report.Albums++
+			}
 			continue
 		}
-		jobID, err := a.startPlaylistAlbumJob(ctx, client, playlistJobID, sites, budget, row, albumCompletion, opts.NeteaseOnly)
+		jobID, reused, err := a.startPlaylistAlbumJobWithStatus(ctx, client, playlistJobID, sites, budget, row, albumCompletion, opts.NeteaseOnly)
 		if err != nil {
 			report.Unmatched = append(report.Unmatched, artist+" - "+title+": "+err.Error())
 			continue
 		}
-		report.Created = append(report.Created, jobID)
+		if reused {
+			if !reusedSet[jobID] {
+				reusedSet[jobID] = true
+				report.Reused = append(report.Reused, jobID)
+			}
+		} else if !createdSet[jobID] {
+			createdSet[jobID] = true
+			report.Created = append(report.Created, jobID)
+		}
 	}
 	library.commitPresenceSnapshots()
 	return report, nil
@@ -2119,6 +2143,11 @@ func (a *App) replacementPlaylistJobID(base string, revision uint64) (string, er
 // startPlaylistAlbumJob creates one expand job. The album is the unit the
 // pipeline works in, so the job is named after it and the row is the evidence.
 func (a *App) startPlaylistAlbumJob(ctx context.Context, client *musicbrainz.Client, playlistJobID string, sites []string, budget int, row playlistTrack, albumCompletion, neteaseOnly bool) (string, error) {
+	jobID, _, err := a.startPlaylistAlbumJobWithStatus(ctx, client, playlistJobID, sites, budget, row, albumCompletion, neteaseOnly)
+	return jobID, err
+}
+
+func (a *App) startPlaylistAlbumJobWithStatus(ctx context.Context, client *musicbrainz.Client, playlistJobID string, sites []string, budget int, row playlistTrack, albumCompletion, neteaseOnly bool) (string, bool, error) {
 	artist := strings.TrimSpace(row.Artist)
 	album := normalizePlaylistAlbumTitle(row.Album)
 	title := strings.TrimSpace(row.Title)
@@ -2144,23 +2173,23 @@ func (a *App) startPlaylistAlbumJob(ctx context.Context, client *musicbrainz.Cli
 	jobID := baseJobID
 	existing, err := a.flows.Job(baseJobID)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if existing != nil {
 		if !existing.CancelRequested && playlistJobReusable(existing.Stage) {
-			return baseJobID, nil
+			return baseJobID, true, nil
 		}
 		if err := a.supersedePlaylistFamily(baseJobID); err != nil {
-			return "", err
+			return "", false, err
 		}
 		jobID, err = a.replacementPlaylistJobID(baseJobID, existing.Revision)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	identity := a.playlistIdentity(ctx, client, jobID, row)
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", false, err
 	}
 	expectedDuration := 0
 	if seconds, parseErr := strconv.ParseFloat(strings.TrimSpace(row.Duration), 64); parseErr == nil && seconds > 0 && seconds <= 24*3600 {
@@ -2180,7 +2209,7 @@ func (a *App) startPlaylistAlbumJob(ctx context.Context, client *musicbrainz.Cli
 	}
 	raw, err := json.Marshal(plan)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	label := expected
 	if artist != "" {
@@ -2194,9 +2223,9 @@ func (a *App) startPlaylistAlbumJob(ctx context.Context, client *musicbrainz.Cli
 		JobID: jobID, BatchID: playlistJobID, Scene: "expand", Stage: "identifying", Label: label,
 		Priority: 10, Payload: raw, Evidence: []workflow.EvidenceInput{evidence}, NowNS: a.now().UnixNano(),
 	}); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return jobID, nil
+	return jobID, false, nil
 }
 
 // playlistIdentity states what the playlist itself asserted. NetEase rows
@@ -2215,7 +2244,7 @@ func (a *App) playlistIdentity(ctx context.Context, client *musicbrainz.Client, 
 		payload, _ := json.Marshal(map[string]any{
 			"source": "netease", "artist": artist, "album": album, "title": title,
 			"netease_song_id": row.NeteaseSongID, "netease_album_id": row.NeteaseAlbumID,
-			"duration_ms": row.Duration,
+			"duration_ms": playlistDurationMillis(row.Duration),
 		})
 		subject := fmt.Sprintf("netease:track:%d", row.NeteaseSongID)
 		if row.NeteaseAlbumID > 0 {
@@ -2256,10 +2285,18 @@ func (a *App) playlistIdentity(ctx context.Context, client *musicbrainz.Client, 
 	}
 }
 
+func playlistDurationMillis(secondsText string) int64 {
+	seconds, err := strconv.ParseFloat(strings.TrimSpace(secondsText), 64)
+	if err != nil || seconds <= 0 || seconds > 24*3600 {
+		return 0
+	}
+	return int64(seconds*1000 + 0.5)
+}
+
 // playlistRowEvidence records the row a job came from when the catalogue had
 // nothing to confirm.
 func playlistRowEvidence(jobID, playlistJobID string, row playlistTrack) workflow.EvidenceInput {
-	payload, _ := json.Marshal(map[string]any{"artist": row.Artist, "title": row.Title, "album": row.Album, "duration_ms": row.Duration, "netease_song_id": row.NeteaseSongID, "netease_album_id": row.NeteaseAlbumID, "playlist_job": playlistJobID})
+	payload, _ := json.Marshal(map[string]any{"artist": row.Artist, "title": row.Title, "album": row.Album, "duration_ms": playlistDurationMillis(row.Duration), "netease_song_id": row.NeteaseSongID, "netease_album_id": row.NeteaseAlbumID, "playlist_job": playlistJobID})
 	sum := sha256.Sum256(append([]byte(jobID+"/"), payload...))
 	return workflow.EvidenceInput{
 		ID: "plrow" + hex.EncodeToString(sum[:10]), Kind: "catalog", Source: "playlist",
@@ -2483,7 +2520,17 @@ func (a *App) enqueuePlaylist(w http.ResponseWriter, r *http.Request) {
 	// Retiring the list job is cosmetic: if it fails (already terminal),
 	// the track jobs still started, so the response stays a success.
 	_, _ = a.flows.Control("pl-enqueue-"+body.JobID, body.JobID, "cancel", a.now().UnixNano())
-	note := "已开始 " + strconv.Itoa(len(report.Created)) + " 个任务（" + strconv.Itoa(report.Albums) + " 张专辑），已跳过库里已有的 " + strconv.Itoa(len(report.Skipped)) + " 首。"
+	librarySkipped := len(report.Skipped) - len(report.Duplicates)
+	if librarySkipped < 0 {
+		librarySkipped = 0
+	}
+	note := "已开始 " + strconv.Itoa(len(report.Created)) + " 个任务（" + strconv.Itoa(report.Albums) + " 张专辑），已跳过库里已有的 " + strconv.Itoa(librarySkipped) + " 首。"
+	if len(report.Reused) > 0 {
+		note += " 复用在途任务 " + strconv.Itoa(len(report.Reused)) + " 个。"
+	}
+	if len(report.Duplicates) > 0 {
+		note += " 忽略歌单内重复 " + strconv.Itoa(len(report.Duplicates)) + " 首。"
+	}
 	if len(report.Unmatched) > 0 {
 		note += " 有 " + strconv.Itoa(len(report.Unmatched)) + " 项没能自动建任务，会留在核对里。"
 	}

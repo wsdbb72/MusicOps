@@ -23,6 +23,29 @@ import (
 // roonTokenRef is where Roon's extension token is stored.
 const roonTokenRef = "vault://roon/extension-token"
 
+var roonSettingsKey = []byte("app/settings/roon")
+
+type roonSettings struct {
+	Enabled   bool   `json:"enabled"`
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	Timeout   int    `json:"timeout,omitempty"`
+	Library   string `json:"library,omitempty"`
+	UpdatedNS int64  `json:"updated_ns,omitempty"`
+}
+
+func (a *App) loadRoonSettings() (roonSettings, bool) {
+	if a == nil || a.engine == nil {
+		return roonSettings{}, false
+	}
+	var out roonSettings
+	found, err := a.loadJSONSetting(roonSettingsKey, &out)
+	if err != nil || !found {
+		return roonSettings{}, false
+	}
+	return out, true
+}
+
 // roonExtensionID, displayName and version identify this extension to Roon.
 // Changing the required/provided service list invalidates an existing approval,
 // so these stay stable once shipped.
@@ -39,12 +62,21 @@ func (a *App) roonStatusView() map[string]any {
 	if zones == nil {
 		zones = []roon.Zone{}
 	}
-	return map[string]any{
+	view := map[string]any{
 		"ok": true, "state": a.roonState, "note": a.roonNote,
 		"core_name": a.roonCore.DisplayName, "core_version": a.roonCore.DisplayVersion,
 		"core_id": a.roonCore.CoreID, "zones": zones,
 		"transport": a.roonService,
 	}
+	if saved, ok := a.loadRoonSettings(); ok {
+		if strings.TrimSpace(saved.Host) != "" {
+			view["saved_host"] = strings.TrimSpace(saved.Host)
+		}
+		if saved.Port > 0 {
+			view["saved_port"] = saved.Port
+		}
+	}
+	return view
 }
 
 func (a *App) setRoonState(state, note string) {
@@ -157,8 +189,11 @@ func (a *App) runRoonRegistration(client *roon.Client, host string, info roon.In
 		a.setRoonState("failed", "注册失败："+err.Error())
 		return
 	}
+	var tokenSaveErr error
 	if a.vault != nil && registration.Token != "" {
-		_, _ = a.vault.Set(roonTokenRef, registration.Token, host)
+		if _, err := a.vault.Set(roonTokenRef, registration.Token, host); err != nil {
+			tokenSaveErr = err
+		}
 	}
 
 	zones, service, err := client.SubscribeZones()
@@ -169,12 +204,16 @@ func (a *App) runRoonRegistration(client *roon.Client, host string, info roon.In
 		a.setRoonState("failed", "已启用，但订阅播放区失败："+err.Error())
 		return
 	}
+	note := ""
+	if tokenSaveErr != nil {
+		note = "已连接，但扩展凭据写入保险库失败（重启后需重新授权）：" + tokenSaveErr.Error()
+	}
 	a.roonMu.Lock()
 	a.roonService = service
 	a.roonZones = zones.Zones
 	a.roonToken = registration.Token
 	a.roonState = "connected"
-	a.roonNote = ""
+	a.roonNote = note
 	a.roonMu.Unlock()
 }
 
@@ -323,17 +362,28 @@ func (a *App) roonConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host := strings.TrimSpace(body.Host)
+	port := body.Port
+	if host == "" || port == 0 {
+		if saved, ok := a.loadRoonSettings(); ok {
+			if host == "" && strings.TrimSpace(saved.Host) != "" {
+				host = strings.TrimSpace(saved.Host)
+			}
+			if port == 0 && saved.Port > 0 {
+				port = saved.Port
+			}
+		}
+	}
 	if host == "" {
 		host = "127.0.0.1"
 	}
-	if body.Port == 0 {
-		body.Port = 9330
+	if port == 0 {
+		port = 9330
 	}
-	if body.Port < 1 || body.Port > 65535 || strings.ContainsAny(host, " /\r\n:") || !roonHostAllowed(host) {
+	if port < 1 || port > 65535 || strings.ContainsAny(host, " /\r\n:") || !roonHostAllowed(host) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "Roon 仅允许连接本机或局域网主机，且端口必须在 1-65535"})
 		return
 	}
-	view, err := a.connectRoon(host, body.Port)
+	view, err := a.connectRoon(host, port)
 	if err != nil {
 		view["ok"] = false
 		view["code"] = "ROON_UNAVAILABLE"

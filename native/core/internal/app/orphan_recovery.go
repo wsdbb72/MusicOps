@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -223,6 +224,9 @@ func (a *App) reconcilePublishedRoots(stop <-chan struct{}, now time.Time, log S
 	candidates := map[string]int64{}
 	var after []byte
 	for {
+		if stopped(stop) {
+			return
+		}
 		page, err := a.flows.List(after, 200)
 		if err != nil {
 			if log != nil {
@@ -244,6 +248,9 @@ func (a *App) reconcilePublishedRoots(stop <-chan struct{}, now time.Time, log S
 	}
 	reconciled := 0
 	for root := range candidates {
+		if stopped(stop) {
+			break
+		}
 		if job, changed, err := a.flows.ReconcilePublishedRoot(root, cutoff, now.UnixNano()); err != nil {
 			if log != nil {
 				log("workflow_reconcile", "root "+root+" failed: "+scrub(err.Error()))
@@ -297,11 +304,21 @@ func (a *App) failedRootRecordingIdentity(job workflow.Job) (string, string, boo
 // disk. It never closes quality upgrades, ambiguous identity failures, token
 // debt or review states, and it never invents a download receipt.
 func (a *App) reconcileLibrarySatisfiedRoots(now time.Time, log StartupLogger) int {
+	return a.reconcileLibrarySatisfiedRootsContext(context.Background(), now, log)
+}
+
+func (a *App) reconcileLibrarySatisfiedRootsContext(ctx context.Context, now time.Time, log StartupLogger) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cutoff := now.Add(-10 * time.Minute).UnixNano()
 	index := a.playlistLibrary()
 	var after []byte
 	reconciled := 0
 	for {
+		if ctx.Err() != nil {
+			break
+		}
 		page, err := a.flows.List(after, 200)
 		if err != nil {
 			if log != nil {
@@ -310,6 +327,9 @@ func (a *App) reconcileLibrarySatisfiedRoots(now time.Time, log StartupLogger) i
 			break
 		}
 		for _, job := range page.Jobs {
+			if ctx.Err() != nil {
+				break
+			}
 			if job.ParentJobID != "" || job.RootID != job.ID || job.Stage != "failed" ||
 				job.UpdatedNS > cutoff || !libraryReconcileFailureSafe(job.ErrorClass) {
 				continue

@@ -23,6 +23,7 @@ var (
 	reOGTitle   = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']`)
 	reOGDesc    = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']`)
 	reHTMLTitle = regexp.MustCompile(`(?i)<title[^>]*>([^<]+)</title>`)
+	reValidMBID = regexp.MustCompile(`^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|itunes-artist:[0-9]{1,20})$`)
 )
 
 // intakeAllowedDomains 列出了媒体链接解析允许访问的外部音乐平台与元数据域名白名单，
@@ -334,6 +335,20 @@ func extractQueryParam(rawURL, key string) string {
 	return strings.TrimSpace(u.Query().Get(key))
 }
 
+// extractReleaseYear 仅当发行日期前缀为 4 位 ASCII 数字时提取年份，避免异常字符串被误截断。
+func extractReleaseYear(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) < 4 {
+		return ""
+	}
+	for i := 0; i < 4; i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return ""
+		}
+	}
+	return s[:4]
+}
+
 // resolveAlbumOrTrackURL 解析各音乐平台专辑或单曲链接的元数据。
 func resolveAlbumOrTrackURL(ctx context.Context, rawURL, kind, platform string) resolvedMediaMeta {
 	meta := resolvedMediaMeta{}
@@ -351,9 +366,7 @@ func resolveAlbumOrTrackURL(ctx context.Context, rawURL, kind, platform string) 
 				if httpGetJSON(ctx, "https://api.deezer.com/album/"+url.PathEscape(id), &d) == nil && d.Title != "" {
 					meta.Artist = strings.TrimSpace(d.Artist.Name)
 					meta.Album = strings.TrimSpace(d.Title)
-					if len(d.ReleaseDate) >= 4 {
-						meta.Year = d.ReleaseDate[:4]
-					}
+					meta.Year = extractReleaseYear(d.ReleaseDate)
 					return meta
 				}
 			}
@@ -399,9 +412,7 @@ func resolveAlbumOrTrackURL(ctx context.Context, rawURL, kind, platform string) 
 				meta.Artist = strings.TrimSpace(r.ArtistName)
 				meta.Album = strings.TrimSpace(r.CollectionName)
 				meta.Title = strings.TrimSpace(r.TrackName)
-				if len(r.ReleaseDate) >= 4 {
-					meta.Year = r.ReleaseDate[:4]
-				}
+				meta.Year = extractReleaseYear(r.ReleaseDate)
 				return meta
 			}
 		}
@@ -662,10 +673,7 @@ func fetchITunesArtistReleases(ctx context.Context, artistName, itunesArtistID s
 				continue
 			}
 			seen[key] = true
-			yr := ""
-			if len(it.ReleaseDate) >= 4 {
-				yr = it.ReleaseDate[:4]
-			}
+			yr := extractReleaseYear(it.ReleaseDate)
 			out = append(out, mbReleaseGroup{
 				ID:               fmt.Sprintf("itunes-%d", it.CollectionID),
 				Title:            title,
@@ -692,34 +700,59 @@ func mbArtistOfficialReleases(ctx context.Context, mbid, artistName string) ([]m
 	}
 	var all []mbReleaseGroup
 	seen := map[string]bool{}
+	const (
+		mbReleasePageLimit = 100
+		mbMaxReleasePages  = 5
+	)
 	collect := func(rtypes []string) error {
 		var lastErr error
 		for _, rtype := range rtypes {
-			endpoint := fmt.Sprintf("https://musicbrainz.org/ws/2/release-group?artist=%s&type=%s&fmt=json&limit=100", url.QueryEscape(mbid), rtype)
-			var resp struct {
-				ReleaseGroups []mbReleaseGroup `json:"release-groups"`
-			}
-			if err := httpGetJSON(ctx, endpoint, &resp); err != nil {
-				lastErr = err
-				continue
-			}
-			for _, rg := range resp.ReleaseGroups {
-				skip := false
-				for _, st := range rg.SecondaryTypes {
-					if excludedSecondary[st] {
-						skip = true
-						break
+			for page := 0; page < mbMaxReleasePages; page++ {
+				if ctx.Err() != nil {
+					if len(all) == 0 {
+						return ctx.Err()
 					}
+					return nil
 				}
-				if skip {
-					continue
+				offset := page * mbReleasePageLimit
+				endpoint := fmt.Sprintf("https://musicbrainz.org/ws/2/release-group?artist=%s&type=%s&fmt=json&limit=%d", url.QueryEscape(mbid), rtype, mbReleasePageLimit)
+				if offset > 0 {
+					endpoint += fmt.Sprintf("&offset=%d", offset)
 				}
-				key := strings.ToLower(strings.TrimSpace(rg.Title))
-				if key == "" || seen[key] {
-					continue
+				var resp struct {
+					ReleaseGroups     []mbReleaseGroup `json:"release-groups"`
+					ReleaseGroupCount int              `json:"release-group-count"`
 				}
-				seen[key] = true
-				all = append(all, rg)
+				if err := httpGetJSON(ctx, endpoint, &resp); err != nil {
+					if page == 0 {
+						lastErr = err
+					}
+					break
+				}
+				for _, rg := range resp.ReleaseGroups {
+					skip := false
+					for _, st := range rg.SecondaryTypes {
+						if excludedSecondary[st] {
+							skip = true
+							break
+						}
+					}
+					if skip {
+						continue
+					}
+					key := strings.ToLower(strings.TrimSpace(rg.Title))
+					if key == "" || seen[key] {
+						continue
+					}
+					seen[key] = true
+					all = append(all, rg)
+				}
+				if len(resp.ReleaseGroups) < mbReleasePageLimit {
+					break
+				}
+				if resp.ReleaseGroupCount > 0 && offset+len(resp.ReleaseGroups) >= resp.ReleaseGroupCount {
+					break
+				}
 			}
 		}
 		if len(all) == 0 && lastErr != nil {
@@ -957,18 +990,28 @@ func (a *App) intakeArtistApplyHandler(w http.ResponseWriter, r *http.Request) {
 		Subscribe     bool   `json:"subscribe"`
 		IntervalHours int    `json:"interval_hours"`
 	}
-	if err := decode(r, &body); err != nil || strings.TrimSpace(body.MBID) == "" || strings.TrimSpace(body.Name) == "" {
+	if err := decode(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "缺少歌手 MBID 或名称"})
+		return
+	}
+	mbid := strings.TrimSpace(body.MBID)
+	artistName := strings.TrimSpace(body.Name)
+	if mbid == "" || artistName == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "缺少歌手 MBID 或名称"})
+		return
+	}
+	if !reValidMBID.MatchString(mbid) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "歌手 MBID 格式无效"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	releases, err := mbArtistOfficialReleases(ctx, strings.TrimSpace(body.MBID), strings.TrimSpace(body.Name))
+	releases, err := mbArtistOfficialReleases(ctx, mbid, artistName)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "获取歌手专辑目录失败：" + err.Error()})
 		return
 	}
-	pid := "mb-artist-" + strings.TrimSpace(body.MBID)
+	pid := "mb-artist-" + strings.ReplaceAll(mbid, ":", "-")
 	queued := 0
 	now := time.Now()
 	for i, rg := range releases {

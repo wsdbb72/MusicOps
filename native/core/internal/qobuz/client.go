@@ -50,6 +50,10 @@ var (
 	reBundleScript = regexp.MustCompile(`<script[^>]+src="(/resources/\d+\.\d+\.\d+-[a-z]\d{3}/bundle\.js)"`)
 	reAppID        = regexp.MustCompile(`production:\{api:\{appId:"(\d{9})",appSecret:"\w{32}"`)
 	reInitialSeed  = regexp.MustCompile(`[a-z]\.initialSeed\("([\w=]+)",window\.utimezone\.([a-z]+)\)`)
+
+	// downloadSem limits concurrent in-memory FLAC downloads across clients
+	// so parallel Hi-Res downloads cannot exhaust process memory.
+	downloadSem = make(chan struct{}, 2)
 )
 
 // Credentials holds user-supplied Qobuz credentials. Secrets are never logged
@@ -161,7 +165,12 @@ func NewClient(cfg Config) *Client {
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 35 * time.Second}
+	} else {
+		cloned := *httpClient
+		httpClient = &cloned
 	}
+	httpClient.CheckRedirect = wrapRedirectStripAuth(httpClient.CheckRedirect)
+
 	downloadClient := cfg.DownloadHTTPClient
 	if downloadClient == nil {
 		if cfg.HTTPClient != nil {
@@ -173,7 +182,11 @@ func NewClient(cfg Config) *Client {
 		} else {
 			downloadClient = &http.Client{Timeout: 10 * time.Minute}
 		}
+	} else {
+		cloned := *downloadClient
+		downloadClient = &cloned
 	}
+	downloadClient.CheckRedirect = wrapRedirectStripAuth(downloadClient.CheckRedirect)
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -616,7 +629,13 @@ func (c *Client) GetBestLosslessFileURL(ctx context.Context, token, trackID stri
 // a byte ceiling and verifying the fLaC header.
 func (c *Client) DownloadAudio(ctx context.Context, fileURL string, maxBytes int64) ([]byte, error) {
 	if maxBytes <= 0 {
-		maxBytes = 512 << 20 // 512 MiB safety ceiling
+		maxBytes = 256 << 20 // 256 MiB per-track ceiling; paired with downloadSem (2) caps in-flight memory at 512 MiB
+	}
+	select {
+	case downloadSem <- struct{}{}:
+		defer func() { <-downloadSem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
 	if err != nil {
@@ -728,6 +747,23 @@ func checkAPIStatus(op string, status int) error {
 func (c *Client) getText(ctx context.Context, rawURL string, headers map[string]string) (string, int, error) {
 	b, status, err := c.getBytes(ctx, rawURL, headers, 32<<20)
 	return string(b), status, err
+}
+
+func wrapRedirectStripAuth(prev func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if len(via) > 0 && req.URL != nil && via[0].URL != nil && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			req.Header.Del("X-User-Auth-Token")
+			req.Header.Del("Authorization")
+			req.Header.Del("Cookie")
+		}
+		if prev != nil {
+			return prev(req, via)
+		}
+		return nil
+	}
 }
 
 func (c *Client) getBytes(ctx context.Context, rawURL string, headers map[string]string, limit int64) ([]byte, int, error) {

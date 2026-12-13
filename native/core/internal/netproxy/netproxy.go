@@ -25,9 +25,11 @@ const ConnectivityURL = "https://api.github.com/meta"
 
 var connectivityURLForTest = ConnectivityURL
 
-var current atomic.Pointer[url.URL]
-
-var installMu sync.Mutex
+var (
+	current            atomic.Pointer[url.URL]
+	installMu          sync.Mutex
+	installedTransport *http.Transport
+)
 
 // Normalize accepts either a full http(s) proxy URL or a bare host:port.
 // Credentials, paths, queries and fragments are refused rather than stored.
@@ -107,6 +109,9 @@ func Current() (string, bool) {
 func Install() {
 	installMu.Lock()
 	defer installMu.Unlock()
+	if installedTransport != nil && http.DefaultTransport == installedTransport {
+		return
+	}
 	base := defaultBaseTransport()
 	var old *http.Transport
 	if prior, ok := http.DefaultTransport.(*http.Transport); ok {
@@ -114,6 +119,7 @@ func Install() {
 	}
 	next := base.Clone()
 	next.Proxy = dynamicProxy
+	installedTransport = next
 	http.DefaultTransport = next
 	if old != nil && old != next {
 		old.CloseIdleConnections()
@@ -173,8 +179,14 @@ func defaultBaseTransport() *http.Transport {
 }
 
 func closeDefaultIdleConnections() {
-	if transport, ok := http.DefaultTransport.(*http.Transport); ok {
-		transport.CloseIdleConnections()
+	installMu.Lock()
+	tr := installedTransport
+	if tr == nil {
+		tr, _ = http.DefaultTransport.(*http.Transport)
+	}
+	installMu.Unlock()
+	if tr != nil {
+		tr.CloseIdleConnections()
 	}
 }
 
@@ -194,7 +206,7 @@ type ConnectivityResult struct {
 func CheckConnectivity(ctx context.Context, raw string) ConnectivityResult {
 	normalized, err := Normalize(raw)
 	if err != nil {
-		return ConnectivityResult{Proxy: strings.TrimSpace(raw), URL: connectivityURLForTest, Error: err.Error()}
+		return ConnectivityResult{Proxy: redactRawProxy(raw), URL: connectivityURLForTest, Error: err.Error()}
 	}
 	if normalized == "" {
 		return ConnectivityResult{Proxy: "", URL: connectivityURLForTest, Error: "proxy is not configured"}
@@ -239,6 +251,18 @@ func CheckConnectivity(ctx context.Context, raw string) ConnectivityResult {
 	return ConnectivityResult{OK: true, Proxy: normalized, URL: connectivityURLForTest, Status: resp.StatusCode, LatencyMS: latency}
 }
 
+func redactRawProxy(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return ""
+	}
+	return parsed.Redacted()
+}
+
 func sanitizeConnectivityError(err error) string {
 	if err == nil {
 		return ""
@@ -255,8 +279,8 @@ func sanitizeConnectivityError(err error) string {
 // an environment-level fallback that could survive a later settings change.
 func SanitizedEnvironment(base []string) []string {
 	proxyKeys := map[string]bool{
-		"HTTP_PROXY": true, "http_proxy": true, "HTTPS_PROXY": true, "https_proxy": true,
-		"ALL_PROXY": true, "all_proxy": true, "NO_PROXY": true, "no_proxy": true,
+		"HTTP_PROXY": true, "HTTPS_PROXY": true,
+		"ALL_PROXY": true, "NO_PROXY": true,
 		"PROXY_URL": true, "PROXY_USERNAME": true, "PROXY_PASSWORD": true,
 	}
 	out := make([]string, 0, len(base))
@@ -265,7 +289,7 @@ func SanitizedEnvironment(base []string) []string {
 		if index := strings.IndexByte(entry, '='); index >= 0 {
 			key = entry[:index]
 		}
-		if proxyKeys[key] {
+		if proxyKeys[strings.ToUpper(key)] {
 			continue
 		}
 		out = append(out, entry)

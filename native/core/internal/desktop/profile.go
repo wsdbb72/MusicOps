@@ -31,18 +31,27 @@ const (
 // %LOCALAPPDATA% (falling back to ~/AppData/Local), Linux $XDG_DATA_HOME or
 // ~/.local/share.
 func UserDataRoot() string {
-	home, _ := os.UserHomeDir()
+	home, homeErr := os.UserHomeDir()
 	switch runtime.GOOS {
 	case "darwin":
+		if homeErr != nil || home == "" {
+			return ""
+		}
 		return filepath.Join(home, "Library", "Application Support")
 	case "windows":
-		if dir := os.Getenv("LOCALAPPDATA"); dir != "" {
+		if dir := os.Getenv("LOCALAPPDATA"); dir != "" && filepath.IsAbs(dir) {
 			return dir
+		}
+		if homeErr != nil || home == "" {
+			return ""
 		}
 		return filepath.Join(home, "AppData", "Local")
 	default:
-		if dir := os.Getenv("XDG_DATA_HOME"); dir != "" {
+		if dir := os.Getenv("XDG_DATA_HOME"); dir != "" && filepath.IsAbs(dir) {
 			return dir
+		}
+		if homeErr != nil || home == "" {
+			return ""
 		}
 		return filepath.Join(home, ".local", "share")
 	}
@@ -101,7 +110,11 @@ func ResolveProfile(executable string) (string, error) {
 	if p := rememberedProfile(); p != "" {
 		return finalizeProfile(p)
 	}
-	return finalizeProfile(filepath.Join(UserDataRoot(), "MusicOps", "profile"))
+	dataRoot := UserDataRoot()
+	if dataRoot == "" || !filepath.IsAbs(dataRoot) {
+		return "", errors.New("cannot determine absolute user data directory")
+	}
+	return finalizeProfile(filepath.Join(dataRoot, "MusicOps", "profile"))
 }
 
 // finalizeProfile refuses a profile directory that is itself a symlink and
@@ -152,7 +165,11 @@ func resolvePath(path string) (string, error) {
 // when there is no usable remembered profile, mirroring startup.py's
 // swallow-and-fall-through behaviour on any read/parse/validation failure.
 func rememberedProfile() string {
-	location := filepath.Join(UserDataRoot(), "MusicOps", activeProfileFile)
+	dataRoot := UserDataRoot()
+	if dataRoot == "" || !filepath.IsAbs(dataRoot) {
+		return ""
+	}
+	location := filepath.Join(dataRoot, "MusicOps", activeProfileFile)
 	info, err := os.Stat(location)
 	if err != nil || info.Size() > maxActiveProfileBytes {
 		return ""
@@ -192,7 +209,11 @@ func RememberProfile(base string) error {
 	if err != nil {
 		return err
 	}
-	location := filepath.Join(UserDataRoot(), "MusicOps")
+	dataRoot := UserDataRoot()
+	if dataRoot == "" || !filepath.IsAbs(dataRoot) {
+		return errors.New("cannot determine absolute user data directory")
+	}
+	location := filepath.Join(dataRoot, "MusicOps")
 	if err := privateDirectory(location); err != nil {
 		return err
 	}

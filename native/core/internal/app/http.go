@@ -605,31 +605,42 @@ func (a *App) reviewWorkflowJobs(after []byte, limit int) ([]jobView, string, er
 	if limit < 1 {
 		limit = 100
 	}
-	jobs, err := a.workflowJobsSnapshot()
-	if err != nil {
-		return nil, "", err
-	}
 	roots := map[string]*workflow.Job{}
 	reviews := map[string]workflow.Job{}
 	order := []string{}
-	for i := range jobs {
-		job := &jobs[i]
-		root := job.RootID
-		if root == "" {
-			root = job.ID
+	var pageCursor []byte
+	for {
+		page, err := a.flows.List(pageCursor, 200)
+		if err != nil {
+			return nil, "", err
 		}
-		if _, ok := roots[root]; !ok {
-			roots[root] = nil
-			order = append(order, root)
-		}
-		if job.ID == root {
-			roots[root] = job
-		}
-		if job.Stage == "needs_review" {
-			if current, ok := reviews[root]; !ok || job.UpdatedNS >= current.UpdatedNS {
-				reviews[root] = *job
+		for i := range page.Jobs {
+			job := page.Jobs[i]
+			root := job.RootID
+			if root == "" {
+				root = job.ID
+			}
+			if job.ID == root {
+				copied := job
+				roots[root] = &copied
+				if _, seen := reviews[root]; !seen {
+					order = append(order, root)
+				}
+			}
+			if job.Stage == "needs_review" {
+				if _, seen := roots[root]; !seen {
+					roots[root] = nil
+					order = append(order, root)
+				}
+				if current, ok := reviews[root]; !ok || job.UpdatedNS >= current.UpdatedNS {
+					reviews[root] = job
+				}
 			}
 		}
+		if len(page.Next) == 0 {
+			break
+		}
+		pageCursor = page.Next
 	}
 	out := make([]jobView, 0, limit)
 	next := ""

@@ -59,11 +59,15 @@ type verdict struct {
 	Reason      string `json:"reason"`
 }
 
+const defaultMaxCachedVerdicts = 1024
+
 // Cache deduplicates identical candidate sets and bounds concurrent model calls.
 type Cache struct {
-	slots chan struct{}
-	mu    sync.Mutex
-	saved map[string]Result
+	slots      chan struct{}
+	mu         sync.Mutex
+	saved      map[string]Result
+	order      []string
+	maxEntries int
 }
 
 func NewCache(parallel int) *Cache {
@@ -73,7 +77,11 @@ func NewCache(parallel int) *Cache {
 	if parallel > 4 {
 		parallel = 4
 	}
-	return &Cache{slots: make(chan struct{}, parallel), saved: map[string]Result{}}
+	return &Cache{
+		slots:      make(chan struct{}, parallel),
+		saved:      map[string]Result{},
+		maxEntries: defaultMaxCachedVerdicts,
+	}
 }
 
 // Reset drops every cached verdict. The Python setup calls for a full
@@ -86,6 +94,7 @@ func (c *Cache) Reset() {
 	}
 	c.mu.Lock()
 	c.saved = map[string]Result{}
+	c.order = nil
 	c.mu.Unlock()
 }
 
@@ -147,6 +156,17 @@ func (c *Cache) Advise(ctx context.Context, model Completer, request Request) Re
 				return previous
 			}
 			c.saved[key] = decided
+			c.order = append(c.order, key)
+			limit := c.maxEntries
+			if limit <= 0 {
+				limit = defaultMaxCachedVerdicts
+			}
+			for len(c.saved) > limit && len(c.order) > 0 {
+				oldest := c.order[0]
+				c.order[0] = ""
+				c.order = c.order[1:]
+				delete(c.saved, oldest)
+			}
 			c.mu.Unlock()
 		}
 		return decided

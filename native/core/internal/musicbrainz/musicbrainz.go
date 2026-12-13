@@ -294,7 +294,10 @@ func parseRetryAfter(header string, now time.Time) time.Duration {
 		return clampDuration(wait, 0, maxRetryAfter)
 	}
 	if when, err := http.ParseTime(header); err == nil {
-		return clampDuration(time.Until(when), 0, maxRetryAfter)
+		if now.IsZero() {
+			now = time.Now()
+		}
+		return clampDuration(when.Sub(now), 0, maxRetryAfter)
 	}
 	return time.Second
 }

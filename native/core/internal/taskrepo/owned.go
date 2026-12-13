@@ -184,7 +184,7 @@ func (r *Repository) ResolveOwned(requestID, id string, end Completion, followup
 		Owners                           map[string]string
 	}{"workflow_resolve", id, end.State, hash, end.ErrorClass, end.Message, intents, extra, owners}
 	return r.apply(requestID, id, intent, func(v *dataengine.View, current *Task) (*Task, []dataengine.Mutation, error) {
-		return resolveDecision(v, current, end, hash, compressed, true)
+		return resolveDecision(v, current, end, hash, compressed)
 	}, domain, prepared...)
 }
 
@@ -233,10 +233,7 @@ func prepareResolve(id string, end Completion, followups []NewTask) (string, []b
 	return hash, compressed, prepared, intents, nil
 }
 
-func resolveDecision(v *dataengine.View, current *Task, end Completion, hash string, compressed []byte, allowOwned bool) (*Task, []dataengine.Mutation, error) {
-	if current != nil && current.WorkflowJobID != "" && !allowOwned {
-		return nil, nil, ErrWorkflowOwned
-	}
+func resolveDecision(v *dataengine.View, current *Task, end Completion, hash string, compressed []byte) (*Task, []dataengine.Mutation, error) {
 	if current == nil {
 		return nil, nil, ErrNotFound
 	}

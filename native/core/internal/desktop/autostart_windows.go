@@ -2,7 +2,11 @@
 
 package desktop
 
-import "golang.org/x/sys/windows/registry"
+import (
+	"errors"
+
+	"golang.org/x/sys/windows/registry"
+)
 
 // HKCU\Software\Microsoft\Windows\CurrentVersion\Run, value name MusicOps,
 // value "exe path" (quoted).
@@ -23,11 +27,14 @@ func enablePlatform(exe string) error {
 func disablePlatform() error {
 	key, err := registry.OpenKey(registry.CURRENT_USER, runKeyPath, registry.SET_VALUE)
 	if err != nil {
-		return nil // no Run key at all: already disabled
+		if errors.Is(err, registry.ErrNotExist) {
+			return nil // no Run key at all: already disabled
+		}
+		return err
 	}
 	defer key.Close()
 	if err := key.DeleteValue(runValueName); err != nil {
-		if err == registry.ErrNotExist {
+		if errors.Is(err, registry.ErrNotExist) {
 			return nil
 		}
 		return err
@@ -38,12 +45,18 @@ func disablePlatform() error {
 func enabledPlatform() (bool, error) {
 	key, err := registry.OpenKey(registry.CURRENT_USER, runKeyPath, registry.QUERY_VALUE)
 	if err != nil {
-		return false, nil // no Run key at all: disabled
+		if errors.Is(err, registry.ErrNotExist) {
+			return false, nil // no Run key at all: disabled
+		}
+		return false, err
 	}
 	defer key.Close()
 	value, _, err := key.GetStringValue(runValueName)
 	if err != nil {
-		return false, nil
+		if errors.Is(err, registry.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
 	}
 	return value != "", nil
 }

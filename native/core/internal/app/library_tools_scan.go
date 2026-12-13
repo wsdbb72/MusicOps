@@ -24,7 +24,19 @@ func (a *App) scanLibraryToolsHandler(w http.ResponseWriter, r *http.Request) {
 	wavApe := []libraryToolFile{}
 	ncm := []libraryToolFile{}
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if r != nil && r.Context().Err() != nil {
+			return r.Context().Err()
+		}
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if shouldSkipLibraryDir(root, path, d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(d.Name()))

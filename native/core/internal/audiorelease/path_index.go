@@ -68,8 +68,20 @@ func appendPathAlbumIndex(conditions *[]dataengine.Condition, mutations *[]datae
 		*mutations = append(*mutations, dataengine.Mutation{Key: entry.key, Value: entry.value})
 	}
 }
+func hasMutationKey(mutations []dataengine.Mutation, key []byte) bool {
+	for _, mutation := range mutations {
+		if bytes.Equal(mutation.Key, key) {
+			return true
+		}
+	}
+	return false
+}
+
 func appendPathReleaseIndexIfMissing(engine *dataengine.Engine, conditions *[]dataengine.Condition, mutations *[]dataengine.Mutation, path, requestID string) error {
 	entry := pathReleaseIndexEntry(path, requestID)
+	if hasMutationKey(*mutations, entry.key) {
+		return nil
+	}
 	value, found, err := readRaw(engine, entry.key)
 	if err != nil {
 		return err
@@ -91,6 +103,9 @@ func appendPathAlbumIndexIfMissing(engine *dataengine.Engine, conditions *[]data
 			continue
 		}
 		entry := pathAlbumIndexEntry(path, requestID, albumKey)
+		if hasMutationKey(*mutations, entry.key) {
+			continue
+		}
 		value, found, err := readRaw(engine, entry.key)
 		if err != nil {
 			return err

@@ -77,7 +77,10 @@ func (a *App) reconcileTokens(ctx context.Context, now time.Time) int {
 	}
 	pending, err := a.ledger.Pending()
 	if err != nil {
-		return 0
+		if len(retrySites) > 0 {
+			a.retryHeldPlaylistTokens(now, retrySites)
+		}
+		return moved
 	}
 	bySite := map[string][]tokenledger.Pending{}
 	for _, row := range pending {

@@ -402,8 +402,19 @@ func pcmHashWithFormatAtReadRate(ctx context.Context, path string, format []stri
 		_ = command.Wait()
 		return "", err
 	}
-	if err := command.Wait(); err != nil || strings.TrimSpace(stderr.String()) != "" {
-		return "", fmt.Errorf("PCM 解码失败")
+	if waitErr := command.Wait(); waitErr != nil || strings.TrimSpace(stderr.String()) != "" {
+		detail := strings.TrimSpace(stderr.String())
+		if len(detail) > 512 {
+			detail = detail[:512] + "..."
+		}
+		switch {
+		case waitErr != nil && detail != "":
+			return "", fmt.Errorf("PCM 解码失败: %w: %s", waitErr, detail)
+		case waitErr != nil:
+			return "", fmt.Errorf("PCM 解码失败: %w", waitErr)
+		default:
+			return "", fmt.Errorf("PCM 解码失败: %s", detail)
+		}
 	}
 	return hex.EncodeToString(sum.Sum(nil)), nil
 }

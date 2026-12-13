@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -75,8 +76,21 @@ type qbtLogin struct {
 	Password string `json:"password"`
 }
 
+// qbtLoginRef 生成含端口的 qBittorrent 凭据键，防止同主机不同端口实例复用同一登录凭据。
+func qbtLoginRef(baseURL string) (string, string, error) {
+	origin, host, err := cleanOrigin(baseURL)
+	if err != nil {
+		return "", "", err
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" {
+		return "", "", errors.New("invalid qBittorrent origin")
+	}
+	return vaultUserRef("qbt", strings.ToLower(parsed.Host)), host, nil
+}
+
 // savedQBittorrentLogin reads the saved login for the saved address. The
-// login is bound to that address's host: it is never applied to a
+// login is bound to that address's host and port: it is never applied to a
 // different address.
 func (a *App) savedQBittorrentLogin() (qbtLogin, string, bool) {
 	if a.vault == nil {
@@ -86,11 +100,11 @@ func (a *App) savedQBittorrentLogin() (qbtLogin, string, bool) {
 	if err != nil || settings.BaseURL == "" {
 		return qbtLogin{}, "", false
 	}
-	_, host, err := cleanOrigin(settings.BaseURL)
+	ref, host, err := qbtLoginRef(settings.BaseURL)
 	if err != nil {
 		return qbtLogin{}, "", false
 	}
-	raw, found, err := a.vault.Get(vaultUserRef("qbt", host), host)
+	raw, found, err := a.vault.Get(ref, host)
 	if err != nil || !found || raw == "" {
 		return qbtLogin{}, "", false
 	}
@@ -107,11 +121,11 @@ func (a *App) qbtLoginSaved() (bool, int) {
 	if !ok || login.Username == "" {
 		return false, 0
 	}
-	_, host, err := cleanOrigin(baseURL)
+	ref, _, err := qbtLoginRef(baseURL)
 	if err != nil {
 		return false, 0
 	}
-	return true, a.vault.Revision(vaultUserRef("qbt", host))
+	return true, a.vault.Revision(ref)
 }
 
 // qbtSettingsView renders the saved qBittorrent settings without secrets.
@@ -190,7 +204,7 @@ func (a *App) saveQBittorrent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Username != "" {
-		_, host, err := cleanOrigin(next.BaseURL)
+		ref, host, err := qbtLoginRef(next.BaseURL)
 		if err != nil || host == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "保存登录需要先填 qBittorrent 地址"})
 			return
@@ -200,7 +214,7 @@ func (a *App) saveQBittorrent(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
 		}
-		if _, err := a.vault.Set(vaultUserRef("qbt", host), string(encoded), host); err != nil {
+		if _, err := a.vault.Set(ref, string(encoded), host); err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
 		}

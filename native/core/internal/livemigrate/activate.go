@@ -414,10 +414,7 @@ func importJobs(flows *workflow.Repository, db *sql.DB, now time.Time) ([]string
 		default:
 			scene = "complete"
 		}
-		label := firstNonEmpty(str(row, "label"), str(row, "query"), jobID)
-		if len(label) > 500 {
-			label = label[:500]
-		}
+		label := trim(firstNonEmpty(str(row, "label"), str(row, "query"), jobID), 500)
 		message := "从旧版迁入，原阶段 " + firstNonEmpty(stage, "未知") + "。尚未继续下载或扣费，请核对后再处理。"
 		if old := str(row, "message"); old != "" && !strings.Contains(strings.ToLower(old), "cookie") {
 			message += " 旧说明：" + trim(old, 240)
@@ -746,10 +743,20 @@ func firstNonEmpty(values ...string) string {
 }
 
 func trim(value string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
 	if len(value) <= limit {
 		return value
 	}
-	return value[:limit]
+	end := 0
+	for i := range value {
+		if i > limit {
+			break
+		}
+		end = i
+	}
+	return value[:end]
 }
 
 func scrub(value string) string {

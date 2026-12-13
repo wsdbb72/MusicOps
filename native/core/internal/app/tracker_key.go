@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -154,19 +155,29 @@ func (a *App) trackerSession(ctx context.Context, site, cookie string) (bool, st
 }
 
 // cookieCheck answers GET /v1/settings/cookies/check: for each saved site, is
-// the cookie still good?
+// the cookie still good? Checks run concurrently under a shared 30s budget so
+// four slow trackers cannot stall the endpoint for 100s.
 func (a *App) cookieCheck(w http.ResponseWriter, r *http.Request) {
-	out := []map[string]any{}
-	for _, site := range []string{"open.cd", "dicmusic", "orpheus", "redacted"} {
+	sites := []string{"open.cd", "dicmusic", "orpheus", "redacted"}
+	out := make([]map[string]any, len(sites))
+	totalCtx, totalCancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer totalCancel()
+	var wg sync.WaitGroup
+	for i, site := range sites {
 		cookie, ok := a.savedCookie(site)
 		if !ok {
-			out = append(out, map[string]any{"site": site, "saved": false, "logged_in": false, "detail": "没有保存 Cookie"})
+			out[i] = map[string]any{"site": site, "saved": false, "logged_in": false, "detail": "没有保存 Cookie"}
 			continue
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
-		ok2, detail := a.trackerSession(ctx, site, cookie)
-		cancel()
-		out = append(out, map[string]any{"site": site, "saved": true, "logged_in": ok2, "detail": detail})
+		wg.Add(1)
+		go func(idx int, s, c string) {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(totalCtx, 25*time.Second)
+			ok2, detail := a.trackerSession(ctx, s, c)
+			cancel()
+			out[idx] = map[string]any{"site": s, "saved": true, "logged_in": ok2, "detail": detail}
+		}(i, site, cookie)
 	}
+	wg.Wait()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sites": out})
 }

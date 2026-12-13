@@ -110,6 +110,8 @@ type App struct {
 	duplicateScanLatest   *duplicateScanResult
 	neteaseRecoveryMu     sync.Mutex
 	playlistAuditMu       sync.Mutex
+	proxySaveMu           sync.Mutex
+	panicLogMu            sync.Mutex
 	secrets               map[string]string
 	proxyConfigErr        string
 	stopSubs              chan struct{}
@@ -119,6 +121,7 @@ type App struct {
 	libraryAutomation     *libraryAutomationState
 	autoReviewMu          sync.Mutex
 	autoReviewRetryAt     map[string]time.Time
+	autoReviewAttempts    map[string]int
 	autoReviewRuntime     autoReviewRuntime
 	jobCountRollup        jobCountCache
 	// lastTokenRead bounds the background balance reads to one per site per

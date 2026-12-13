@@ -30,6 +30,7 @@ import (
 	"strings"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/cookies"
+	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/trackersearch"
 )
 
@@ -67,6 +68,47 @@ func (a *App) loadCookieSettings() (cookieSettings, error) {
 		out.Sites = map[string]cookieSiteState{}
 	}
 	return out, nil
+}
+
+func (a *App) updateCookieSiteState(site string, state cookieSiteState) (cookieSettings, error) {
+	for attempt := 0; attempt < 8; attempt++ {
+		var current []byte
+		var present bool
+		if err := a.engine.View(func(v *dataengine.View) error {
+			var err error
+			current, present, err = v.Get(cookieSettingsKey)
+			return err
+		}); err != nil {
+			return cookieSettings{}, err
+		}
+		var doc cookieSettings
+		if present && len(current) > 0 {
+			if err := json.Unmarshal(current, &doc); err != nil {
+				return cookieSettings{}, err
+			}
+		}
+		if doc.Sites == nil {
+			doc.Sites = map[string]cookieSiteState{}
+		}
+		doc.Sites[site] = state
+		doc.UpdatedNS = a.now().UnixNano()
+		encoded, err := json.Marshal(doc)
+		if err != nil {
+			return cookieSettings{}, err
+		}
+		conditions := []dataengine.Condition{{Key: cookieSettingsKey, Absent: true}}
+		if present {
+			conditions = []dataengine.Condition{{Key: cookieSettingsKey, Value: current}}
+		}
+		ok, err := a.engine.CompareAndSwap(conditions, []dataengine.Mutation{{Key: cookieSettingsKey, Value: encoded}})
+		if err != nil {
+			return cookieSettings{}, err
+		}
+		if ok {
+			return doc, nil
+		}
+	}
+	return cookieSettings{}, errors.New("cookie settings changed under the write")
 }
 
 func (a *App) saveCookieSettings(in cookieSettings) (cookieSettings, error) {
@@ -194,8 +236,7 @@ func (a *App) saveCookie(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}
-	settings.Sites[body.Site] = cookieSiteState{Saved: true, Revision: revision, UpdatedNS: a.now().UnixNano()}
-	saved, err := a.saveCookieSettings(settings)
+	saved, err := a.updateCookieSiteState(body.Site, cookieSiteState{Saved: true, Revision: revision, UpdatedNS: a.now().UnixNano()})
 	if err != nil {
 		if prevFound {
 			_, _ = a.vault.Set(ref, prevValue, host)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -623,10 +624,8 @@ func (a *App) observeBalance(ctx context.Context, site, cookie string, synthetic
 		if !retryable || attempt == 1 {
 			break
 		}
-		if a.Wait != nil {
-			if waitErr := a.Wait(ctx, time.Second); waitErr != nil {
-				break
-			}
+		if waitErr := a.wait(ctx, time.Second); waitErr != nil {
+			break
 		}
 	}
 	obs := tokenledger.ParseBalance(site, body)
@@ -738,7 +737,7 @@ func recheckDelay(raw string) time.Duration {
 		return 60 * time.Second
 	}
 	value, err := strconv.ParseFloat(raw, 64)
-	if err != nil || value < 1 {
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 1 {
 		return 60 * time.Second
 	}
 	if value > 1800 {

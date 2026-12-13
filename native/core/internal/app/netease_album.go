@@ -112,7 +112,7 @@ func (a *App) recoverNeteasePlaylistIDs(ctx context.Context, batchID string, pla
 	a.neteaseRecoveryMu.Lock()
 	defer a.neteaseRecoveryMu.Unlock()
 	if ctx.Err() != nil {
-		return true
+		return false
 	}
 	rows, name, err := a.playlistTrackRows(batchID)
 	if err == nil && recoverNeteaseSubscriptionPlan(rows, plan) {

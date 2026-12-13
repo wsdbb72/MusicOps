@@ -212,7 +212,22 @@ func (a *App) cancelDuplicateScan() {
 }
 
 func (a *App) performDuplicateScan(ctx context.Context, progress func(checked, total int, current string)) (*duplicateScanResult, error) {
-	a.duplicateScanMu.Lock()
+	// 可取消地获取扫描互斥锁，避免自动去重占用锁时手动取消后仍卡在“扫描中”。
+	for !a.duplicateScanMu.TryLock() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if a.pipelinePaused() {
+			return nil, context.Canceled
+		}
+		timer := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 	defer a.duplicateScanMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1348,7 +1363,11 @@ func libraryPathIdentity(path string) string {
 	if abs, err := filepath.Abs(filepath.Clean(path)); err == nil {
 		path = abs
 	}
-	return strings.ToLower(filepath.Clean(canonicalPath(path)))
+	cleaned := filepath.Clean(canonicalPath(path))
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
 }
 
 // fillableTagFields are the fields a duplicate may contribute when the keeper

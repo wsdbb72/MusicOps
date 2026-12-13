@@ -640,6 +640,9 @@ func (a *App) resolveSubscriptionAlbumJobID(playlistID, groupKey string) (string
 }
 
 func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []playlistTrack, completeAlbum bool) error {
+	if !workflow.ValidID(jobID) {
+		return fmt.Errorf("订阅任务 ID 无效：%q", jobID)
+	}
 	encoded := encodeM3U(album, tracks)
 	incoming := a.workPath("incoming")
 	if err := os.MkdirAll(incoming, 0o755); err != nil {

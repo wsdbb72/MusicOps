@@ -254,6 +254,49 @@ func (a *App) streamingOrder() []string {
 	return settings.StreamingOrder
 }
 
+func (a *App) updateDownloadSettings(mutate func(*downloadSettings)) (downloadSettings, error) {
+	for attempt := 0; attempt < 8; attempt++ {
+		var current []byte
+		var present bool
+		if err := a.engine.View(func(v *dataengine.View) error {
+			var err error
+			current, present, err = v.Get(downloadSettingsKey)
+			return err
+		}); err != nil {
+			return downloadSettings{}, err
+		}
+		var doc downloadSettings
+		if present && len(current) > 0 {
+			if err := json.Unmarshal(current, &doc); err != nil {
+				return downloadSettings{}, err
+			}
+		}
+		if len(doc.StreamingOrder) == 0 {
+			doc.StreamingOrder = downloadpolicy.CanonicalOrder()
+		} else {
+			doc.StreamingOrder = downloadpolicy.NormalizeOrder(doc.StreamingOrder)
+		}
+		mutate(&doc)
+		doc.UpdatedNS = a.now().UnixNano()
+		encoded, err := json.Marshal(doc)
+		if err != nil {
+			return downloadSettings{}, err
+		}
+		conditions := []dataengine.Condition{{Key: downloadSettingsKey, Absent: true}}
+		if present {
+			conditions = []dataengine.Condition{{Key: downloadSettingsKey, Value: current}}
+		}
+		ok, err := a.engine.CompareAndSwap(conditions, []dataengine.Mutation{{Key: downloadSettingsKey, Value: encoded}})
+		if err != nil {
+			return downloadSettings{}, err
+		}
+		if ok {
+			return doc, nil
+		}
+	}
+	return downloadSettings{}, errors.New("download settings changed under the write")
+}
+
 func (a *App) saveDownloadSettings(in downloadSettings) (downloadSettings, error) {
 	in.UpdatedNS = a.now().UnixNano()
 	encoded, err := json.Marshal(in)
@@ -324,31 +367,28 @@ func (a *App) saveDownload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	current, err := a.loadDownloadSettings()
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
-		return
-	}
-	next := current
-	if body.StreamingEnabled != nil {
-		next.StreamingEnabled = *body.StreamingEnabled
-	}
-	if body.StreamingOrder != nil {
-		next.StreamingOrder = body.StreamingOrder
-	}
-	// The address field is retired: the installer ships go-music-dl and the
-	// app starts it itself, so a stored address only ever pointed at a
-	// service the user had to run by hand (or at nothing). Any value the page
-	// still sends is dropped; MUSICOPS_ENGINE_URL is the escape hatch.
-	next.EngineURL = ""
 	if body.TokenBudget != nil {
 		if *body.TokenBudget < 0 || *body.TokenBudget > 100000 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "令牌预算需要在 0 到 100000 之间"})
 			return
 		}
-		next.TokenBudget = *body.TokenBudget
 	}
-	saved, err := a.saveDownloadSettings(next)
+	saved, err := a.updateDownloadSettings(func(next *downloadSettings) {
+		if body.StreamingEnabled != nil {
+			next.StreamingEnabled = *body.StreamingEnabled
+		}
+		if body.StreamingOrder != nil {
+			next.StreamingOrder = body.StreamingOrder
+		}
+		// The address field is retired: the installer ships go-music-dl and the
+		// app starts it itself, so a stored address only ever pointed at a
+		// service the user had to run by hand (or at nothing). Any value the page
+		// still sends is dropped; MUSICOPS_ENGINE_URL is the escape hatch.
+		next.EngineURL = ""
+		if body.TokenBudget != nil {
+			next.TokenBudget = *body.TokenBudget
+		}
+	})
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return

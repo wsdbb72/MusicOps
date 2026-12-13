@@ -306,12 +306,32 @@ func appleRows(raw any) []playlistTrack {
 	return out
 }
 
+const maxPlaylistDurationMS = 24 * 3600 * 1000
+
 func millisField(raw any) string {
-	ms := intField(raw)
+	var ms int64
+	switch v := raw.(type) {
+	case float64:
+		if v > 0 && v <= maxPlaylistDurationMS {
+			ms = int64(v)
+		}
+	case int:
+		if v > 0 && int64(v) <= maxPlaylistDurationMS {
+			ms = int64(v)
+		}
+	case int64:
+		if v > 0 && v <= maxPlaylistDurationMS {
+			ms = v
+		}
+	case string:
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && parsed > 0 && parsed <= maxPlaylistDurationMS {
+			ms = parsed
+		}
+	}
 	if ms <= 0 {
 		return ""
 	}
-	return strconv.Itoa(ms / 1000)
+	return strconv.FormatInt(ms/1000, 10)
 }
 
 func secondsText(raw any) string {

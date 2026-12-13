@@ -42,11 +42,16 @@ func (a *App) reindexLibrary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": "没有可索引的音乐库目录"})
 		return
 	}
-	if err == nil {
-		_ = a.recordLibraryReindex(root)
+	checkpointWarning := ""
+	if cpErr := a.recordLibraryReindex(root); cpErr != nil {
+		checkpointWarning = scrub(cpErr.Error())
 	}
-	reconciled := a.reconcileLibrarySatisfiedRoots(a.now(), nil)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "added": added, "kept": kept, "deleted_files": pruned, "reconciled_failures": reconciled, "note": "已完成增量索引；只清理磁盘上已不存在的旧元数据映射，不删除音乐文件，也不把缺少的文件说成已下载。"})
+	reconciled := a.reconcileLibrarySatisfiedRootsContext(r.Context(), a.now(), nil)
+	resp := map[string]any{"ok": true, "added": added, "kept": kept, "deleted_files": pruned, "reconciled_failures": reconciled, "note": "已完成增量索引；只清理磁盘上已不存在的旧元数据映射，不删除音乐文件，也不把缺少的文件说成已下载。"}
+	if checkpointWarning != "" {
+		resp["checkpoint_warning"] = checkpointWarning
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (a *App) indexLibraryTree(ctx context.Context, root string) (added, kept, pruned int, err error) {
@@ -155,7 +160,6 @@ func (a *App) indexLibraryTreeWithDelay(ctx context.Context, root string, progre
 		if !entry.Type().IsRegular() {
 			return nil
 		}
-		presentPaths[strings.ToLower(filepath.Clean(path))] = true
 		checked++
 		if progress != nil && checked%250 == 0 {
 			progress(checked, path)
@@ -177,8 +181,17 @@ func (a *App) indexLibraryTreeWithDelay(ctx context.Context, root string, progre
 		requestID := libraryFileID(abs)
 		currentInfo, infoErr := entry.Info()
 		if infoErr != nil {
-			return infoErr
+			// 单个文件在扫描期间消失或无权限读取时跳过该文件，避免中止整库增量索引与剪枝。
+			if errors.Is(infoErr, fs.ErrNotExist) {
+				return nil
+			}
+			if errors.Is(infoErr, fs.ErrPermission) {
+				hadPermissionSkip = true
+				return nil
+			}
+			return nil
 		}
+		presentPaths[strings.ToLower(filepath.Clean(path))] = true
 		metadataChanged := false
 		if prior, ok := byID[requestID]; ok && prior.SHA256 == "" {
 			metadataChanged = !prior.IndexedStatMatches(currentInfo.Size(), currentInfo.ModTime().UnixNano())
@@ -548,7 +561,7 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updates, completion := planTagWrite(current, desiredTags(view, track), body.Overwrite)
-	lyrics, cover, err := a.fetchArtwork(body.LyricsBaseURL, body.CoverBaseURL, artist, album, title)
+	lyrics, cover, err := a.fetchArtworkContext(r.Context(), body.LyricsBaseURL, body.CoverBaseURL, artist, album, title)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "ARTWORK_UNAVAILABLE", "written": false, "note": "歌词或封面没有读到，文件没有改。"})
 		return
@@ -1285,9 +1298,18 @@ func (a *App) libraryFilePage(offset, limit int) ([]string, int, int) {
 	if len(files) == 0 {
 		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
+				if skipLibraryWalkError(root, path, walkErr) {
+					return nil
+				}
 				return walkErr
 			}
 			if entry.IsDir() {
+				if shouldSkipLibraryDir(root, path, entry.Name()) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !entry.Type().IsRegular() {
 				return nil
 			}
 			ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")

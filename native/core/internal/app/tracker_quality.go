@@ -11,7 +11,7 @@ import (
 
 var (
 	qualityBitDepthPattern   = regexp.MustCompile(`(?i)(?:\b|/)(16|24|32)[ -]?bit\b`)
-	qualitySampleRatePattern = regexp.MustCompile(`(?i)(?:\b|/)(44\.1|48|88\.2|96|176\.4|192|352\.8|384)\s?(?:k(?:hz)?|khz)\b|(?:^|[/\s])(44\.1|48|88\.2|96|176\.4|192|352\.8|384)(?:/|\b)`)
+	qualitySampleRatePattern = regexp.MustCompile(`(?i)(?:\b|/)(44\.1|48|88\.2|96|176\.4|192|352\.8|384)\s?k(?:hz)?\b|(?:\b|/)(?:16|24|32)\s*(?:-?\s*bit)?\s*/\s*(44\.1|48|88\.2|96|176\.4|192|352\.8|384)(?:/|\b)`)
 	qualityBitratePattern    = regexp.MustCompile(`(?i)(?:\b|_)(64|96|128|160|192|224|256|320|1411)\s?(?:kbps|k)\b`)
 )
 
@@ -216,11 +216,20 @@ func optionalMediaFlag(flags map[string]any, key string) (bool, bool) {
 		return item != 0, true
 	case int:
 		return item != 0, true
+	case int64:
+		return item != 0, true
 	case string:
-		item = strings.ToLower(strings.TrimSpace(item))
-		return item == "1" || item == "true" || item == "yes", true
+		switch strings.ToLower(strings.TrimSpace(item)) {
+		case "1", "true", "yes":
+			return true, true
+		case "0", "false", "no":
+			return false, true
+		default:
+			return false, false
+		}
 	default:
-		return false, true
+		// 非标量或未知类型视为未明确表态，避免误判为“明确不可用”。
+		return false, false
 	}
 }
 

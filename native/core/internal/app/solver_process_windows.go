@@ -7,9 +7,14 @@ import (
 	"syscall"
 )
 
-// prepareSolverCommand hides the console window of the solver, the way the
-// legacy wizard started it without a shell window. The browser it spawns has
-// its own window policy.
+const solverCreateNoWindow = 0x08000000
+
+// prepareSolverCommand hides the console window of the solver while preserving
+// any existing SysProcAttr flags (such as process-group or job-object settings).
 func prepareSolverCommand(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.HideWindow = true
+	cmd.SysProcAttr.CreationFlags |= solverCreateNoWindow
 }

@@ -29,6 +29,8 @@
 package workflow
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
@@ -112,15 +114,25 @@ func (r *Repository) storedReceipt(jobID, site, resource string) (bool, error) {
 	}
 }
 
+// boundDownloadRequestID 将超过 128 字节的 requestID 确定性哈希为短 ID，避免长 jobID 触发幂等键长度上限。
+func boundDownloadRequestID(requestID string) string {
+	if len(requestID) <= 128 {
+		return requestID
+	}
+	sum := sha256.Sum256([]byte(requestID))
+	return "dl-" + hex.EncodeToString(sum[:24])
+}
+
 // StartDownload atomically completes the blocked acquire task, queues the
 // download_release task on the aux lane, and moves the job to downloading
 // with ActiveTaskID pointing at the new task. Calling it again while the
 // job is already downloading replays the current job instead of queuing a
 // second download task.
 func (r *Repository) StartDownload(requestID, jobID string, in DownloadInput, nowNS int64) (Result, error) {
-	if !validID(jobID) || requestID == "" || len(requestID) > 128 || nowNS <= 0 {
+	if !validID(jobID) || requestID == "" || nowNS <= 0 {
 		return Result{}, dataengine.ErrInvalidRequest
 	}
+	requestID = boundDownloadRequestID(requestID)
 	if len(in.Plan) == 0 || len(in.Plan) > taskrepo.PayloadLimit || !json.Valid(in.Plan) {
 		return Result{}, dataengine.ErrInvalidRequest
 	}

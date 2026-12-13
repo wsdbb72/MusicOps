@@ -294,7 +294,11 @@ func ParseMessage(raw string) (Message, error) {
 		value = strings.TrimSpace(value)
 		message.Headers[name] = value
 		if name == "Request-Id" {
-			message.RequestID, _ = strconv.Atoi(value)
+			id, err := strconv.Atoi(value)
+			if err != nil || id < 0 {
+				return Message{}, fmt.Errorf("roon: invalid Request-Id %q", value)
+			}
+			message.RequestID = id
 		}
 	}
 	return message, nil

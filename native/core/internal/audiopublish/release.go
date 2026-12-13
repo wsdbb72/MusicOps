@@ -112,7 +112,7 @@ func Publish(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 		os.Remove(temp)
 		return Result{}, ErrConflict
 	}
-	if err := os.Rename(temp, dest); err != nil {
+	if err := renameFileWithRetry(temp, dest); err != nil {
 		os.Remove(temp)
 		return Result{}, err
 	}
@@ -213,6 +213,24 @@ func RollbackUnrecorded(engine *dataengine.Engine, requestID, path, digest strin
 		muts = append(muts, dataengine.Mutation{Key: pathKey, Delete: true})
 	}
 	_, err = engine.CompareAndSwap(conds, muts)
+	return err
+}
+
+var renameFile = os.Rename
+
+func renameFileWithRetry(oldPath, newPath string) error {
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		if err = renameFile(oldPath, newPath); err == nil {
+			return nil
+		}
+		if !errors.Is(err, os.ErrPermission) {
+			return err
+		}
+		if attempt < 4 {
+			time.Sleep(time.Duration(attempt+1) * 20 * time.Millisecond)
+		}
+	}
 	return err
 }
 

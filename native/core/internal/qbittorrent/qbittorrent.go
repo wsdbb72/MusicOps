@@ -481,7 +481,7 @@ func (c *Client) Login(ctx context.Context) error {
 		// failures. That is not a wrong password, and telling the user to
 		// check the password would send them in circles.
 		if strings.Contains(strings.ToLower(string(body)), "banned") {
-			return fmt.Errorf("%w: %s", ErrBanned, strings.TrimSpace(string(body)))
+			return fmt.Errorf("%w: %s", ErrBanned, truncateQBTErrorBody(body, 200))
 		}
 		return ErrAuthFailed
 	default:
@@ -502,6 +502,15 @@ func (c *Client) Login(ctx context.Context) error {
 	c.cookie = session
 	c.mu.Unlock()
 	return nil
+}
+
+func truncateQBTErrorBody(body []byte, maxRunes int) string {
+	text := strings.Join(strings.Fields(string(body)), " ")
+	runes := []rune(text)
+	if len(runes) <= maxRunes {
+		return text
+	}
+	return string(runes[:maxRunes]) + "..."
 }
 
 // Version fetches /api/v2/app/version and /api/v2/app/webapiVersion and

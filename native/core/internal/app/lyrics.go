@@ -154,8 +154,8 @@ func (a *App) lyricsAuthSaved(settings lyricsSettings) (bool, int) {
 	if a.vault == nil || settings.BaseURL == "" {
 		return false, 0
 	}
-	_, host, err := cleanURL(settings.BaseURL, true)
-	if err != nil {
+	host := lyricsServiceHost(settings.BaseURL)
+	if host == "" {
 		return false, 0
 	}
 	_, found, err := a.vault.Get(lyricsAuthRef, host)

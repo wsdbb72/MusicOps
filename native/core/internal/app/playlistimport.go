@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"unicode/utf8"
 )
@@ -204,14 +205,13 @@ func parseTablePlaylist(text string) ([]playlistTrack, string, error) {
 	if !comma {
 		reader.Comma = '\t'
 	}
-	rows, err := reader.ReadAll()
+	header, err := reader.Read()
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, "", errors.New("表格没有列名")
+		}
 		return nil, "", errors.New("表格无法解析，请检查引号与分隔符")
 	}
-	if len(rows) == 0 {
-		return nil, "", errors.New("表格没有列名")
-	}
-	header := rows[0]
 	if len(header) > 128 {
 		return nil, "", errors.New("表格列数过多")
 	}
@@ -242,7 +242,14 @@ func parseTablePlaylist(text string) ([]playlistTrack, string, error) {
 		return nil, "", errors.New("无法识别歌名列，请使用 title / 歌名 等明确列名")
 	}
 	tracks := []playlistTrack{}
-	for _, row := range rows[1:] {
+	for {
+		row, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, "", errors.New("表格无法解析，请检查引号与分隔符")
+		}
 		if len(row) > len(header) {
 			return nil, "", errors.New("表格行比列名多")
 		}

@@ -32,8 +32,19 @@ type openImportRequest struct {
 	Origin string `json:"origin"`
 }
 
+// openImportSem bounds concurrent import requests so parallel calls cannot
+// load multiple large audio files into memory simultaneously.
+var openImportSem = make(chan struct{}, 2)
+
 // openImport is POST /v1/open/library/import.
 func (a *App) openImport(w http.ResponseWriter, r *http.Request) {
+	select {
+	case openImportSem <- struct{}{}:
+		defer func() { <-openImportSem }()
+	case <-r.Context().Done():
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "IMPORT_BUSY", "written": false})
+		return
+	}
 	var body openImportRequest
 	if err := decode(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "written": false})
@@ -52,6 +63,10 @@ func (a *App) openImport(w http.ResponseWriter, r *http.Request) {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "code": "NOT_FOUND", "error": "源文件不存在", "written": false})
+		return
+	}
+	if limit := a.incomingAudioLimit(); limit > 0 && info.Size() > limit {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "code": "AUDIO_TOO_LARGE", "error": "源文件超过大小上限", "written": false})
 		return
 	}
 	incoming := a.workPath("incoming")

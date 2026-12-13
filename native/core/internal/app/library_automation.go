@@ -690,7 +690,8 @@ func (a *App) startLibraryAutomationRunWithSettings(reason string, settings libr
 			if recovered := recover(); recovered != nil {
 				runErr = fmt.Errorf("自动维护内部异常: %v", recovered)
 			}
-			if err := a.recordLibraryAutomationFinished(runErr); err != nil {
+			_, report := a.libraryAutomation.snapshot()
+			if err := a.recordLibraryAutomationFinishedWithBacklog(runErr, report.Backlog, report.RetryAfterSec, report.BlockedBy); err != nil {
 				a.libraryAutomation.addError(fmt.Errorf("保存自动维护完成时间失败: %w", err))
 			}
 			a.libraryAutomation.finish(runErr, "本轮自动维护由"+reason+"触发")

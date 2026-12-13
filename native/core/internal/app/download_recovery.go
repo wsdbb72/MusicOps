@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
@@ -57,7 +59,7 @@ func (a *App) recoverDownloadFailures(stop <-chan struct{}) (int, int) {
 			if err != nil || !tokenReviewFallbackUsable(job, plan) {
 				continue
 			}
-			requestID := "download-infra-fallback-" + job.ID
+			requestID := downloadFailureRecoveryRequestID(job.ID)
 			result, err := a.flows.Review(requestID, job.ID, workflow.ReviewDecision{Action: "retry"}, a.now().UnixNano())
 			if err == nil && result.Job != nil {
 				requeued++
@@ -68,4 +70,14 @@ func (a *App) recoverDownloadFailures(stop <-chan struct{}) (int, int) {
 		}
 		cursor = page.Next
 	}
+}
+
+func downloadFailureRecoveryRequestID(jobID string) string {
+	const prefix = "download-infra-fallback-"
+	const maxRequestIDLen = 128
+	if len(prefix)+len(jobID) <= maxRequestIDLen {
+		return prefix + jobID
+	}
+	sum := sha256.Sum256([]byte(jobID))
+	return prefix + hex.EncodeToString(sum[:16])
 }

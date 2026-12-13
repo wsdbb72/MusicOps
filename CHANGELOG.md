@@ -1,3 +1,10 @@
+MusicOps 1.0.76
+
+- 彻底清零静态审查 GitHub Issues **#9 ～ #19 全部 132 项 P3 问题**，完成独立全量代码审阅、四平台交叉编译与 27 个核心包全量单测验收：
+  - **CI / 工程与发布（#18）**：彻底修复 macOS Intel (`macos-15-intel`) `brew install ffmpeg` 从源码编译 100 分钟超时问题（改用 GitHub Releases 固定预编译 `ffmpeg-darwin-x64` / `ffprobe-darwin-x64` 二进制）；`docker-smoke` 改用粘滞位 `01777`、`token_reconcile` 兜底续跑 held 任务、同步 `docs/Docker部署.md` 与 `docs/运维与恢复说明.md`、清理废弃 `packaging/smoke_engines.py`。
+  - **HTTP / WebUI / 凭据与桌面（#9 / #10 / #19）**：`reviewWorkflowJobs` 流式分页、WebUI 轮询句柄去重与指数退避/分块提交/保留提示、回环 HTTP `lyricsAuthSaved` 对齐、Cookie 并发检查与 CAS 安全合并、Qobuz/Plex/Navidrome Vault 写失败回滚、Qobuz 跨主机重定向剥离认证头与并发内存上限、`netproxy` 大小写不敏感清洗与密码脱敏、桌面 `core-start.lock` 防双开与 64 KiB 有界 stderr 缓冲、CLI `--wait` 与超时溢出校验。
+  - **下载 / 曲库 / 歌单 / 刮削 / 媒体与迁移协议（#11 ～ #17）**：`audiorelease` 引用计数路径锁/流式摘要/`ErrMissing` 修复、`flactags.ReadFile` 改流式仅读元数据、`wavflac` 非 8 倍数位深与 Latin-1/UTF-8 编码与 RIFF 块解析、`lyrics_backfill` 纳入后台追踪与有界失败列表、CSV 流式行上限与毫秒时长上界、MusicBrainz 发行目录翻页、网易云媒体下载逐跳重定向白名单、`reviewai.Cache` FIFO 上限、`autoReviewAttempts` 实例隔离、`sqlitemigrate` 复用隔离库与空间预检、`taskrepo` 批量抢占与短退避、`tokenledger` 坏 hold 自愈与 1 MiB 行上限。
+
 MusicOps 1.0.75
 
 - 集中清零静态审查 GitHub Issues **#9 ～ #19 全部 P2 问题** 并完成独立全量代码审阅与四平台（Windows / Linux / macOS arm64 / macOS amd64）交叉编译验收：

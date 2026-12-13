@@ -109,13 +109,10 @@ type parsedFile struct {
 	audio      []byte // every byte after the metadata chain, verbatim
 }
 
-// ReadFile reads the tags of the FLAC file at path.
+// ReadFile reads the tags of the FLAC file at path without loading audio frames
+// or embedded artwork payloads into memory.
 func ReadFile(path string) (*Tags, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("flactags: read %s: %w", path, err)
-	}
-	return ReadBytes(data)
+	return ReadMetadata(path)
 }
 
 // ReadMetadata reads only the FLAC metadata block chain. PICTURE payloads are

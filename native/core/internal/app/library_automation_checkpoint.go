@@ -32,6 +32,7 @@ type libraryAutomationSchedule struct {
 	LastReindexNS    int64  `json:"last_reindex_ns"`
 	LastReindexRoot  string `json:"last_reindex_root,omitempty"`
 	RetryAfterNS     int64  `json:"retry_after_ns,omitempty"`
+	Backlog          bool   `json:"backlog,omitempty"`
 	LastReason       string `json:"last_reason,omitempty"`
 	LastStatus       string `json:"last_status,omitempty"`
 }
@@ -107,18 +108,37 @@ func (a *App) recordLibraryAutomationStarted(reason string) error {
 }
 
 func (a *App) recordLibraryAutomationFinished(runErr error) error {
+	return a.recordLibraryAutomationFinishedWithBacklog(runErr, false, 0, "")
+}
+
+func (a *App) recordLibraryAutomationFinishedWithBacklog(runErr error, backlog bool, retryAfterSec int, blockedBy string) error {
 	now := a.now().UnixNano()
 	return a.updateLibraryAutomationCheckpoint(func(checkpoint *libraryAutomationSchedule) {
 		checkpoint.LastFinishedNS = now
 		switch {
+		case runErr == nil && backlog:
+			// 持久化积压状态与下次续跑时间，避免进程重启后等待完整 6 小时周期。
+			retryDelay := time.Minute
+			if blockedBy != "" && retryDelay < libraryAutomationFailureRetry {
+				retryDelay = libraryAutomationFailureRetry
+			}
+			if retryAfterSec > int(retryDelay/time.Second) {
+				retryDelay = time.Duration(retryAfterSec) * time.Second
+			}
+			checkpoint.Backlog = true
+			checkpoint.LastStatus = "backlog"
+			checkpoint.RetryAfterNS = now + int64(retryDelay)
 		case runErr == nil:
+			checkpoint.Backlog = false
 			checkpoint.LastSuccessfulNS = now
 			checkpoint.LastStatus = "success"
 			checkpoint.RetryAfterNS = 0
 		case errors.Is(runErr, context.Canceled):
+			checkpoint.Backlog = backlog
 			checkpoint.LastStatus = "cancelled"
 			checkpoint.RetryAfterNS = 0
 		default:
+			checkpoint.Backlog = backlog
 			checkpoint.LastStatus = "failed"
 			checkpoint.RetryAfterNS = now + int64(libraryAutomationFailureRetry)
 		}

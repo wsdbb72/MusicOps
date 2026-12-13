@@ -103,6 +103,7 @@ func (l *Ledger) ReadAllowed(site string, now time.Time) (bool, string, int64) {
 	}
 	var hold readHold
 	var found bool
+	var corruptRaw []byte
 	err := l.engine.View(func(v *dataengine.View) error {
 		raw, ok, err := v.Get(limitKey(site))
 		if err != nil || !ok {
@@ -110,12 +111,21 @@ func (l *Ledger) ReadAllowed(site string, now time.Time) (bool, string, int64) {
 		}
 		found = true
 		if json.Unmarshal(raw, &hold) != nil {
-			return dataengine.ErrInvalidRequest
+			corruptRaw = append([]byte(nil), raw...)
+			return nil
 		}
 		return nil
 	})
 	if err != nil {
 		return false, "read_error", now.Add(time.Second).UnixNano()
+	}
+	if len(corruptRaw) > 0 {
+		// 损坏的 hold 记录用 CAS 删除以恢复该站点的后续读取，避免永久封死。
+		_, _ = l.engine.CompareAndSwap(
+			[]dataengine.Condition{{Key: limitKey(site), Value: corruptRaw}},
+			[]dataengine.Mutation{{Key: limitKey(site), Delete: true}},
+		)
+		return true, "", 0
 	}
 	if !found || now.UnixNano() >= hold.RecheckAtNS {
 		return true, "", 0

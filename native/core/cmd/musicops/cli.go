@@ -7,11 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/configmigrate"
 	"github.com/wsdbb72/MusicOps/native/core/internal/version"
@@ -96,7 +94,7 @@ func parseCLIFlags(cmd string, rest []string) (*cliFlags, error) {
 	if payload == nil {
 		return nil, fmt.Errorf("CLI_PAYLOAD_MUST_BE_OBJECT")
 	}
-	if math.IsNaN(*waitTimeout) || math.IsInf(*waitTimeout, 0) || *waitTimeout < 0 {
+	if _, err := parseTimeoutSeconds(*waitTimeout, true); err != nil {
 		return nil, fmt.Errorf("CLI_INVALID_WAIT_TIMEOUT")
 	}
 	return &cliFlags{
@@ -297,10 +295,11 @@ func runHealthcheck(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return printError(err)
 	}
-	if math.IsNaN(*timeout) || math.IsInf(*timeout, 0) || *timeout < 0 {
+	dur, err := parseTimeoutSeconds(*timeout, false)
+	if err != nil {
 		return printError(fmt.Errorf("CLI_INVALID_TIMEOUT"))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*timeout*float64(time.Second)))
+	ctx, cancel := context.WithTimeout(context.Background(), dur)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+*addr+"/healthz", nil)
 	if err != nil {

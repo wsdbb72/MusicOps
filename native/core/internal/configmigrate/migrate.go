@@ -175,7 +175,8 @@ func MaybeMigrate(profile string) (*Report, error) {
 	report.SourceSize = sourceInfo.Size()
 	report.SourceModTimeNS = sourceInfo.ModTime().UnixNano()
 	receiptPath := filepath.Join(abs, "state", "migration-report.json")
-	if raw, err := os.ReadFile(receiptPath); err == nil {
+	nativeDir := filepath.Join(abs, "state", "native")
+	if raw, err := os.ReadFile(receiptPath); err == nil && nativeStorePresent(nativeDir) {
 		var old Report
 		if err := json.Unmarshal(raw, &old); err == nil &&
 			old.ConfigVersion != 0 && old.MapperGeneration >= mapperGeneration &&
@@ -351,7 +352,7 @@ func readPythonConfig(source string) (*pythonConfig, error) {
 			return nil, err
 		}
 	}
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(copyPath)+"?mode=ro&_pragma=query_only(1)")
+	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(copyPath))
 	if err != nil {
 		return nil, err
 	}
@@ -549,4 +550,19 @@ func writeReceipt(path string, report *Report) error {
 		return err
 	}
 	return os.Rename(tmpName, path)
+}
+
+func nativeStorePresent(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) > 0
+}
+
+func sqliteReadOnlyDSN(path string) string {
+	// 对 URI 特殊字符转义，避免临时路径含 #/?/% 时 SQLite URI 解析失败。
+	escaped := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(filepath.ToSlash(path))
+	return "file:" + escaped + "?mode=ro&_pragma=query_only(1)"
 }

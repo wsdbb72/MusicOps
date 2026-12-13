@@ -3,6 +3,7 @@ package taskrepo
 import (
 	"encoding/json"
 	"math"
+	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 )
@@ -65,7 +66,14 @@ func (r *Repository) Claim(requestID, lane, owner string, nowNS int64) (Result, 
 	}
 	intent := struct{ Operation, Lane, Owner string }{"claim", lane, owner}
 	signature, _ := json.Marshal(intent)
-	for retry := 0; retry < 256; retry++ {
+	for retry := 0; retry < 32; retry++ {
+		if retry > 0 {
+			backoff := time.Duration(retry) * time.Millisecond
+			if backoff > 10*time.Millisecond {
+				backoff = 10 * time.Millisecond
+			}
+			time.Sleep(backoff)
+		}
 		var receipt *Receipt
 		err := r.engine.View(func(v *dataengine.View) error {
 			var err error
@@ -78,42 +86,56 @@ func (r *Repository) Claim(requestID, lane, owner string, nowNS int64) (Result, 
 		if receipt != nil {
 			return receipt.Result, receiptError(receipt.Code)
 		}
-		selected, found, err := r.nextClaimable(lane, nowNS)
+		candidates, err := r.nextClaimableBatch(lane, nowNS, 8)
 		if err != nil {
 			return Result{}, err
 		}
 		// Empty polling is not a durable command; do not grow a receipt per idle tick.
-		if !found {
+		if len(candidates) == 0 {
 			return Result{}, nil
 		}
 		// A raced candidate is retried without recording a rejected claim. Its
 		// intended entity is "next in this lane", rather than that stale candidate.
-		result, err := r.applyClaim(requestID, selected, intent, owner, nowNS)
-		if err == ErrStale {
+		allStale := true
+		for _, selected := range candidates {
+			result, err := r.applyClaim(requestID, selected, intent, owner, nowNS)
+			if err == ErrStale {
+				continue
+			}
+			allStale = false
+			return result, err
+		}
+		if allStale {
 			continue
 		}
-		return result, err
 	}
 	return Result{}, ErrStale
 }
 
-// nextClaimable reads queued tasks in lane order and returns the first task
-// whose persisted retry deadline has elapsed. Future retry tasks stay visible
-// to operators but never occupy a scheduler worker while they wait.
-func (r *Repository) nextClaimable(lane string, nowNS int64) (Task, bool, error) {
+// nextClaimableBatch reads queued tasks in lane order and returns up to limit
+// tasks whose persisted retry deadline has elapsed. Future retry tasks stay
+// visible to operators but never occupy a scheduler worker while they wait.
+func (r *Repository) nextClaimableBatch(lane string, nowNS int64, limit int) ([]Task, error) {
+	if limit <= 0 {
+		limit = 1
+	}
 	var after []byte
+	out := make([]Task, 0, limit)
 	for {
 		page, err := r.List(lane, "queued", after, 200)
 		if err != nil {
-			return Task{}, false, err
+			return nil, err
 		}
 		for _, task := range page.Tasks {
 			if task.NotBeforeNS <= nowNS {
-				return task, true, nil
+				out = append(out, task)
+				if len(out) >= limit {
+					return out, nil
+				}
 			}
 		}
 		if len(page.Next) == 0 {
-			return Task{}, false, nil
+			return out, nil
 		}
 		after = page.Next
 	}

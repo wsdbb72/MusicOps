@@ -392,8 +392,14 @@ func (a *App) neteaseURLFor(ctx context.Context, song *neteaseSong) (string, str
 	}
 	if outerURL, outerErr := a.neteaseOuterMediaURL(ctx, song.ID); outerErr == nil && outerURL != "" {
 		return outerURL, "mp3", nil
-	} else if outerErr != nil && (lastErr == nil || classifyNeteaseFailure(outerErr) != downloadpolicy.ClassNoResult) {
-		lastErr = outerErr
+	} else if outerErr != nil {
+		// 可重试/非无结果类错误（网络、限流、认证等）不能因为前面 JSON 接口返回过空响应而被吞掉。
+		if classifyNeteaseFailure(outerErr) != downloadpolicy.ClassNoResult {
+			return "", "", outerErr
+		}
+		if lastErr == nil {
+			lastErr = outerErr
+		}
 	}
 	if lastErr != nil && !sawResponse {
 		return "", "", lastErr
@@ -594,7 +600,7 @@ func (a *App) neteaseCoverBytes(ctx context.Context, song *neteaseSong) ([]byte,
 	}
 	request.Header.Set("Referer", "https://"+neteaseHost+"/")
 	request.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: a.neteaseMediaRedirectCheck}
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
@@ -631,6 +637,17 @@ func (a *App) neteaseMediaAllowed(raw string) bool {
 	return host == neteaseHost || strings.HasSuffix(host, ".music.126.net") || strings.HasSuffix(host, ".126.net")
 }
 
+// neteaseMediaRedirectCheck 逐跳校验封面/音频下载的重定向目标仍在网易云白名单域名下。
+func (a *App) neteaseMediaRedirectCheck(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("netease: 重定向次数过多")
+	}
+	if req == nil || req.URL == nil || !a.neteaseMediaAllowed(req.URL.String()) {
+		return errors.New("netease: 重定向目标不在网易云域名下")
+	}
+	return nil
+}
+
 // neteaseDownload reads the media file. The size is bounded and the caller
 // still checks the FLAC header before treating it as audio.
 func (a *App) neteaseDownload(ctx context.Context, mediaURL string) ([]byte, error) {
@@ -643,7 +660,7 @@ func (a *App) neteaseDownload(ctx context.Context, mediaURL string) ([]byte, err
 	}
 	request.Header.Set("Referer", "https://"+neteaseHost+"/")
 	request.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
-	client := &http.Client{Timeout: 90 * time.Second}
+	client := &http.Client{Timeout: 90 * time.Second, CheckRedirect: a.neteaseMediaRedirectCheck}
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
@@ -1001,8 +1018,9 @@ func neteaseRecoveryArtistAliases(values ...string) []string {
 		if len(runes) > 2 && strings.HasPrefix(lower, "dj") && unicode.Is(unicode.Han, runes[2]) {
 			add(strings.TrimSpace(string(runes[2:])))
 		}
-		if strings.HasSuffix(lower, "official") {
-			add(strings.TrimSpace(trimmed[:len(trimmed)-len("official")]))
+		const officialSuffixLen = len("official")
+		if len(runes) >= officialSuffixLen && strings.EqualFold(string(runes[len(runes)-officialSuffixLen:]), "official") {
+			add(strings.TrimSpace(string(runes[:len(runes)-officialSuffixLen])))
 		}
 	}
 	return out

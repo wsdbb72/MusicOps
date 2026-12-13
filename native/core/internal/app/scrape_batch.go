@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -191,6 +192,22 @@ type scrapeAlbumGroup struct {
 	entries       []scrapeEntry
 }
 
+func (a *App) scrapeDedupeKey(raw string) string {
+	key := filepath.Clean(raw)
+	if a != nil && a.engine != nil {
+		if full, err := a.resolveLibraryPath(raw); err == nil {
+			key = filepath.Clean(full)
+			if resolved, evalErr := filepath.EvalSymlinks(key); evalErr == nil {
+				key = filepath.Clean(resolved)
+			}
+		}
+	}
+	if runtime.GOOS == "windows" {
+		key = strings.ToLower(key)
+	}
+	return key
+}
+
 // scrapeLibrary is POST /v1/library/scrape.
 func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 	var body scrapeBatchRequest
@@ -202,10 +219,14 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 	seen := map[string]bool{}
 	for _, raw := range body.Paths {
 		raw = strings.TrimSpace(raw)
-		if raw == "" || seen[raw] {
+		if raw == "" {
 			continue
 		}
-		seen[raw] = true
+		dedupeKey := a.scrapeDedupeKey(raw)
+		if seen[dedupeKey] {
+			continue
+		}
+		seen[dedupeKey] = true
 		paths = append(paths, raw)
 	}
 	if len(paths) == 0 {

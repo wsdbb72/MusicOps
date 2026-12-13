@@ -38,8 +38,14 @@ const MaxAudioBytes = 320 << 20
 // MaxStagedAudioBytes is the separate ceiling for internal download staging.
 const MaxStagedAudioBytes = 320 << 20
 
+type releasePathLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
 var (
-	releasePathLocks sync.Map
+	releasePathLocksMu sync.Mutex
+	releasePathLocks   = map[string]*releasePathLockEntry{}
 	// Test seams. Production leaves both nil. They are assigned before a test
 	// starts its goroutines and cleared after they finish.
 	releaseAfterPathScan      func()
@@ -687,7 +693,10 @@ func Relocate(engine *dataengine.Engine, requestID, newPath string) error {
 	}
 	for _, key := range albumKeys {
 		keyRaw, ok, err := readRaw(engine, key)
-		if err != nil || !ok {
+		if err != nil {
+			return err
+		}
+		if !ok {
 			continue
 		}
 		var keyed record
@@ -756,18 +765,20 @@ func RefreshDigest(engine *dataengine.Engine, requestID string) (Result, error) 
 	if rec.State != "published" || !rec.Verified || !rec.LibraryPublished {
 		return Result{}, ErrConflict
 	}
-	body, err := os.ReadFile(rec.Path)
+	target, err := digestRegularFile(rec.Path)
 	if err != nil {
-		return Result{}, ErrMissing
+		if errors.Is(err, os.ErrNotExist) {
+			return Result{}, ErrMissing
+		}
+		return Result{}, err
 	}
-	sum := sha256.Sum256(body)
-	digest := hex.EncodeToString(sum[:])
-	if digest == rec.SHA256 {
+	if target.SHA256 == rec.SHA256 && rec.IndexedStat != nil &&
+		rec.IndexedStat.Size == target.IndexedStat.Size && rec.IndexedStat.ModifiedNS == target.IndexedStat.ModifiedNS {
 		return resultFrom(rec, true, false), nil
 	}
 	updated := rec
-	updated.SHA256 = digest
-	updated.IndexedStat = nil
+	updated.SHA256 = target.SHA256
+	updated.IndexedStat = &indexedStat{Size: target.IndexedStat.Size, ModifiedNS: target.IndexedStat.ModifiedNS}
 	encoded, err := json.Marshal(updated)
 	if err != nil {
 		return Result{}, err
@@ -780,7 +791,10 @@ func RefreshDigest(engine *dataengine.Engine, requestID string) (Result, error) 
 	}
 	for _, key := range albumKeys {
 		keyRaw, ok, err := readRaw(engine, key)
-		if err != nil || !ok {
+		if err != nil {
+			return Result{}, err
+		}
+		if !ok {
 			continue
 		}
 		var keyed record
@@ -1532,10 +1546,25 @@ func lockReleasePath(path string) func() {
 	}
 	// 统一按小写归一，避免 macOS APFS/HFS+ 或挂载的大小写不敏感卷上同一路径落到两把锁。
 	key = strings.ToLower(key)
-	value, _ := releasePathLocks.LoadOrStore(key, &sync.Mutex{})
-	mu := value.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	releasePathLocksMu.Lock()
+	entry := releasePathLocks[key]
+	if entry == nil {
+		entry = &releasePathLockEntry{}
+		releasePathLocks[key] = entry
+	}
+	entry.refs++
+	releasePathLocksMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		releasePathLocksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 && releasePathLocks[key] == entry {
+			delete(releasePathLocks, key)
+		}
+		releasePathLocksMu.Unlock()
+	}
 }
 
 func replacementPathMatches(authorized, dest string) bool {

@@ -511,19 +511,32 @@ func (a *App) savePlex(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}
+	var plexRef, plexHost, prevPlexVal string
+	var prevPlexFound, plexSecretUpdated bool
 	if body.Token != "" {
 		_, host, err := cleanURL(next.Plex.URL, false)
 		if err != nil || host == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "保存 Token 需要先填 Plex 地址"})
 			return
 		}
-		if _, err := a.vault.Set(vaultUserRef("plex", host), body.Token, host); err != nil {
+		plexRef = vaultUserRef("plex", host)
+		plexHost = host
+		prevPlexVal, prevPlexFound, _ = a.vault.Get(plexRef, plexHost)
+		if _, err := a.vault.Set(plexRef, body.Token, plexHost); err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
 		}
+		plexSecretUpdated = true
 	}
 	saved, err := a.saveServerSettings(next)
 	if err != nil {
+		if plexSecretUpdated {
+			if prevPlexFound {
+				_, _ = a.vault.Set(plexRef, prevPlexVal, plexHost)
+			} else {
+				_, _ = a.vault.Delete(plexRef)
+			}
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}
@@ -627,19 +640,32 @@ func (a *App) saveNavidrome(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}
+	var navRef, navHost, prevNavVal string
+	var prevNavFound, navSecretUpdated bool
 	if body.Password != "" {
 		_, host, err := cleanURL(next.Navidrome.URL, false)
 		if err != nil || host == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "保存密码需要先填 Navidrome 地址"})
 			return
 		}
-		if _, err := a.vault.Set(vaultUserRef("navidrome", host), body.Password, host); err != nil {
+		navRef = vaultUserRef("navidrome", host)
+		navHost = host
+		prevNavVal, prevNavFound, _ = a.vault.Get(navRef, navHost)
+		if _, err := a.vault.Set(navRef, body.Password, navHost); err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
 		}
+		navSecretUpdated = true
 	}
 	saved, err := a.saveServerSettings(next)
 	if err != nil {
+		if navSecretUpdated {
+			if prevNavFound {
+				_, _ = a.vault.Set(navRef, prevNavVal, navHost)
+			} else {
+				_, _ = a.vault.Delete(navRef)
+			}
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}

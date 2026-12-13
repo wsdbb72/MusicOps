@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/musicbrainz"
@@ -37,13 +38,31 @@ type genericAudioInfo struct {
 	TagWriteUnsupported bool
 }
 
+const (
+	defaultGenericProbeTimeout  = 30 * time.Second
+	defaultGenericFFmpegTimeout = 2 * time.Minute
+)
+
+// withDefaultFFmpegDeadline 为未携带 deadline 的调用附带默认超时，防止损坏音频导致子进程无限挂起。
+func withDefaultFFmpegDeadline(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		return context.WithTimeout(context.Background(), timeout)
+	}
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
 func probeGenericAudio(ctx context.Context, path string) (genericAudioInfo, error) {
 	info := genericAudioInfo{Path: path, Tags: map[string]string{}}
-	raw, err := hideChildWindow(exec.CommandContext(ctx, "ffprobe", "-v", "error",
+	probeCtx, cancel := withDefaultFFmpegDeadline(ctx, defaultGenericProbeTimeout)
+	defer cancel()
+	raw, err := hideChildWindow(exec.CommandContext(probeCtx, "ffprobe", "-v", "error",
 		"-show_entries", "stream=codec_name:format=duration:format_tags", "-of", "json", path)).Output()
 	if err != nil {
-		if ctx.Err() != nil {
-			return info, ctx.Err()
+		if probeCtx.Err() != nil {
+			return info, probeCtx.Err()
 		}
 		if strings.EqualFold(filepath.Ext(path), ".ape") {
 			metadata, fallbackErr := probeAPEAudio(path)
@@ -239,7 +258,9 @@ func writeGenericTags(ctx context.Context, path string, updates map[string][]str
 		args = append(args, "-id3v2_version", "3", "-write_id3v1", "1")
 	}
 	args = append(args, tempPath)
-	output, err := hideChildWindow(exec.CommandContext(ctx, "ffmpeg", args...)).CombinedOutput()
+	ffmpegCtx, cancel := withDefaultFFmpegDeadline(ctx, defaultGenericFFmpegTimeout)
+	defer cancel()
+	output, err := hideChildWindow(exec.CommandContext(ffmpegCtx, "ffmpeg", args...)).CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("ffmpeg: %w: %s", err, strings.TrimSpace(string(output)))
 	}
@@ -266,7 +287,9 @@ func writeGenericTags(ctx context.Context, path string, updates map[string][]str
 }
 
 func genericAudioHash(ctx context.Context, path string) (string, error) {
-	raw, err := hideChildWindow(exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", path, "-map", "0:a:0", "-f", "streamhash", "-hash", "sha256", "-")).Output()
+	hashCtx, cancel := withDefaultFFmpegDeadline(ctx, defaultGenericFFmpegTimeout)
+	defer cancel()
+	raw, err := hideChildWindow(exec.CommandContext(hashCtx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", path, "-map", "0:a:0", "-f", "streamhash", "-hash", "sha256", "-")).Output()
 	if err != nil {
 		return "", err
 	}

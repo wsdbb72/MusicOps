@@ -397,7 +397,9 @@ func engineIDField(raw any) string {
 	case string:
 		return textField(value)
 	case float64:
-		if value >= 0 && math.Trunc(value) == value && value <= math.MaxInt64 {
+		// float64(math.MaxInt64) 会舍入到 2^63，严格小于 2^63 才能保证 int64 转换不溢出成负数。
+		const maxExactInt64Float = float64(uint64(1) << 63)
+		if !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 && math.Trunc(value) == value && value < maxExactInt64Float {
 			return strconv.FormatInt(int64(value), 10)
 		}
 	case json.Number:

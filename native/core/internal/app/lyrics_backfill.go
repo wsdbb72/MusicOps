@@ -16,6 +16,8 @@ package app
 // running returns the running state instead of starting a competing walk.
 
 import (
+	"context"
+	"errors"
 	"io/fs"
 	"net/http"
 	"os"
@@ -30,21 +32,28 @@ import (
 
 // lyricsBackfillMaxFiles bounds one pass; a library larger than this is
 // processed by starting another pass.
-const lyricsBackfillMaxFiles = 200000
+const (
+	lyricsBackfillMaxFiles  = 200000
+	lyricsBackfillMaxFailed = 50
+	lyricsBackfillTimeout   = 30 * time.Minute
+)
 
 type lyricsBackfillReport struct {
-	Scanned  int      `json:"scanned"`
-	Renamed  int      `json:"renamed"`
-	Written  int      `json:"written"`
-	Kept     int      `json:"kept"`
-	Missing  int      `json:"missing"`
-	Skipped  int      `json:"skipped"`
-	DryRun   bool     `json:"dry_run"`
-	Failed   []string `json:"failed,omitempty"`
-	Changed  []string `json:"changed,omitempty"`
-	Started  string   `json:"started,omitempty"`
-	Finished string   `json:"finished,omitempty"`
-	Error    string   `json:"error,omitempty"`
+	Scanned     int      `json:"scanned"`
+	Renamed     int      `json:"renamed"`
+	Written     int      `json:"written"`
+	Kept        int      `json:"kept"`
+	Missing     int      `json:"missing"`
+	Skipped     int      `json:"skipped"`
+	DryRun      bool     `json:"dry_run"`
+	Truncated   bool     `json:"truncated,omitempty"`
+	Limit       int      `json:"limit,omitempty"`
+	FailedCount int      `json:"failed_count,omitempty"`
+	Failed      []string `json:"failed,omitempty"`
+	Changed     []string `json:"changed,omitempty"`
+	Started     string   `json:"started,omitempty"`
+	Finished    string   `json:"finished,omitempty"`
+	Error       string   `json:"error,omitempty"`
 }
 
 // lyricsBackfillRun is the single running (or last finished) pass.
@@ -61,6 +70,12 @@ func (run *lyricsBackfillRun) snapshot() (bool, lyricsBackfillReport) {
 	run.mu.Lock()
 	defer run.mu.Unlock()
 	report := run.report
+	if len(run.report.Failed) > 0 {
+		report.Failed = append([]string(nil), run.report.Failed...)
+	}
+	if len(run.report.Changed) > 0 {
+		report.Changed = append([]string(nil), run.report.Changed...)
+	}
 	if run.started.IsZero() {
 		report.Started = ""
 	} else {
@@ -71,8 +86,12 @@ func (run *lyricsBackfillRun) snapshot() (bool, lyricsBackfillReport) {
 
 // backfillLyricsSidecars walks the library and updates the shared report as it
 // goes, so the page can show progress instead of a request that never answers.
-func (a *App) backfillLyricsSidecars(root string, dryRun bool) {
+func (a *App) backfillLyricsSidecars(ctx context.Context, root string, dryRun bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	counted := 0
+	truncated := false
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
 		lyricsBackfill.mu.Lock()
@@ -82,6 +101,9 @@ func (a *App) backfillLyricsSidecars(root string, dryRun bool) {
 		return
 	}
 	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if walkErr != nil || entry.IsDir() {
 			return nil
 		}
@@ -91,6 +113,7 @@ func (a *App) backfillLyricsSidecars(root string, dryRun bool) {
 		}
 		counted++
 		if counted > lyricsBackfillMaxFiles {
+			truncated = true
 			return fs.SkipAll
 		}
 		standard := lrc.SidecarPath(path)
@@ -107,7 +130,7 @@ func (a *App) backfillLyricsSidecars(root string, dryRun bool) {
 				} else if renameErr := renameFileWithRetry(legacy, standard); renameErr != nil {
 					skipped = true
 					lyricsBackfill.mu.Lock()
-					lyricsBackfill.report.Failed = append(lyricsBackfill.report.Failed, legacy+": "+renameErr.Error())
+					lyricsBackfill.report.recordFailure(legacy + ": " + renameErr.Error())
 					lyricsBackfill.mu.Unlock()
 				} else {
 					renamed = true
@@ -128,7 +151,7 @@ func (a *App) backfillLyricsSidecars(root string, dryRun bool) {
 					if writeErr := writeLyricsSidecar(path, text); writeErr != nil {
 						skipped = true
 						lyricsBackfill.mu.Lock()
-						lyricsBackfill.report.Failed = append(lyricsBackfill.report.Failed, path+": "+writeErr.Error())
+						lyricsBackfill.report.recordFailure(path + ": " + writeErr.Error())
 						lyricsBackfill.mu.Unlock()
 					} else {
 						written = true
@@ -160,7 +183,11 @@ func (a *App) backfillLyricsSidecars(root string, dryRun bool) {
 	})
 	lyricsBackfill.mu.Lock()
 	lyricsBackfill.report.Finished = time.Now().Format(time.RFC3339)
-	if walkErr != nil {
+	if truncated {
+		lyricsBackfill.report.Truncated = true
+		lyricsBackfill.report.Limit = lyricsBackfillMaxFiles
+	}
+	if walkErr != nil && !errors.Is(walkErr, fs.SkipAll) {
 		lyricsBackfill.report.Error = walkErr.Error()
 	}
 	lyricsBackfill.mu.Unlock()
@@ -189,6 +216,13 @@ func (report *lyricsBackfillReport) remember(line string) {
 	}
 }
 
+func (report *lyricsBackfillReport) recordFailure(line string) {
+	report.FailedCount++
+	if len(report.Failed) < lyricsBackfillMaxFailed {
+		report.Failed = append(report.Failed, line)
+	}
+}
+
 // startLyricsBackfill is POST /v1/library/lyrics/backfill {dry_run}.
 func (a *App) startLyricsBackfill(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -201,6 +235,12 @@ func (a *App) startLyricsBackfill(w http.ResponseWriter, r *http.Request) {
 	lyricsBackfill.mu.Lock()
 	if lyricsBackfill.running {
 		report := lyricsBackfill.report
+		if len(lyricsBackfill.report.Failed) > 0 {
+			report.Failed = append([]string(nil), lyricsBackfill.report.Failed...)
+		}
+		if len(lyricsBackfill.report.Changed) > 0 {
+			report.Changed = append([]string(nil), lyricsBackfill.report.Changed...)
+		}
 		lyricsBackfill.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "running": true, "report": report, "note": "已经有一轮在跑"})
 		return
@@ -211,12 +251,30 @@ func (a *App) startLyricsBackfill(w http.ResponseWriter, r *http.Request) {
 	lyricsBackfill.mu.Unlock()
 
 	root := a.libraryDir()
-	go func() {
-		a.backfillLyricsSidecars(root, body.DryRun)
-		lyricsBackfill.mu.Lock()
-		lyricsBackfill.running = false
-		lyricsBackfill.mu.Unlock()
-	}()
+	a.mu.Lock()
+	stopCh := a.stopReconcile
+	a.mu.Unlock()
+	a.startBackground("lyrics_backfill", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), lyricsBackfillTimeout)
+		defer cancel()
+		if stopCh != nil {
+			done := make(chan struct{})
+			defer close(done)
+			go func() {
+				select {
+				case <-stopCh:
+					cancel()
+				case <-done:
+				}
+			}()
+		}
+		defer func() {
+			lyricsBackfill.mu.Lock()
+			lyricsBackfill.running = false
+			lyricsBackfill.mu.Unlock()
+		}()
+		a.backfillLyricsSidecars(ctx, root, body.DryRun)
+	})
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "running": true, "report": lyricsBackfillReport{DryRun: body.DryRun}})
 }
 

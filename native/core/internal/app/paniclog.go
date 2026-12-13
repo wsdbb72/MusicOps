@@ -31,6 +31,8 @@ func (a *App) recordPanic(value, stack string) {
 	if a == nil || a.Dir == "" {
 		return
 	}
+	a.panicLogMu.Lock()
+	defer a.panicLogMu.Unlock()
 	path := filepath.Join(a.Dir, "panic.log")
 	if info, err := os.Stat(path); err == nil && info.Size() > panicLogMaxBytes {
 		previous := path + ".previous"

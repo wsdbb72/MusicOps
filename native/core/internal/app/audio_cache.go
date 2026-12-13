@@ -429,6 +429,9 @@ func audioCacheUsageRoots(roots []string) (int64, error) {
 			}
 			info, err := entry.Info()
 			if err != nil {
+				if os.IsNotExist(err) {
+					return nil
+				}
 				return err
 			}
 			seen[key] = struct{}{}
@@ -589,6 +592,9 @@ func pruneStaleAudioCacheRootsWithCountProtected(roots []string, need int64, max
 			}
 			info, err := entry.Info()
 			if err != nil {
+				if os.IsNotExist(err) {
+					return nil
+				}
 				return err
 			}
 			if info.ModTime().After(now.Add(-maxAge)) || protect != nil && protect(path) {
@@ -716,11 +722,10 @@ func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, in
 	}
 	limit := audioCacheLimitBytes()
 	need := audioCacheReclaimNeed(used, limit)
+	// 释放全局音频缓存锁后再执行过期下载目录清理、已发布缓存回收与隔离区清理，
+	// 避免锁内发生远程 qBittorrent 访问、目录重试睡眠或 RemoveAll 阻塞其它写入。
+	unlock()
 	if need <= 0 {
-		// Quarantine is recoverable dedupe history, not active download cache.
-		// Release the global audio cache lock before running quarantine scans
-		// and ffprobe checks so concurrent audio writes are never blocked.
-		unlock()
 		quarantineBytes, quarantineFiles, quarantineErr := a.pruneSuccessfulQuarantineLocked(0, now, maxInt64)
 		return staleBytes + quarantineBytes, staleFiles + quarantineFiles, quarantineErr
 	}
@@ -744,14 +749,7 @@ func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, in
 		if err != nil {
 			return staleBytes + publishedBytes + downloadBytes, staleFiles + publishedFiles + downloadFiles, err
 		}
-		used, err = audioCacheUsageRoots(roots)
-		if err != nil {
-			return staleBytes + publishedBytes + downloadBytes, staleFiles + publishedFiles + downloadFiles, err
-		}
-		need = audioCacheReclaimNeed(used, limit)
 	}
-	// Release audioCacheMu before scanning quarantine receipts and running ffprobe.
-	unlock()
 	quarantineBytes, quarantineFiles, quarantineErr := a.pruneSuccessfulQuarantineLocked(0, now, maxInt64)
 	if err == nil {
 		err = quarantineErr
@@ -941,6 +939,9 @@ func (a *App) pruneExpiredDownloadCacheLocked(roots []string, maxAge time.Durati
 			latest := time.Time{}
 			walkErr := filepath.WalkDir(path, func(candidate string, file fs.DirEntry, walkErr error) error {
 				if walkErr != nil {
+					if os.IsNotExist(walkErr) {
+						return nil
+					}
 					return walkErr
 				}
 				if file.IsDir() {
@@ -951,6 +952,9 @@ func (a *App) pruneExpiredDownloadCacheLocked(roots []string, maxAge time.Durati
 				}
 				info, infoErr := file.Info()
 				if infoErr != nil {
+					if os.IsNotExist(infoErr) {
+						return nil
+					}
 					return infoErr
 				}
 				if !info.ModTime().Before(cutoff) {

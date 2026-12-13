@@ -368,7 +368,7 @@ type runningCore struct {
 	cmd    *exec.Cmd  // nil when attached to an already-running core
 	stdinW *os.File   // nil when attached; closing it asks the core to stop
 	exited chan error // fed once by the reaper goroutine; nil when attached
-	stderr bytes.Buffer
+	stderr boundedBuffer
 }
 
 // startCore launches a new core and waits up to 90s for its ready JSON and
@@ -439,8 +439,8 @@ func startCore(profile, coreBinary string, detached bool) (*runningCore, error) 
 			return nil, err
 		}
 		rc.stdinW = stdinW
-		// Stderr is captured for diagnostics through a writer the command owns.
-		cmd.Stderr = &teeWriter{buf: &rc.stderr}
+		// Stderr is captured for diagnostics through a bounded writer the command owns.
+		cmd.Stderr = &rc.stderr
 	}
 	closeStdin := func() {
 		if stdinW != nil {
@@ -734,6 +734,27 @@ func attachCore(profile string) (*runningCore, error) {
 	}, nil
 }
 
+func coreStartLockPath(profile string) string {
+	return filepath.Join(profile, "state", "core-start.lock")
+}
+
+// acquireCoreStartLock serializes concurrent core startups (e.g. desktop
+// Supervisor.Start racing with CLI EnsureCoreDetached) without blocking on the
+// long-lived desktop.lock held by a running desktop shell.
+func acquireCoreStartLock(profile string) (*os.File, error) {
+	deadline := time.Now().Add(readyTimeout)
+	for {
+		f, err := acquireDesktopLock(coreStartLockPath(profile))
+		if err == nil {
+			return f, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("timed out waiting for core startup lock: %w", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // EnsureCore attaches to the live core for profile when the rendezvous
 // files describe one, otherwise starts a new core. It performs a single
 // attach-or-start; continuous supervision is Supervisor's job.
@@ -741,6 +762,16 @@ func EnsureCore(profile, coreBinary string) (*CoreHandle, error) {
 	if err := ensureCoreDirs(profile); err != nil {
 		return nil, err
 	}
+	if rc, err := attachCore(profile); err != nil {
+		return nil, err
+	} else if rc != nil {
+		return rc.handle, nil
+	}
+	startLock, err := acquireCoreStartLock(profile)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseDesktopLock(startLock)
 	if rc, err := attachCore(profile); err != nil {
 		return nil, err
 	} else if rc != nil {
@@ -764,6 +795,16 @@ func EnsureCoreDetached(profile, coreBinary string) (*CoreHandle, error) {
 	if err := ensureCoreDirs(profile); err != nil {
 		return nil, err
 	}
+	if rc, err := attachCore(profile); err != nil {
+		return nil, err
+	} else if rc != nil {
+		return rc.handle, nil
+	}
+	startLock, err := acquireCoreStartLock(profile)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseDesktopLock(startLock)
 	if rc, err := attachCore(profile); err != nil {
 		return nil, err
 	} else if rc != nil {
@@ -855,10 +896,42 @@ func StopCore(profile string) error {
 	return nil
 }
 
-// teeWriter captures a child process's stderr into a buffer for diagnostics.
-type teeWriter struct{ buf *bytes.Buffer }
+const maxStderrBytes = 64 * 1024
 
-func (w *teeWriter) Write(p []byte) (int, error) { return w.buf.Write(p) }
+// boundedBuffer captures the most recent maxStderrBytes of a child process's
+// stderr safely across goroutines so long-lived cores cannot grow memory
+// without bound.
+type boundedBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(p) >= maxStderrBytes {
+		b.buf = append(b.buf[:0], p[len(p)-maxStderrBytes:]...)
+		return len(p), nil
+	}
+	if overflow := len(b.buf) + len(p) - maxStderrBytes; overflow > 0 {
+		copy(b.buf, b.buf[overflow:])
+		b.buf = b.buf[:len(b.buf)-overflow]
+	}
+	b.buf = append(b.buf, p...)
+	return len(p), nil
+}
+
+func (b *boundedBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.buf)
+}
+
+func (b *boundedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
+}
 
 // Supervisor owns one core for a profile: it starts (or attaches to) the
 // core, restarts it when it exits unexpectedly, writes the health file
@@ -937,18 +1010,26 @@ func (s *Supervisor) Start(ctx context.Context) error {
 
 	_ = os.Remove(stopFilePath(s.profile))
 
+	startLock, err := acquireCoreStartLock(s.profile)
+	if err != nil {
+		cleanupLock()
+		return err
+	}
 	rc, err := attachCore(s.profile)
 	if err != nil {
+		releaseDesktopLock(startLock)
 		cleanupLock()
 		return err
 	}
 	if rc == nil {
 		rc, err = startCore(s.profile, s.coreBinary, false)
 		if err != nil {
+			releaseDesktopLock(startLock)
 			cleanupLock()
 			return err
 		}
 	}
+	releaseDesktopLock(startLock)
 	s.mu.Lock()
 	s.current = rc
 	s.started = true
@@ -1126,6 +1207,7 @@ func (s *Supervisor) monitorLoop(ctx context.Context) {
 			s.current = next
 			s.restarts = append(s.restarts, time.Now())
 			s.total++
+			s.lastErr = ""
 			s.mu.Unlock()
 			appendLifecycle(s.profile, "core_restarted", map[string]any{"pid": next.handle.PID, "url": next.handle.URL})
 			break

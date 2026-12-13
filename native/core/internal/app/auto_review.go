@@ -122,7 +122,7 @@ func (a *App) autoReviewPass(ctx context.Context) autoReviewStats {
 		}
 		// 防止同一任务在多次自动 AI 核对后仍反复回退到 needs_review 造成无限死循环
 		if a.autoReviewAttemptCount(job.ID) >= autoReviewMaxAttempts {
-			requestID := "auto-loop-skip-" + job.ID + "-" + strconv.FormatInt(a.now().UnixNano(), 10)
+			requestID := boundedReviewRequestID("auto-loop-skip-" + job.ID + "-" + strconv.FormatInt(a.now().UnixNano(), 10))
 			result, skipErr := a.flows.Review(requestID, job.ID, workflow.ReviewDecision{Action: "skip"}, a.now().UnixNano())
 			if skipErr == nil && result.Job != nil && result.Job.Stage == "skipped" {
 				stats.Settled++
@@ -154,7 +154,7 @@ func (a *App) autoReviewPass(ctx context.Context) autoReviewStats {
 				a.setAutoReviewCooldown(job.ID, a.now())
 			}
 		} else if autoReviewNoMatch(code, body) {
-			requestID := "auto-skip-" + job.ID + "-" + strconv.FormatInt(a.now().UnixNano(), 10)
+			requestID := boundedReviewRequestID("auto-skip-" + job.ID + "-" + strconv.FormatInt(a.now().UnixNano(), 10))
 			result, skipErr := a.flows.Review(requestID, job.ID, workflow.ReviewDecision{Action: "skip"}, a.now().UnixNano())
 			if skipErr == nil && result.Job != nil && result.Job.Stage == "skipped" {
 				stats.Settled++
@@ -243,25 +243,26 @@ func (a *App) setAutoReviewCooldown(id string, now time.Time) {
 	a.autoReviewRetryAt[id] = now.Add(autoReviewCooldown)
 }
 
-var autoReviewAttempts = map[string]int{}
-
 func (a *App) autoReviewAttemptCount(id string) int {
 	a.autoReviewMu.Lock()
 	defer a.autoReviewMu.Unlock()
-	return autoReviewAttempts[id]
+	return a.autoReviewAttempts[id]
 }
 
 func (a *App) bumpAutoReviewAttempt(id string) {
 	a.autoReviewMu.Lock()
 	defer a.autoReviewMu.Unlock()
-	autoReviewAttempts[id]++
+	if a.autoReviewAttempts == nil {
+		a.autoReviewAttempts = map[string]int{}
+	}
+	a.autoReviewAttempts[id]++
 }
 
 func (a *App) clearAutoReviewCooldown(id string) {
 	a.autoReviewMu.Lock()
 	defer a.autoReviewMu.Unlock()
 	delete(a.autoReviewRetryAt, id)
-	delete(autoReviewAttempts, id)
+	delete(a.autoReviewAttempts, id)
 }
 
 func (a *App) setAutoReviewRuntime(update func(*autoReviewRuntime)) {

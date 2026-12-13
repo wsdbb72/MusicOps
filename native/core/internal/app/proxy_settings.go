@@ -113,17 +113,21 @@ func (a *App) saveOutboundProxy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "代理地址无效：" + err.Error()})
 		return
 	}
+	a.proxySaveMu.Lock()
 	settings, err := a.saveOutboundProxySettings(outboundProxySettings{URL: normalized})
 	if err != nil {
+		a.proxySaveMu.Unlock()
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE", "error": "出站代理设置无法保存"})
 		return
 	}
 	if _, err = netproxy.Configure(normalized); err != nil {
 		a.setProxyConfigError(err)
+		a.proxySaveMu.Unlock()
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "PROXY_APPLY_FAILED", "error": err.Error()})
 		return
 	}
 	a.setProxyConfigError(nil)
+	a.proxySaveMu.Unlock()
 	// The downloader inherited its environment when it started. Retire it only
 	// when idle; an in-flight request completes before the child is rebuilt.
 	// FlareSolverr receives the proxy per target request, so switching it does

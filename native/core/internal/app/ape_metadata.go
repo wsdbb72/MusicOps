@@ -147,9 +147,7 @@ func readAPEv2Tags(reader io.ReaderAt, fileSize int64) (map[string]string, error
 			continue
 		}
 		text := strings.TrimSpace(strings.ToValidUTF8(string(value), "\uFFFD"))
-		if len(text) > 4096 {
-			text = text[:4096]
-		}
+		text = truncateUTF8Bytes(text, 4096)
 		if text != "" {
 			tags[key] = text
 		}

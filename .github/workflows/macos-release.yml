@@ -55,7 +55,7 @@ jobs:
           - runner: macos-15-intel
             arch: amd64
             python_arch: x64
-            timeout: 150
+            timeout: 60
     env:
       PYTHONIOENCODING: utf-8
       MACOSX_DEPLOYMENT_TARGET: '15.0'
@@ -82,19 +82,27 @@ jobs:
           key: homebrew-downloads-${{ runner.arch }}-${{ runner.os }}-ffmpeg-v1
       - name: Install ffmpeg for transcode smoke tests
         shell: bash
-        # The Intel runner builds ffmpeg and its dependencies from source
-        # because Homebrew no longer publishes bottles for that platform.
-        timeout-minutes: 100
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
             echo "ffmpeg already available: $(ffmpeg -version | head -1)"
             exit 0
           fi
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          export HOMEBREW_NO_INSTALL_CLEANUP=1
-          export HOMEBREW_NO_ENV_HINTS=1
-          brew install ffmpeg
+          if [ "${{ matrix.arch }}" = "amd64" ]; then
+            # Homebrew no longer publishes Intel x86_64 bottles (from-source build exceeds 100m);
+            # install pinned static darwin-x64 binaries directly from GitHub Releases.
+            mkdir -p /usr/local/bin
+            curl -fsSL -o /usr/local/bin/ffmpeg https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-x64
+            curl -fsSL -o /usr/local/bin/ffprobe https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-x64
+            chmod +x /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
+            xattr -dr com.apple.quarantine /usr/local/bin/ffmpeg /usr/local/bin/ffprobe 2>/dev/null || true
+          else
+            export HOMEBREW_NO_AUTO_UPDATE=1
+            export HOMEBREW_NO_INSTALL_CLEANUP=1
+            export HOMEBREW_NO_ENV_HINTS=1
+            brew install ffmpeg
+          fi
           command -v ffmpeg
           command -v ffprobe
           ffmpeg -version | head -1

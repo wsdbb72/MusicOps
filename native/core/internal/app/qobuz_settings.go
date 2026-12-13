@@ -169,7 +169,10 @@ func (a *App) saveQobuzSettings(w http.ResponseWriter, r *http.Request) {
 		creds.Password = *body.Password
 		secretUpdated = true
 	}
+	var prevVaultVal string
+	var prevVaultFound bool
 	if secretUpdated {
+		prevVaultVal, prevVaultFound, _ = a.vault.Get(qobuzStreamingRef, qobuzHost)
 		encoded, err := json.Marshal(creds)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
@@ -188,6 +191,13 @@ func (a *App) saveQobuzSettings(w http.ResponseWriter, r *http.Request) {
 		settings.Enabled = true
 	}
 	if err := a.saveQobuzSettingsRecord(settings); err != nil {
+		if secretUpdated {
+			if prevVaultFound {
+				_, _ = a.vault.Set(qobuzStreamingRef, prevVaultVal, qobuzHost)
+			} else {
+				_, _ = a.vault.Delete(qobuzStreamingRef)
+			}
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}

@@ -194,7 +194,7 @@ func importSource(engine *dataengine.Engine, source string, stopAfter int) (Repo
 	if err = deleteKey(engine, []byte("archive/meta/cursor")); err != nil {
 		return Report{}, err
 	}
-	report, err := verify(engine, source, state)
+	report, err := verifyWithDB(engine, source, state, db)
 	if err != nil {
 		return Report{}, err
 	}
@@ -233,6 +233,21 @@ func verify(engine *dataengine.Engine, source string, expected manifest) (Report
 		return Report{}, err
 	}
 	defer db.Close()
+	return verifyOpened(engine, expected, db)
+}
+
+func verifyWithDB(engine *dataengine.Engine, source string, expected manifest, db *sql.DB) (Report, error) {
+	sum, err := fingerprint(source)
+	if err != nil {
+		return Report{}, err
+	}
+	if sum.sum != expected.SourceSHA256 {
+		return Report{}, ErrSourceChanged
+	}
+	return verifyOpened(engine, expected, db)
+}
+
+func verifyOpened(engine *dataengine.Engine, expected manifest, db *sql.DB) (Report, error) {
 	version, err := userVersion(db)
 	if err != nil {
 		return Report{}, err
@@ -394,11 +409,28 @@ func fingerprint(path string) (fileSum, error) {
 }
 
 func isolate(source string) (string, func(), error) {
+	var totalBytes int64
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		info, err := os.Lstat(source + suffix)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && suffix != "" {
+				continue
+			}
+			return "", nil, err
+		}
+		if info.Size() > 0 {
+			totalBytes += info.Size()
+		}
+	}
 	dir, err := os.MkdirTemp("", "musicops-sqlite-")
 	if err != nil {
 		return "", nil, err
 	}
 	cleanup := func() { os.RemoveAll(dir) }
+	if err := checkTempDiskSpace(dir, totalBytes); err != nil {
+		cleanup()
+		return "", nil, err
+	}
 	dest := filepath.Join(dir, "source.sqlite")
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if _, err = os.Lstat(source + suffix); err != nil {

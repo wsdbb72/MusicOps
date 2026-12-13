@@ -15,6 +15,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -224,7 +225,7 @@ func (a *App) libraryTags(w http.ResponseWriter, r *http.Request) {
 	}
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".flac":
-		tags, err := flactags.ReadFile(path)
+		tags, err := flactags.ReadMetadata(path)
 		if err != nil {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "code": "TAG_READ_FAILED", "error": err.Error()})
 			return
@@ -331,7 +332,7 @@ func (a *App) saveLibraryTags(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusUnprocessableEntity, "TAG_WRITE_FAILED", err)
 		return
 	}
-	tags, err := flactags.ReadFile(path)
+	tags, err := flactags.ReadMetadata(path)
 	if err != nil {
 		fail(http.StatusInternalServerError, "TAG_READ_FAILED", err)
 		return
@@ -633,7 +634,7 @@ func (a *App) libraryLyrics(w http.ResponseWriter, r *http.Request) {
 	var embedded any
 	embeddedNote := ""
 	if strings.EqualFold(filepath.Ext(path), ".flac") {
-		if tags, err := flactags.ReadFile(path); err == nil && strings.TrimSpace(tags.Lyrics) != "" {
+		if tags, err := flactags.ReadMetadata(path); err == nil && strings.TrimSpace(tags.Lyrics) != "" {
 			view, err := lyricView(tags.Lyrics)
 			if err == nil {
 				embedded = view
@@ -779,7 +780,7 @@ func writeSidecarOverwrite(audioPath, text string) error {
 func streamInfoFor(path, format string) (sampleRate uint32, channels int, bits int, err error) {
 	switch strings.ToLower(format) {
 	case "flac":
-		tags, err := flactags.ReadFile(path)
+		tags, err := flactags.ReadMetadata(path)
 		if err != nil {
 			return 0, 0, 0, err
 		}
@@ -791,24 +792,59 @@ func streamInfoFor(path, format string) (sampleRate uint32, channels int, bits i
 	}
 }
 
-// wavStreamInfo parses the fmt chunk of a PCM WAV header.
+// wavStreamInfo parses the fmt chunk of a WAV file by walking RIFF chunks so
+// leading metadata chunks (JUNK, bext, LIST, etc.) do not shift offsets.
 func wavStreamInfo(path string) (uint32, int, int, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return 0, 0, 0, err
 	}
 	defer file.Close()
-	header := make([]byte, 44)
-	if _, err := io.ReadFull(file, header); err != nil {
+	stat, err := file.Stat()
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	fileSize := stat.Size()
+	var riff [12]byte
+	if _, err := io.ReadFull(file, riff[:]); err != nil {
 		return 0, 0, 0, errors.New("file too short for a WAV header")
 	}
-	if string(header[0:4]) != "RIFF" || string(header[8:12]) != "WAVE" {
+	if string(riff[0:4]) != "RIFF" || string(riff[8:12]) != "WAVE" {
 		return 0, 0, 0, errors.New("not a WAV file")
 	}
-	rate := uint32(header[24]) | uint32(header[25])<<8 | uint32(header[26])<<16 | uint32(header[27])<<24
-	channels := int(uint16(header[22]) | uint16(header[23])<<8)
-	bits := int(uint16(header[34]) | uint16(header[35])<<8)
-	return rate, channels, bits, nil
+	offset := int64(12)
+	for offset+8 <= fileSize {
+		var chunkHeader [8]byte
+		if _, err := file.ReadAt(chunkHeader[:], offset); err != nil {
+			return 0, 0, 0, errors.New("incomplete WAV chunk header")
+		}
+		chunkID := string(chunkHeader[0:4])
+		chunkSize := int64(binary.LittleEndian.Uint32(chunkHeader[4:8]))
+		dataStart := offset + 8
+		if dataStart+chunkSize > fileSize {
+			return 0, 0, 0, errors.New("truncated WAV chunk")
+		}
+		if chunkID == "fmt " {
+			if chunkSize < 16 {
+				return 0, 0, 0, errors.New("WAV fmt chunk too short")
+			}
+			var fmtBuf [16]byte
+			if _, err := file.ReadAt(fmtBuf[:], dataStart); err != nil {
+				return 0, 0, 0, errors.New("incomplete WAV fmt chunk")
+			}
+			channels := int(binary.LittleEndian.Uint16(fmtBuf[2:4]))
+			rate := binary.LittleEndian.Uint32(fmtBuf[4:8])
+			bits := int(binary.LittleEndian.Uint16(fmtBuf[14:16]))
+			return rate, channels, bits, nil
+		}
+		// RIFF chunks are padded to even byte boundaries.
+		next := dataStart + chunkSize + (chunkSize & 1)
+		if next <= offset {
+			return 0, 0, 0, errors.New("invalid WAV chunk offset")
+		}
+		offset = next
+	}
+	return 0, 0, 0, errors.New("WAV fmt chunk not found")
 }
 
 // pcmFingerprint decodes one audio file to raw s16le PCM at 44.1 kHz

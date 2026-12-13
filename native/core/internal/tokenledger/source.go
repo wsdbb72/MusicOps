@@ -39,10 +39,15 @@ func NewFileSpendSource(path string) *FileSpendSource {
 	return &FileSpendSource{Path: path}
 }
 
+const maxSpendLineBytes = 1 << 20
+
 // Spend returns the first proof in the file whose request id matches.
 func (s *FileSpendSource) Spend(ctx context.Context, site, requestID string) (SpendProof, bool, error) {
 	if s == nil || s.Path == "" || requestID == "" {
 		return SpendProof{}, false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return SpendProof{}, false, err
 	}
 	file, err := os.Open(s.Path)
 	if err != nil {
@@ -52,24 +57,54 @@ func (s *FileSpendSource) Spend(ctx context.Context, site, requestID string) (Sp
 		return SpendProof{}, false, err
 	}
 	defer file.Close()
+	// 监听上下文取消并关闭文件句柄，避免慢速设备或管道读取永久阻塞。
+	stopCancel := context.AfterFunc(ctx, func() { _ = file.Close() })
+	defer stopCancel()
+
 	reader := bufio.NewReader(file)
+	var buf []byte
 	for {
-		select {
-		case <-ctx.Done():
-			return SpendProof{}, false, ctx.Err()
-		default:
+		if err := ctx.Err(); err != nil {
+			return SpendProof{}, false, err
 		}
-		line, err := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			if proof, class := ParseSpend(line); class == "" && proof.RequestID == requestID {
-				return proof, true, nil
+		buf = buf[:0]
+		oversized := false
+		for {
+			chunk, err := reader.ReadSlice('\n')
+			if len(chunk) > 0 && !oversized {
+				if len(buf)+len(chunk) > maxSpendLineBytes {
+					oversized = true
+					buf = buf[:0]
+				} else {
+					buf = append(buf, chunk...)
+				}
 			}
-		}
-		if err != nil {
+			if err == nil {
+				break
+			}
+			if errors.Is(err, bufio.ErrBufferFull) {
+				if err := ctx.Err(); err != nil {
+					return SpendProof{}, false, err
+				}
+				continue
+			}
 			if errors.Is(err, io.EOF) {
+				if !oversized && len(buf) > 0 {
+					if proof, class := ParseSpend(buf); class == "" && proof.RequestID == requestID {
+						return proof, true, nil
+					}
+				}
 				return SpendProof{}, false, nil
 			}
+			if ctx.Err() != nil {
+				return SpendProof{}, false, ctx.Err()
+			}
 			return SpendProof{}, false, err
+		}
+		if !oversized && len(buf) > 0 {
+			if proof, class := ParseSpend(buf); class == "" && proof.RequestID == requestID {
+				return proof, true, nil
+			}
 		}
 	}
 }

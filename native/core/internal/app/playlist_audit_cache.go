@@ -182,11 +182,12 @@ func (a *App) savePlaylistAuditCacheEntry(root, jobID string, entry playlistAudi
 	if len(entryRaw) > playlistAuditMaxEntrySize {
 		return nil
 	}
-	a.playlistAuditMu.Lock()
-	defer a.playlistAuditMu.Unlock()
+	// 独立写入单条缓存与异步淘汰旧条目都在锁外完成，锁内只更新轻量索引文档。
 	if err := a.casSaveJSON(playlistAuditEntryKey(jobID), entryRaw); err != nil {
 		return err
 	}
+	var evicted []string
+	a.playlistAuditMu.Lock()
 	idx := a.loadPlaylistAuditIndex(root)
 	if idx.Entries == nil {
 		idx.Entries = map[string]int64{}
@@ -198,7 +199,6 @@ func (a *App) savePlaylistAuditCacheEntry(root, jobID string, entry playlistAudi
 		at int64
 	}
 	stale := make([]staleEntry, 0, len(idx.Entries))
-	var evicted []string
 	for id, checkedNS := range idx.Entries {
 		if checkedNS < cutoff {
 			delete(idx.Entries, id)
@@ -216,9 +216,12 @@ func (a *App) savePlaylistAuditCacheEntry(root, jobID string, entry playlistAudi
 	}
 	idxRaw, err := json.Marshal(idx)
 	if err != nil {
+		a.playlistAuditMu.Unlock()
 		return err
 	}
-	if err := a.casSaveJSON(playlistAuditIndexKey, idxRaw); err != nil {
+	err = a.casSaveJSON(playlistAuditIndexKey, idxRaw)
+	a.playlistAuditMu.Unlock()
+	if err != nil {
 		return err
 	}
 	if a.engine != nil && len(evicted) > 0 {

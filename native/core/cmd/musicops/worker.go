@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -155,6 +156,31 @@ func runMappedWorker(ctx context.Context, cmd, profile string, flags *cliFlags) 
 	if err != nil {
 		return printError(err), true
 	}
+	if flags.wait {
+		if jobID := extractJobID(raw); jobID != "" {
+			return waitAndPrint(ctx, client, jobID, flags, raw), true
+		}
+	}
 	printRawJSON(raw)
-	return 0, true
+	return exitCodeForState(extractState(raw)), true
+}
+
+func extractJobID(raw json.RawMessage) string {
+	var doc struct {
+		ID    string `json:"id"`
+		JobID string `json:"job_id"`
+		Job   *struct {
+			ID string `json:"id"`
+		} `json:"job"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return ""
+	}
+	if doc.Job != nil && strings.TrimSpace(doc.Job.ID) != "" {
+		return strings.TrimSpace(doc.Job.ID)
+	}
+	if strings.TrimSpace(doc.JobID) != "" {
+		return strings.TrimSpace(doc.JobID)
+	}
+	return strings.TrimSpace(doc.ID)
 }

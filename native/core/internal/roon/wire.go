@@ -173,6 +173,8 @@ func statusError(service string, message Message) error {
 	return fmt.Errorf("roon: %s 返回 %s", service, message.Status)
 }
 
+const roonWriteTimeout = 10 * time.Second
+
 // send writes one request frame. Headers follow the order the reference
 // implementation uses: Content-Length before Content-Type.
 func (c *Client) send(id int, service, body string) error {
@@ -182,6 +184,8 @@ func (c *Client) send(id int, service, body string) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(roonWriteTimeout))
+	defer func() { _ = c.conn.SetWriteDeadline(time.Time{}) }()
 	return c.conn.WriteMessage(websocket.BinaryMessage, []byte(header+"\n"+body))
 }
 
@@ -193,6 +197,8 @@ func (c *Client) reply(requestID int, status, body string) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(roonWriteTimeout))
+	defer func() { _ = c.conn.SetWriteDeadline(time.Time{}) }()
 	return c.conn.WriteMessage(websocket.BinaryMessage, []byte(header+"\n"+body))
 }
 

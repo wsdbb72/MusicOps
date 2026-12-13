@@ -23,7 +23,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -607,6 +609,28 @@ func coreProcessName(base string) bool {
 	return strings.HasPrefix(strings.ToLower(base), "musicops")
 }
 
+// validCoreLoopbackURL verifies that a core.json URL points strictly to a
+// local loopback HTTP endpoint without userinfo, preventing the core password
+// from ever being sent to an arbitrary host.
+func validCoreLoopbackURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "http" || parsed.User != nil || parsed.Host == "" {
+		return false
+	}
+	if parsed.Path != "" && parsed.Path != "/" {
+		return false
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // attachCore tries to attach to the core described by the rendezvous files.
 // It returns (nil, nil) when no rendezvous exists or the recorded process
 // is gone. A live process that cannot be authenticated is an error: starting
@@ -646,6 +670,9 @@ func attachCore(profile string) (*runningCore, error) {
 	password := string(plain)
 	if password == "" {
 		return nil, fmt.Errorf("core process %d is running but its password cannot be read", rec.PID)
+	}
+	if !validCoreLoopbackURL(rec.URL) {
+		return nil, fmt.Errorf("core.json contains a non-loopback URL: %q", rec.URL)
 	}
 	if !probeHealth(rec.URL, password) {
 		return nil, fmt.Errorf("core process %d is running but does not answer %s/healthz", rec.PID, rec.URL)
@@ -713,6 +740,9 @@ func CoreStatus(profile string) (CoreStatusInfo, error) {
 	}
 	if !pidAlive(rec.PID) {
 		return CoreStatusInfo{PID: rec.PID, URL: rec.URL, StartedAtUnix: rec.StartedAtUnix}, nil
+	}
+	if !validCoreLoopbackURL(rec.URL) {
+		return CoreStatusInfo{PID: rec.PID, URL: rec.URL, StartedAtUnix: rec.StartedAtUnix}, fmt.Errorf("core.json contains a non-loopback URL: %q", rec.URL)
 	}
 	// /healthz needs no credentials; a live core answers 200.
 	client := &http.Client{Timeout: 5 * time.Second}

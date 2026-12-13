@@ -95,11 +95,13 @@ func (r *Repository) CreateFollowup(requestID string, spec Spec, payload []byte,
 	if err != nil {
 		return Result{}, err
 	}
+	intentSpec := spec
+	intentSpec.CreatedNS = 0
 	intent := struct {
 		Operation, Workflow, Hash string
 		Spec                      Spec
 		Extra                     []byte
-	}{"workflow_followup", workflowJobID, hash, spec, extra}
+	}{"workflow_followup", workflowJobID, hash, intentSpec, extra}
 	return r.apply(requestID, spec.ID, intent, func(v *dataengine.View, old *Task) (*Task, []dataengine.Mutation, error) {
 		if old != nil {
 			return old, nil, nil

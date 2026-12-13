@@ -187,7 +187,9 @@ func (a *App) saveCookie(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": err.Error()})
 		return
 	}
-	revision, err := a.vault.Set(cookieRef(body.Site), encoded, host)
+	ref := cookieRef(body.Site)
+	prevValue, prevFound, _ := a.vault.Get(ref, host)
+	revision, err := a.vault.Set(ref, encoded, host)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
@@ -195,6 +197,11 @@ func (a *App) saveCookie(w http.ResponseWriter, r *http.Request) {
 	settings.Sites[body.Site] = cookieSiteState{Saved: true, Revision: revision, UpdatedNS: a.now().UnixNano()}
 	saved, err := a.saveCookieSettings(settings)
 	if err != nil {
+		if prevFound {
+			_, _ = a.vault.Set(ref, prevValue, host)
+		} else {
+			_, _ = a.vault.Delete(ref)
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}

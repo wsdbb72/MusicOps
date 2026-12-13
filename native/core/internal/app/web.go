@@ -78,7 +78,7 @@ const appJS = `(function () {
     if (!job) return 0;
     return Number(job.retry_after_ns || (job.root_status && job.root_status.retry_after_ns) || 0);
   }
-  function retryPending(job) { return retryAt(job) > Date.now(); }
+  function retryPending(job) { return retryAt(job) > Date.now() * 1000000; }
   function retryLabel(value) {
     var when = new Date(Number(value) / 1000000);
     return isNaN(when.getTime()) ? "等待重试" : "等待至 " + when.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
@@ -269,7 +269,7 @@ const appJS = `(function () {
   }
   function executionLabel(state, paused, retryAfterNS) {
     if (paused) return "已暂停";
-    if (Number(retryAfterNS || 0) > Date.now()) return retryLabel(retryAfterNS);
+    if (Number(retryAfterNS || 0) > Date.now() * 1000000) return retryLabel(retryAfterNS);
     return ({queued:"排队中", running:"运行中", paused:"已暂停", failed:"已失败", cancelled:"已取消", blocked:"待核对", recovery_required:"已中断", completed:"已完成"})[state] || "";
   }
   function reviewJobIDs(job) {
@@ -370,7 +370,7 @@ const appJS = `(function () {
           if (eligible.length) {
             eligible.forEach(function(id) { ids.add(id); });
           } else {
-            var jid = job.job_id || job.root_id || "";
+            var jid = job.job_id || "";
             if (jid) skipOnlyIds.add(jid);
           }
         });
@@ -383,8 +383,20 @@ const appJS = `(function () {
       for (var sid of skipOnlyIds) {
         try {
           var sr = await fetch("/v1/jobs/" + encodeURIComponent(sid) + "/review", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({action:"skip"})});
-          if (sr.ok) settled++;
-        } catch (e) {}
+          var sbody = await sr.json().catch(function() { return {}; });
+          if (sr.ok && sbody && sbody.ok) {
+            if (sbody.held || sbody.stage === "needs_review") held++;
+            else if (sbody.stage === "skipped") settled++;
+            else submitted++;
+          } else {
+            failed++;
+            var sreason = (sbody && sbody.code) || ("HTTP " + sr.status);
+            failures[sreason] = (failures[sreason] || 0) + 1;
+          }
+        } catch (e) {
+          failed++;
+          failures["NETWORK_ERROR"] = (failures["NETWORK_ERROR"] || 0) + 1;
+        }
       }
       var index = 0;
       for (var id of ids) {
@@ -3005,13 +3017,15 @@ const appJS = `(function () {
       if (target) target.textContent = err.message;
     }
   }
+  var duplicateScanPolling = false;
   async function scanDuplicates() {
-    if (loading) return;
+    if (loading || duplicateScanPolling) return;
     setBusy(true);
     setStatus("info", "正在启动低频重复扫描");
+    var body = null;
     try {
       var response = await fetch("/v1/library/duplicates/start", {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"}, body: "{}"});
-      var body = await response.json();
+      body = await response.json();
       if (!response.ok || !body || !body.ok) {
         if (body && body.code === "LIBRARY_SCAN_CANCELED") {
           setStatus("info", body.error || "重复扫描已停止；检查点已保存。");
@@ -3025,6 +3039,14 @@ const appJS = `(function () {
         duplicateRows = body.result.groups || [];
         body = body.result;
       }
+    } catch (err) {
+      setStatus("fail", "扫描启动连接中断；后台任务可能仍在运行，可重新打开库页查看状态。");
+      return;
+    } finally {
+      setBusy(false);
+    }
+    duplicateScanPolling = true;
+    try {
       while (duplicateScanStatus && duplicateScanStatus.running) {
         var duplicateLabel = document.getElementById("duplicate-scan-status");
         if (duplicateLabel) duplicateLabel.textContent = duplicateScanLabel();
@@ -3062,7 +3084,7 @@ const appJS = `(function () {
     } catch (err) {
       setStatus("fail", "扫描状态连接中断；后台任务可能仍在运行，可重新打开库页查看状态。");
     } finally {
-      setBusy(false);
+      duplicateScanPolling = false;
     }
   }
   async function mergeDuplicates(groupID) {
@@ -3403,7 +3425,7 @@ const appJS = `(function () {
         setStatus("fail", (body && body.message) || ("核对操作失败。" + (body && body.code ? "（" + body.code + "）" : "")));
         return;
       }
-      if (Number(body.retry_after_ns || 0) > Date.now()) {
+      if (Number(body.retry_after_ns || 0) > Date.now() * 1000000) {
         setStatus("ok", "已排除人工核对并进入后台冷却重试，将在 " + new Date(Number(body.retry_after_ns) / 1000000).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}) + " 自动继续。");
       } else if (body.held || body.stage === "needs_review") {
         setStatus("review", body.message || "已提交余额对账，稍后自动收敛。");

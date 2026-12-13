@@ -276,12 +276,15 @@ func verify(engine *dataengine.Engine, source string, expected manifest) (Report
 	return Report{UserVersion: version, SourceSHA256: expected.SourceSHA256, SourceBytes: expected.SourceBytes, Tables: counts, Rows: rows, State: "verified", Verified: true}, nil
 }
 
-// Rollback removes the imported archive and leaves the SQLite file untouched.
+// Rollback removes the imported archive and its domain projection, leaving the SQLite file untouched.
 func Rollback(engine *dataengine.Engine) (int, error) {
 	if engine == nil {
 		return 0, dataengine.ErrInvalidRequest
 	}
-	deleted := 0
+	deleted, err := RollbackDomain(engine)
+	if err != nil {
+		return deleted, err
+	}
 	for _, prefix := range [][]byte{[]byte("archive/row/"), []byte("archive/id/"), []byte("archive/meta/")} {
 		for {
 			var page dataengine.Page

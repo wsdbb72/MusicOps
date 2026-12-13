@@ -10,6 +10,7 @@ package app
 // background goroutine while the page polls the status.
 
 import (
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -86,7 +87,7 @@ func (a *App) connectRoon(host string, port int) (map[string]any, error) {
 
 	token := ""
 	if a.vault != nil {
-		if raw, ok, _ := a.vault.Get(roonTokenRef, "roon"); ok {
+		if raw, ok, _ := a.vault.Get(roonTokenRef, host); ok {
 			token = strings.TrimSpace(raw)
 		}
 	}
@@ -101,7 +102,7 @@ func (a *App) connectRoon(host string, port int) (map[string]any, error) {
 	a.roonMu.Lock()
 	a.roonReady = ready
 	a.roonMu.Unlock()
-	go a.runRoonRegistration(client, info, token, generation, ready)
+	go a.runRoonRegistration(client, host, info, token, generation, ready)
 	// Registration with a stored token finishes in milliseconds; wait a
 	// moment so the page shows "connected" instead of flashing "pending".
 	// A core that needs approval keeps the socket and answers much later.
@@ -115,7 +116,7 @@ func (a *App) connectRoon(host string, port int) (map[string]any, error) {
 // runRoonRegistration waits for the core to accept the extension, then keeps
 // the zone subscription alive. Roon answers Registered only after a person
 // enables the extension, so the wait is minutes, not seconds.
-func (a *App) runRoonRegistration(client *roon.Client, info roon.Info, token string, generation int, ready chan struct{}) {
+func (a *App) runRoonRegistration(client *roon.Client, host string, info roon.Info, token string, generation int, ready chan struct{}) {
 	finish := func() {
 		select {
 		case <-ready:
@@ -157,7 +158,7 @@ func (a *App) runRoonRegistration(client *roon.Client, info roon.Info, token str
 		return
 	}
 	if a.vault != nil && registration.Token != "" {
-		_, _ = a.vault.Set(roonTokenRef, registration.Token, "roon")
+		_, _ = a.vault.Set(roonTokenRef, registration.Token, host)
 	}
 
 	zones, service, err := client.SubscribeZones()
@@ -292,6 +293,20 @@ func (a *App) stopRoonSupervisor() {
 	a.roonMu.Unlock()
 }
 
+func roonHostAllowed(host string) bool {
+	lower := strings.ToLower(strings.TrimSpace(host))
+	if lower == "" {
+		return false
+	}
+	if lower == "localhost" || strings.HasSuffix(lower, ".local") {
+		return true
+	}
+	if ip := net.ParseIP(lower); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	}
+	return false
+}
+
 // roonStatus is GET /v1/roon/status.
 func (a *App) roonStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, a.roonStatusView())
@@ -314,8 +329,8 @@ func (a *App) roonConnect(w http.ResponseWriter, r *http.Request) {
 	if body.Port == 0 {
 		body.Port = 9330
 	}
-	if body.Port < 1 || body.Port > 65535 || strings.ContainsAny(host, " /\r\n:") {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "主机或端口不合法"})
+	if body.Port < 1 || body.Port > 65535 || strings.ContainsAny(host, " /\r\n:") || !roonHostAllowed(host) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "Roon 仅允许连接本机或局域网主机，且端口必须在 1-65535"})
 		return
 	}
 	view, err := a.connectRoon(host, body.Port)

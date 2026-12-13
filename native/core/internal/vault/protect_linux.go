@@ -51,26 +51,37 @@ func linuxMasterKey(create bool) ([]byte, error) {
 	}
 	defer release()
 	if _, err := os.Lstat(path); os.IsNotExist(err) && create {
-		fd, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			return nil, err
+		}
+		tmpPath := path + ".tmp"
+		_ = os.Remove(tmpPath)
+		fd, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return nil, err
 		}
-		key := make([]byte, 32)
-		if _, err := rand.Read(key); err != nil {
-			fd.Close()
-			return nil, err
-		}
+		writeOK := false
+		defer func() {
+			if !writeOK {
+				_ = os.Remove(tmpPath)
+			}
+		}()
 		if _, err := fd.Write(key); err != nil {
-			fd.Close()
+			_ = fd.Close()
 			return nil, err
 		}
 		if err := fd.Sync(); err != nil {
-			fd.Close()
+			_ = fd.Close()
 			return nil, err
 		}
 		if err := fd.Close(); err != nil {
 			return nil, err
 		}
+		if err := os.Rename(tmpPath, path); err != nil {
+			return nil, err
+		}
+		writeOK = true
 	}
 	fd, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {

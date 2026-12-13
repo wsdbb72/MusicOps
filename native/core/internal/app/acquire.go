@@ -139,7 +139,10 @@ func (a *App) acquire(ctx context.Context, execution *scheduler.Execution, paylo
 		return scheduler.Outcome{}, err
 	}
 	normalizePlaylistAlbumPlan(&plan)
-	defer a.forget(plan.RootJobID)
+	// Do not unconditionally forget the session cookie at the end of one
+	// acquire attempt: if the attempt fails, enters cooldown, or needs review,
+	// a subsequent retry still needs the session cookie. Only drop it when the
+	// job is already in a terminal stage or completes/fails terminally.
 	if job.Stage == "fallback" {
 		return a.acquireFallback(ctx, execution, held, *job, plan)
 	}

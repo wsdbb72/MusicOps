@@ -188,6 +188,8 @@ func (a *App) saveAI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}
+	var prevKey string
+	var prevKeyFound bool
 	if body.APIKey != "" {
 		if strings.ContainsAny(body.APIKey, "\r\n") {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "api key 不能含换行"})
@@ -197,6 +199,7 @@ func (a *App) saveAI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "保存 API Key 需要先填 AI 地址"})
 			return
 		}
+		prevKey, prevKeyFound, _ = a.vault.Get(aiKeyRef, host)
 		if _, err := a.vault.Set(aiKeyRef, body.APIKey, host); err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
@@ -205,6 +208,13 @@ func (a *App) saveAI(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := a.saveAISettings(next)
 	if err != nil {
+		if keyChanged {
+			if prevKeyFound {
+				_, _ = a.vault.Set(aiKeyRef, prevKey, host)
+			} else {
+				_, _ = a.vault.Delete(aiKeyRef)
+			}
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}

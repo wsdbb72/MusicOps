@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -63,7 +64,13 @@ func macMasterKey(create bool) ([]byte, error) {
 			return nil, err
 		}
 		encoded := base64.StdEncoding.EncodeToString(raw)
-		_, _ = runSecurity([]string{"add-generic-password", "-s", macKeychainService, "-a", macKeychainAccount, "-w", encoded}, selected)
+		// Pass the secret via security's interactive stdin mode (-i) instead of
+		// argv so the base64 master key never appears in process listings.
+		line := "add-generic-password -s " + macKeychainService + " -a " + macKeychainAccount + " -w " + encoded
+		if selected != "" {
+			line += " " + strconv.Quote(selected)
+		}
+		_, _ = runSecurityStdin(line + "\n")
 		out, code = runSecurity(query, selected)
 	}
 	if code != 0 {
@@ -86,6 +93,21 @@ func runSecurity(args []string, keychain string) (string, int) {
 		full = append(append([]string{}, args...), keychain)
 	}
 	cmd := exec.Command("/usr/bin/security", full...)
+	out, err := cmd.Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return string(out), ee.ExitCode()
+		}
+		return "", -1
+	}
+	return string(out), 0
+}
+
+// runSecurityStdin runs /usr/bin/security in interactive mode (-i) with the
+// command supplied via stdin so secrets never appear in argv.
+func runSecurityStdin(input string) (string, int) {
+	cmd := exec.Command("/usr/bin/security", "-i")
+	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -146,6 +147,33 @@ func (v *Vault) Get(ref, host string) (string, bool, error) {
 	return "", false, ErrHostMismatch
 }
 
+// Delete removes ref from the vault if present.
+func (v *Vault) Delete(ref string) (bool, error) {
+	if !refPattern.MatchString(ref) {
+		return false, errors.New("credential reference is invalid")
+	}
+	release, err := lockFile(v.path + ".lock")
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	mu := lockFor(v.path)
+	mu.Lock()
+	defer mu.Unlock()
+	data, err := v.load()
+	if err != nil {
+		return false, err
+	}
+	if _, ok := data[ref]; !ok {
+		return false, nil
+	}
+	delete(data, ref)
+	if err := v.store(data); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // Revision returns the stored revision of ref, or 0 when it does not exist.
 func (v *Vault) Revision(ref string) int {
 	data, err := v.load()
@@ -243,7 +271,7 @@ func splitHosts(host string) ([]string, error) {
 		if h == "" {
 			continue
 		}
-		if !hostPattern.MatchString(h) || containsDotDot(h) {
+		if !validVaultHost(h) {
 			return nil, errors.New("binding only accepts explicit host names or IPs, no scheme, port or path")
 		}
 		if !seen[h] {
@@ -256,6 +284,20 @@ func splitHosts(host string) ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+func validVaultHost(h string) bool {
+	if h == "" || containsDotDot(h) {
+		return false
+	}
+	if hostPattern.MatchString(h) {
+		return true
+	}
+	// Accept bare IPv6 literals (no brackets, port, or zone id).
+	if strings.ContainsAny(h, "[]/%") {
+		return false
+	}
+	return net.ParseIP(h) != nil
 }
 
 func splitComma(s string) []string {

@@ -260,6 +260,8 @@ jobs:
   publish:
     name: Publish only the complete verified desktop release
     needs: [native_core, windows, macos, linux]
+    outputs:
+      version: ${{ steps.release.outputs.version }}
     if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/release-'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -287,6 +289,7 @@ jobs:
           name: MusicOps-macOS-amd64
           path: release-assets
       - name: Validate all nine assets, create draft, upload, verify and publish
+        id: release
         shell: python
         run: |
           import hashlib, json, os, pathlib, re, subprocess, urllib.error, urllib.request, zipfile
@@ -415,10 +418,12 @@ jobs:
           if result['draft'] or result['name'] != 'MusicOps '+version:
               raise SystemExit('Published release state did not match the verified draft')
           print('Published '+result['html_url'])
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as stream:
+              stream.write('version=' + version + '\n')
 
   docker_latest:
     name: Advance Docker latest after the complete release
-    needs: [windows, publish, linux]
+    needs: [publish, linux]
     if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/release-'))
     runs-on: ubuntu-latest
     steps:
@@ -432,7 +437,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_VERSION: ${{ needs.windows.outputs.version }}
+          RELEASE_VERSION: ${{ needs.publish.outputs.version }}
         run: |
           import json, os, re, urllib.request
           cur = tuple(int(x) for x in os.environ['RELEASE_VERSION'].split('.'))

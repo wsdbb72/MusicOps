@@ -22,6 +22,7 @@ type neteaseAlbumArtist struct{ Name string }
 type neteaseAlbumRow struct {
 	ID           int64
 	Name         string
+	No           int
 	Artists, AR  []neteaseAlbumArtist
 	Duration, DT int
 }
@@ -30,11 +31,12 @@ func decodeNeteaseAlbum(raw []byte, anchor *neteaseSong) ([]neteaseSong, error) 
 	var data struct {
 		Code  int
 		Album struct {
-			ID     int64
-			Name   string
-			Size   int
-			PicURL string `json:"picUrl"`
-			Songs  []neteaseAlbumRow
+			ID          int64
+			Name        string
+			Size        int
+			PicURL      string `json:"picUrl"`
+			PublishTime int64  `json:"publishTime"`
+			Songs       []neteaseAlbumRow
 		}
 		Songs []neteaseAlbumRow
 	}
@@ -89,7 +91,7 @@ func decodeNeteaseAlbum(raw []byte, anchor *neteaseSong) ([]neteaseSong, error) 
 		if len(credited) == 0 || duration <= 0 {
 			return nil, neteaseContractError("专辑曲目缺少艺人或时长")
 		}
-		out = append(out, neteaseSong{ID: row.ID, Name: row.Name, Artists: credited, Album: data.Album.Name, AlbumID: data.Album.ID, DurationMS: duration, CoverURL: data.Album.PicURL, CatalogVerified: true})
+		out = append(out, neteaseSong{ID: row.ID, Name: row.Name, Artists: credited, Album: data.Album.Name, AlbumID: data.Album.ID, DurationMS: duration, TrackNumber: row.No, PublishTime: data.Album.PublishTime, CoverURL: data.Album.PicURL, CatalogVerified: true})
 	}
 	if !found {
 		return nil, errors.New("网易云专辑清单没有包含匹配的目标曲目")

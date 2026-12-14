@@ -1075,3 +1075,27 @@ func TestScanAutomationFileCachesArtistsAndTrackTotal(t *testing.T) {
 		t.Fatalf("persisted playlist metadata=%+v", loaded)
 	}
 }
+
+func TestWriteAutomationArtworkEmbedsFLACCover(t *testing.T) {
+	application := newApp(t)
+	cover := jpegBody()
+	server, _ := lrcAPIFake(t, "[00:01.00]auto lyrics", cover, "", "")
+	saveLyricsService(t, application, server.URL, "", "")
+	_, full := writeScrapeFLAC(t, application, "auto-embed.flac", 2, flactags.Tags{
+		Title: "Song", Artists: []string{"Artist"}, AlbumArtist: "Artist", Album: "Album", TrackNumber: 1,
+		Date: "2026", Genre: "Pop",
+	})
+
+	wrote, err := application.writeAutomationArtworkMode(context.Background(), full, false)
+	if err != nil || !wrote {
+		t.Fatalf("writeAutomationArtworkMode wrote=%v err=%v", wrote, err)
+	}
+	tags := readTags(t, full)
+	if !tags.HasFrontCover {
+		t.Fatal("automation artwork did not embed front cover into FLAC")
+	}
+	raw, err := os.ReadFile(full)
+	if err != nil || !bytes.Equal(flactags.FrontCover(raw), cover) {
+		t.Fatalf("embedded cover mismatch: err=%v len=%d", err, len(flactags.FrontCover(raw)))
+	}
+}

@@ -13,8 +13,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/downloadpolicy"
+	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
 )
 
 // neteaseFake serves the three calls the built-in source makes: search, URL
@@ -260,5 +262,83 @@ func TestNeteaseMediaURLAllowlistRejectsUntrustedHosts(t *testing.T) {
 		if got := application.neteaseMediaURLAllowed(target); got != test.want {
 			t.Errorf("allowed(%q)=%v want %v", test.raw, got, test.want)
 		}
+	}
+}
+
+func TestStageNeteaseLossyPreservesExistingTagsAndEmbedsCover(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	saveNeteaseTestCookie(t, application)
+	coverBytes := jpegBody()
+	// 构造不含封面但自带 GENRE 与 LYRICS 的 FLAC（模拟音乐引擎下载或无封面 FLAC）。
+	audio, err := flactags.WriteBytes(syntheticFLAC(t, false), flactags.Tags{
+		Title: "Ordinary Track", Artists: []string{"Artist"}, Album: "Regular Album",
+		Genre: "Acoustic",
+		Raw: map[string][]string{
+			"GENRE":   {"Acoustic"},
+			"LYRICS":  {"[00:01.00]keep lyrics"},
+			"COMMENT": {"原有的歌曲介绍"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audio = append(audio, bytes.Repeat([]byte{0xbb}, 2048)...)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/song/enhance/player/url/v1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 200,
+				"data": []map[string]any{{"id": 888, "url": srv.URL + "/media/888.flac", "type": "flac", "code": 200}},
+			})
+		case "/media/888.flac":
+			w.Header().Set("Content-Type", "audio/flac")
+			_, _ = w.Write(audio)
+		case "/cover.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(coverBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	application.neteaseBases = map[string]string{"api": srv.URL}
+
+	pubTime := time.Date(2024, 5, 20, 0, 0, 0, 0, time.UTC).UnixMilli()
+	path, note, class, handled := application.stageNeteaseSong(
+		context.Background(),
+		SearchPlan{RootJobID: "job-ne-regular"},
+		&neteaseSong{
+			ID: 888, Name: "Ordinary Track", Artists: []string{"Artist"}, Album: "Regular Album",
+			AlbumID: 99, TrackNumber: 5, PublishTime: pubTime, CoverURL: srv.URL + "/cover.jpg",
+		},
+	)
+	if !handled || class != downloadpolicy.ClassDownload || path == "" {
+		t.Fatalf("stageNeteaseSong=(%q, %q, %q, %v)", path, note, class, handled)
+	}
+	tags := readTags(t, path)
+	if firstTagValue(tags.Raw, "GENRE") != "Acoustic" || firstTagValue(tags.Raw, "LYRICS") != "[00:01.00]keep lyrics" {
+		t.Fatalf("existing tags erased: %+v", tags.Raw)
+	}
+	if tags.TrackNumber != 5 || firstTagValue(tags.Raw, "DATE") != "2024-05-20" {
+		t.Fatalf("missing backfilled track/date: track=%d date=%q", tags.TrackNumber, firstTagValue(tags.Raw, "DATE"))
+	}
+	rawBytes, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(flactags.FrontCover(rawBytes), coverBytes) {
+		t.Fatalf("ordinary netease track cover not embedded: err=%v len=%d", err, len(flactags.FrontCover(rawBytes)))
+	}
+
+	// 验证 lossy 写入合并保留全部已有标签且仅将 source 标记置底。
+	merged := mergedRawWithMusicOpsSource(path, "MusicOps source=netease-lossy")
+	if err := flactags.Write(path, flactags.Tags{Raw: merged}); err != nil {
+		t.Fatal(err)
+	}
+	afterLossy := readTags(t, path)
+	if firstTagValue(afterLossy.Raw, "GENRE") != "Acoustic" || afterLossy.TrackNumber != 5 || firstTagValue(afterLossy.Raw, "DATE") != "2024-05-20" {
+		t.Fatalf("merged lossy write lost existing tags: %+v", afterLossy.Raw)
+	}
+	if gotComment := firstTagValue(afterLossy.Raw, "COMMENT"); !strings.HasPrefix(gotComment, "原有的歌曲介绍\nMusicOps source=netease-lossy") {
+		t.Fatalf("lossy comment order wrong: %q", gotComment)
 	}
 }

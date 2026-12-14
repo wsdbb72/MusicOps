@@ -296,6 +296,56 @@ func commentWithMusicOpsSource(path, marker string) []string {
 	}
 	return appendMusicOpsSourceComment(existing, marker)
 }
+
+func copyFLACRawTags(src map[string][]string) map[string][]string {
+	out := make(map[string][]string, len(src))
+	for k, values := range src {
+		if len(values) == 0 {
+			continue
+		}
+		cp := make([]string, len(values))
+		copy(cp, values)
+		out[strings.ToUpper(strings.TrimSpace(k))] = cp
+	}
+	return out
+}
+
+func readFLACRawTags(path string) map[string][]string {
+	if path != "" {
+		if meta, err := flactags.ReadMetadata(path); err == nil && meta != nil && len(meta.Raw) > 0 {
+			return copyFLACRawTags(meta.Raw)
+		}
+	}
+	return map[string][]string{}
+}
+
+// mergedRawWithMusicOpsSource 读取现有 FLAC 全部 Vorbis Comment 标签并深拷贝，
+// 保留 DATE/TRACKNUMBER/DISCNUMBER/GENRE/ISRC/LYRICS 等全部原字段，
+// 仅将 MusicOps source=... 标记置底写入 COMMENT。
+func mergedRawWithMusicOpsSource(path, marker string) map[string][]string {
+	raw := readFLACRawTags(path)
+	if strings.TrimSpace(marker) != "" {
+		raw["COMMENT"] = appendMusicOpsSourceComment(raw["COMMENT"], marker)
+	}
+	return raw
+}
+
+func setRawTagIfMissing(raw map[string][]string, key, value string) {
+	if raw == nil {
+		return
+	}
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return
+	}
+	canonical := strings.ToUpper(strings.TrimSpace(key))
+	for _, existing := range raw[canonical] {
+		if strings.TrimSpace(existing) != "" {
+			return
+		}
+	}
+	raw[canonical] = []string{value}
+}
 func isLossyUpgradeSource(codec string) bool {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case "invalid", "mp3", "mp2", "aac", "opus", "vorbis", "flac-lossy", "eac3", "ac3", "wma", "wmav1", "wmav2":

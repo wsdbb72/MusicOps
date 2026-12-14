@@ -1883,7 +1883,48 @@ func (a *App) writeAutomationArtworkMode(ctx context.Context, path string, overw
 		return false, fetchErr
 	}
 	wroteLyrics, wroteCover, writeErr := a.writeScrapeArtworkSidecars(path, scrapeArtworkData{Lyrics: lyrics, Cover: cover}, overwrite)
-	return wroteLyrics || wroteCover, writeErr
+	if writeErr != nil {
+		return false, writeErr
+	}
+	embeddedCover, embedErr := a.embedAutomationFLACCover(path, cover, overwrite)
+	if embedErr != nil {
+		return wroteLyrics || wroteCover, embedErr
+	}
+	return wroteLyrics || wroteCover || embeddedCover, nil
+}
+
+func (a *App) embedAutomationFLACCover(path string, cover []byte, overwrite bool) (bool, error) {
+	if !validCoverBytes(cover) || !strings.EqualFold(filepath.Ext(path), ".flac") {
+		return false, nil
+	}
+	if err := checkNotHardlinked(path); err != nil {
+		return false, nil
+	}
+	tags, err := flactags.ReadMetadata(path)
+	if err != nil || tags == nil {
+		return false, nil
+	}
+	if tags.HasFrontCover && !overwrite {
+		return false, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	embedded, err := flactags.EmbedFrontCover(raw, cover)
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(flactags.FrontCover(embedded), cover) {
+		return false, errors.New("front cover readback mismatch")
+	}
+	if err := replaceFileAtomically(path, embedded, 0); err != nil {
+		return false, err
+	}
+	if err := a.refreshPublishedDigests(path); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 func artworkRetryDelay(err error) (time.Duration, bool) {

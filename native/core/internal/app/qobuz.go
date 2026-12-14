@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -281,7 +284,7 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 			notes = append(notes, fmt.Sprintf("候选 %s 未通过音频校验", track.ID))
 			continue
 		}
-		stagedPath, stageErr := a.stageQobuzAudio(plan, track, fileRes, body)
+		stagedPath, stageErr := a.stageQobuzAudio(ctx, plan, track, fileRes, body)
 		if stageErr != nil {
 			return "", "qobuz 音频校验通过但暂存失败：" + stageErr.Error(), downloadpolicy.ClassNetwork, true
 		}
@@ -291,7 +294,19 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 	return "", "qobuz 未能取得可入库无损音频：" + strings.Join(notes, "；"), bestClass, true
 }
 
-func (a *App) stageQobuzAudio(plan SearchPlan, track qobuz.Track, fileRes qobuz.FileURLResult, body []byte) (string, error) {
+func (a *App) stageQobuzAudio(ctx context.Context, plan SearchPlan, track qobuz.Track, fileRes qobuz.FileURLResult, body []byte) (string, error) {
+	if cover := flactags.FrontCover(body); !imageBytes(cover) {
+		if len(cover) > 0 {
+			if cleaned, err := flactags.RemoveFrontCover(body); err == nil {
+				body = cleaned
+			}
+		}
+		if fetched, err := downloadQobuzCover(ctx, track.CoverURL); err == nil && imageBytes(fetched) {
+			if embedded, embedErr := flactags.EmbedFrontCover(body, fetched); embedErr == nil {
+				body = embedded
+			}
+		}
+	}
 	name := fmt.Sprintf("stream-%s-%x-qobuz.flac",
 		safeStreamID(plan.RootJobID),
 		streamStagingDigest(body, plan.RootJobID, "qobuz", track.ID, track.FullTitle(), track.Artist, track.Album),
@@ -323,20 +338,84 @@ func (a *App) stageQobuzAudio(plan SearchPlan, track qobuz.Track, fileRes qobuz.
 	if albumArtist == "" {
 		albumArtist = strings.TrimSpace(track.Artist)
 	}
+	raw := mergedRawWithMusicOpsSource(path, fmt.Sprintf("MusicOps source=qobuz format=%d", fileRes.FormatID))
+	if track.TrackNumber > 0 {
+		setRawTagIfMissing(raw, "TRACKNUMBER", strconv.Itoa(track.TrackNumber))
+	}
+	if track.DiscNumber > 0 {
+		setRawTagIfMissing(raw, "DISCNUMBER", strconv.Itoa(track.DiscNumber))
+	}
+	setRawTagIfMissing(raw, "DATE", track.ReleaseDate)
+	setRawTagIfMissing(raw, "GENRE", track.Genre)
+	setRawTagIfMissing(raw, "ISRC", track.ISRC)
 	tags := flactags.Tags{
 		Title:       track.FullTitle(),
 		Artists:     artists,
 		Album:       track.Album,
 		AlbumArtist: albumArtist,
-		Raw: map[string][]string{
-			"COMMENT": commentWithMusicOpsSource(path, fmt.Sprintf("MusicOps source=qobuz format=%d", fileRes.FormatID)),
-		},
+		Raw:         raw,
 	}
 	if err := flactags.Write(path, tags); err != nil {
 		_ = os.Remove(path)
 		return "", err
 	}
 	return path, nil
+}
+
+func qobuzCoverURLAllowed(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return false
+	}
+	if parsed.Scheme == "http" {
+		return loopbackURL(raw)
+	}
+	if parsed.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return host == "qobuz.com" || strings.HasSuffix(host, ".qobuz.com")
+}
+
+func downloadQobuzCover(ctx context.Context, rawURL string) ([]byte, error) {
+	if !qobuzCoverURLAllowed(rawURL) {
+		return nil, errors.New("qobuz 封面地址为空或不在允许域名下")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(reqCtx, http.MethodGet, strings.TrimSpace(rawURL), nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("User-Agent", "MusicOps/0.4 (+https://github.com/wsdbb72/MusicOps)")
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 || req == nil || req.URL == nil || !qobuzCoverURLAllowed(req.URL.String()) {
+				return errors.New("qobuz 封面重定向目标不安全")
+			}
+			return nil
+		},
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("qobuz 封面返回 HTTP %d", response.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, (10<<20)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > 10<<20 || !imageBytes(body) {
+		return nil, errors.New("qobuz 封面不完整")
+	}
+	return body, nil
 }
 
 func classifyQobuzError(err error) string {

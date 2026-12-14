@@ -81,20 +81,24 @@ type Config struct {
 
 // Track is a normalized search result item returned by Qobuz track/search.
 type Track struct {
-	ID              string `json:"id"`
-	Title           string `json:"title"`
-	Version         string `json:"version,omitempty"`
-	Artist          string `json:"artist"`
-	Album           string `json:"album"`
-	AlbumID         string `json:"album_id,omitempty"`
-	AlbumArtist     string `json:"album_artist,omitempty"`
-	TrackNumber     int    `json:"track_number,omitempty"`
-	Duration        int    `json:"duration"`
-	MaxBitDepth     int    `json:"maximum_bit_depth,omitempty"`
+	ID              string  `json:"id"`
+	Title           string  `json:"title"`
+	Version         string  `json:"version,omitempty"`
+	Artist          string  `json:"artist"`
+	Album           string  `json:"album"`
+	AlbumID         string  `json:"album_id,omitempty"`
+	AlbumArtist     string  `json:"album_artist,omitempty"`
+	TrackNumber     int     `json:"track_number,omitempty"`
+	DiscNumber      int     `json:"disc_number,omitempty"`
+	ReleaseDate     string  `json:"release_date,omitempty"`
+	Genre           string  `json:"genre,omitempty"`
+	CoverURL        string  `json:"cover_url,omitempty"`
+	Duration        int     `json:"duration"`
+	MaxBitDepth     int     `json:"maximum_bit_depth,omitempty"`
 	MaxSamplingRate float64 `json:"maximum_sampling_rate,omitempty"`
-	Streamable      bool   `json:"streamable"`
-	HiresStreamable bool   `json:"hires_streamable"`
-	ISRC            string `json:"isrc,omitempty"`
+	Streamable      bool    `json:"streamable"`
+	HiresStreamable bool    `json:"hires_streamable"`
+	ISRC            string  `json:"isrc,omitempty"`
 }
 
 // FullTitle combines Title with Version when the version is not already part
@@ -443,6 +447,7 @@ func (c *Client) SearchTracks(ctx context.Context, token, query string, limit in
 				Version         string      `json:"version"`
 				Duration        int         `json:"duration"`
 				TrackNumber     int         `json:"track_number"`
+				MediaNumber     int         `json:"media_number"`
 				MaxBitDepth     int         `json:"maximum_bit_depth"`
 				MaxSamplingRate float64     `json:"maximum_sampling_rate"`
 				Streamable      bool        `json:"streamable"`
@@ -452,8 +457,16 @@ func (c *Client) SearchTracks(ctx context.Context, token, query string, limit in
 					Name string `json:"name"`
 				} `json:"performer"`
 				Album struct {
-					ID     string `json:"id"`
-					Title  string `json:"title"`
+					ID                  string `json:"id"`
+					Title               string `json:"title"`
+					ReleaseDateOriginal string `json:"release_date_original"`
+					Genre               struct {
+						Name string `json:"name"`
+					} `json:"genre"`
+					Image struct {
+						Large string `json:"large"`
+						Small string `json:"small"`
+					} `json:"image"`
 					Artist struct {
 						Name string `json:"name"`
 					} `json:"artist"`
@@ -470,6 +483,10 @@ func (c *Client) SearchTracks(ctx context.Context, token, query string, limit in
 		if artist == "" {
 			artist = strings.TrimSpace(item.Album.Artist.Name)
 		}
+		coverURL := strings.TrimSpace(item.Album.Image.Large)
+		if coverURL == "" {
+			coverURL = strings.TrimSpace(item.Album.Image.Small)
+		}
 		out = append(out, Track{
 			ID:              strings.TrimSpace(item.ID.String()),
 			Title:           strings.TrimSpace(item.Title),
@@ -479,6 +496,10 @@ func (c *Client) SearchTracks(ctx context.Context, token, query string, limit in
 			AlbumID:         strings.TrimSpace(item.Album.ID),
 			AlbumArtist:     strings.TrimSpace(item.Album.Artist.Name),
 			TrackNumber:     item.TrackNumber,
+			DiscNumber:      item.MediaNumber,
+			ReleaseDate:     strings.TrimSpace(item.Album.ReleaseDateOriginal),
+			Genre:           strings.TrimSpace(item.Album.Genre.Name),
+			CoverURL:        coverURL,
 			Duration:        item.Duration,
 			MaxBitDepth:     item.MaxBitDepth,
 			MaxSamplingRate: item.MaxSamplingRate,

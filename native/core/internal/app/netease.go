@@ -193,6 +193,8 @@ type neteaseSong struct {
 	Album           string
 	DurationMS      int
 	AlbumID         int64
+	TrackNumber     int
+	PublishTime     int64
 	CoverURL        string
 	CatalogVerified bool
 }
@@ -202,14 +204,16 @@ type neteaseSong struct {
 type neteaseSearchItem struct {
 	ID      int64  `json:"id"`
 	Name    string `json:"name"`
+	No      int    `json:"no"`
 	Artists []struct {
 		Name string `json:"name"`
 	} `json:"artists"`
 	Album struct {
-		Name   string `json:"name"`
-		ID     int64  `json:"id"`
-		Size   int    `json:"size"`
-		PicURL string `json:"picUrl"`
+		Name        string `json:"name"`
+		ID          int64  `json:"id"`
+		Size        int    `json:"size"`
+		PicURL      string `json:"picUrl"`
+		PublishTime int64  `json:"publishTime"`
 	} `json:"album"`
 	Duration int `json:"duration"`
 }
@@ -310,7 +314,7 @@ func (a *App) neteaseSearchSong(ctx context.Context, plan SearchPlan) (*neteaseS
 		if !artistMatch || len(artists) == 0 {
 			continue
 		}
-		candidate := &neteaseSong{ID: item.ID, Name: item.Name, Artists: artists, Album: item.Album.Name, DurationMS: item.Duration, AlbumID: item.Album.ID, CoverURL: item.Album.PicURL, CatalogVerified: true}
+		candidate := &neteaseSong{ID: item.ID, Name: item.Name, Artists: artists, Album: item.Album.Name, DurationMS: item.Duration, AlbumID: item.Album.ID, TrackNumber: item.No, PublishTime: item.Album.PublishTime, CoverURL: item.Album.PicURL, CatalogVerified: true}
 		if plan.NeteaseSongID > 0 && item.ID == plan.NeteaseSongID {
 			durable = candidate
 			continue
@@ -532,7 +536,7 @@ func (a *App) neteaseOriginalCoverSong(ctx context.Context, song *neteaseSong) (
 			continue
 		}
 		bestDelta = delta
-		best = &neteaseSong{ID: item.ID, Name: item.Name, Artists: artists, Album: item.Album.Name, AlbumID: item.Album.ID, DurationMS: item.Duration, CoverURL: item.Album.PicURL, CatalogVerified: true}
+		best = &neteaseSong{ID: item.ID, Name: item.Name, Artists: artists, Album: item.Album.Name, AlbumID: item.Album.ID, DurationMS: item.Duration, TrackNumber: item.No, PublishTime: item.Album.PublishTime, CoverURL: item.Album.PicURL, CatalogVerified: true}
 	}
 	return best, nil
 }
@@ -749,6 +753,31 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 		if err != nil {
 			return "", "网易云歌曲封面写入后无法读取音频", downloadpolicy.ClassNoResult, true
 		}
+	} else if !imageBytes(flactags.FrontCover(body)) {
+		var cover []byte
+		if strings.TrimSpace(song.CoverURL) != "" || song.AlbumID > 0 {
+			if fetched, fetchErr := a.neteaseCoverBytes(ctx, song); fetchErr == nil && imageBytes(fetched) {
+				cover = fetched
+			}
+		}
+		// 仅在真实线上模式且网易云未提供封面时，尝试苹果/Deezer 公开目录回退，避免单元测试访问公网。
+		if len(cover) == 0 && a.neteaseBases == nil {
+			coverCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			if fetched, fetchErr := a.appleOriginalCoverBytes(coverCtx, song); fetchErr == nil && imageBytes(fetched) {
+				cover = fetched
+			} else if fetched, fetchErr := a.deezerOriginalCoverBytes(coverCtx, song); fetchErr == nil && imageBytes(fetched) {
+				cover = fetched
+			}
+			cancel()
+		}
+		if len(cover) > 0 {
+			if embedded, embedErr := flactags.EmbedFrontCover(body, cover); embedErr == nil {
+				if refreshedTags, readErr := flactags.ReadBytes(embedded); readErr == nil {
+					body = embedded
+					tags = refreshedTags
+				}
+			}
+		}
 	}
 	if plan.PlaylistTrack != "" && song.DurationMS > 0 {
 		actual := int64(tags.StreamInfo.TotalSamples) * 1000 / int64(tags.StreamInfo.SampleRate)
@@ -788,11 +817,21 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 		albumTitle = hotSlowCompilationAlbum
 		albumArtist = hotSlowCompilationArtist
 	}
+	var raw map[string][]string
+	if lossySource {
+		raw = mergedRawWithMusicOpsSource(path, "MusicOps source=netease-lossy")
+	} else {
+		raw = readFLACRawTags(path)
+	}
+	if song.TrackNumber > 0 {
+		setRawTagIfMissing(raw, "TRACKNUMBER", strconv.Itoa(song.TrackNumber))
+	}
+	if song.PublishTime > 0 && len(raw["YEAR"]) == 0 {
+		setRawTagIfMissing(raw, "DATE", time.UnixMilli(song.PublishTime).UTC().Format("2006-01-02"))
+	}
 	writeTags := flactags.Tags{
 		Title: song.Name, Artists: song.Artists, Album: albumTitle, AlbumArtist: albumArtist,
-	}
-	if lossySource {
-		writeTags.Raw = map[string][]string{"COMMENT": commentWithMusicOpsSource(path, "MusicOps source=netease-lossy")}
+		Raw: raw,
 	}
 	if err := flactags.Write(path, writeTags); err != nil {
 		_ = os.Remove(path)

@@ -1384,8 +1384,32 @@ func (a *App) fetchArtworkContext(ctx context.Context, lyricsBase, coverBase, ar
 			cover = body
 		}
 	}
+	// 当配置的封面服务未找到结果且非本机回环 mock 测试环境时，回退至苹果/Deezer 公开目录封面。
+	if len(cover) == 0 && coverTarget.configured() && strings.TrimSpace(coverBase) == "" && !loopbackURL(coverTarget.URL) {
+		cover = a.fallbackExternalCoverBytes(ctx, artist, title)
+	}
 	lyrics = a.cleanFetchedLyrics(ctx, artist, album, title, lyrics)
 	return lyrics, cover, nil
+}
+
+func (a *App) fallbackExternalCoverBytes(ctx context.Context, artist, title string) []byte {
+	artists := splitPlaylistArtists(artist)
+	if len(artists) == 0 && strings.TrimSpace(artist) != "" {
+		artists = []string{strings.TrimSpace(artist)}
+	}
+	if strings.TrimSpace(title) == "" || len(artists) == 0 {
+		return nil
+	}
+	song := &neteaseSong{Name: strings.TrimSpace(title), Artists: artists}
+	fallbackCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if cover, err := a.appleOriginalCoverBytes(fallbackCtx, song); err == nil && imageBytes(cover) {
+		return cover
+	}
+	if cover, err := a.deezerOriginalCoverBytes(fallbackCtx, song); err == nil && imageBytes(cover) {
+		return cover
+	}
+	return nil
 }
 
 const maxCoverPixels = 25_000_000

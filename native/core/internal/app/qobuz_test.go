@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/downloadpolicy"
+	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
 	"github.com/wsdbb72/MusicOps/native/core/internal/qobuz"
 	"github.com/wsdbb72/MusicOps/native/core/internal/searchdecision"
 )
@@ -174,5 +175,82 @@ func TestQobuzTryStreamAndDecisionPriority(t *testing.T) {
 	}
 	if dec.Action != searchdecision.ActionFallback || dec.Reason != "qobuz_priority" {
 		t.Fatalf("unexpected decision: %+v", dec)
+	}
+}
+
+func TestStageQobuzAudioPreservesExistingTagsAndBackfillsMetadata(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	coverBytes := jpegBody()
+	coverSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(coverBytes)
+	}))
+	t.Cleanup(coverSrv.Close)
+
+	// 场景 1：原始 FLAC 已有 DATE/GENRE/TRACKNUMBER/COMMENT，应全部保留，仅将 MusicOps source 置底。
+	taggedAudio, err := flactags.WriteBytes(syntheticFLAC(t, false), flactags.Tags{
+		Title: "Old Title", Artists: []string{"Old Artist"}, Album: "Old Album",
+		Date: "2003-07-31", Genre: "Mandopop", TrackNumber: 3,
+		Raw: map[string][]string{
+			"DATE":        {"2003-07-31"},
+			"GENRE":       {"Mandopop"},
+			"TRACKNUMBER": {"3"},
+			"COMMENT":     {"原有专辑简介第一行"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taggedAudio = append(taggedAudio, bytes.Repeat([]byte{0xbb}, 2048)...)
+	path1, err := application.stageQobuzAudio(
+		context.Background(),
+		SearchPlan{RootJobID: "job-qobuz-keep"},
+		qobuz.Track{
+			ID: "9001", Title: "晴天", Artist: "周杰伦", Album: "叶惠美", AlbumArtist: "周杰伦",
+			TrackNumber: 9, DiscNumber: 1, ReleaseDate: "2020-01-01", Genre: "Pop", ISRC: "TW123",
+			CoverURL: coverSrv.URL + "/cover.jpg",
+		},
+		qobuz.FileURLResult{FormatID: qobuz.FormatFLAC24_96},
+		taggedAudio,
+	)
+	if err != nil {
+		t.Fatalf("stageQobuzAudio tagged failed: %v", err)
+	}
+	tags1 := readTags(t, path1)
+	if firstTagValue(tags1.Raw, "DATE") != "2003-07-31" || firstTagValue(tags1.Raw, "GENRE") != "Mandopop" || tags1.TrackNumber != 3 {
+		t.Fatalf("existing tags lost: %+v", tags1.Raw)
+	}
+	comment1 := firstTagValue(tags1.Raw, "COMMENT")
+	if !strings.HasPrefix(comment1, "原有专辑简介第一行\nMusicOps source=qobuz format=7") {
+		t.Fatalf("comment did not keep intro above marker: %q", comment1)
+	}
+	if firstTagValue(tags1.Raw, "ISRC") != "TW123" {
+		t.Fatalf("missing backfilled ISRC: %+v", tags1.Raw)
+	}
+
+	// 场景 2：原始 FLAC 缺少所有标签与封面，应自动补写元数据并嵌入 Qobuz 封面。
+	bareAudio := append(syntheticFLAC(t, false), bytes.Repeat([]byte{0xcc}, 2048)...)
+	path2, err := application.stageQobuzAudio(
+		context.Background(),
+		SearchPlan{RootJobID: "job-qobuz-fill"},
+		qobuz.Track{
+			ID: "9002", Title: "夜曲", Artist: "周杰伦", Album: "十一月的萧邦", AlbumArtist: "周杰伦",
+			TrackNumber: 1, DiscNumber: 1, ReleaseDate: "2005-11-01", Genre: "Mandopop", ISRC: "TW456",
+			CoverURL: coverSrv.URL + "/cover.jpg",
+		},
+		qobuz.FileURLResult{FormatID: qobuz.FormatFLAC16},
+		bareAudio,
+	)
+	if err != nil {
+		t.Fatalf("stageQobuzAudio bare failed: %v", err)
+	}
+	tags2 := readTags(t, path2)
+	if firstTagValue(tags2.Raw, "DATE") != "2005-11-01" || firstTagValue(tags2.Raw, "GENRE") != "Mandopop" ||
+		tags2.TrackNumber != 1 || firstTagValue(tags2.Raw, "DISCNUMBER") != "1" || firstTagValue(tags2.Raw, "ISRC") != "TW456" {
+		t.Fatalf("missing backfilled metadata: %+v", tags2.Raw)
+	}
+	raw2, err := os.ReadFile(path2)
+	if err != nil || !bytes.Equal(flactags.FrontCover(raw2), coverBytes) {
+		t.Fatalf("qobuz cover not embedded: err=%v len=%d", err, len(flactags.FrontCover(raw2)))
 	}
 }

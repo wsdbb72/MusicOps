@@ -218,7 +218,7 @@ func TestLibraryAutomationFetchesArtworkWithoutCatalogIdentity(t *testing.T) {
 		Title: "Song", Artists: []string{"Artist"}, AlbumArtist: "Artist", Album: "Album",
 		TrackNumber: 1, Date: "2026", Genre: "Pop",
 	})
-	before, err := os.ReadFile(full)
+	beforeTags, err := flactags.ReadMetadata(full)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,8 +228,18 @@ func TestLibraryAutomationFetchesArtworkWithoutCatalogIdentity(t *testing.T) {
 		t.Fatalf("unexpected artwork report: %+v", report)
 	}
 	after, err := os.ReadFile(full)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatal("automation artwork changed the audio stream", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterTags, err := flactags.ReadMetadata(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterTags.StreamInfo != beforeTags.StreamInfo {
+		t.Fatalf("automation artwork changed audio stream info: before=%+v after=%+v", beforeTags.StreamInfo, afterTags.StreamInfo)
+	}
+	if !afterTags.HasFrontCover || !bytes.Equal(flactags.FrontCover(after), jpegBody()) {
+		t.Fatalf("automation artwork did not embed expected FLAC cover: hasCover=%v len=%d", afterTags.HasFrontCover, len(flactags.FrontCover(after)))
 	}
 	if _, err := os.Stat(strings.TrimSuffix(full, filepath.Ext(full)) + ".lrc"); err != nil {
 		t.Fatal("lyrics sidecar missing", err)

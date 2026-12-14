@@ -381,13 +381,17 @@ func (a *App) controlDownload(w http.ResponseWriter, r *http.Request) {
 		}
 		applied["torrent"] = "started"
 	case "delete":
+		// 标记由控制端点负责移除 qBittorrent 种子，避免下载执行器在取消回调里重复调用 Delete。
+		a.markTorrentDeletedByControl(id)
 		if job.Stage == "downloading" {
 			if err := control("cancel"); err != nil {
+				a.unmarkTorrentDeletedByControl(id)
 				writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "WORKFLOW_REJECTED", "error": err.Error()})
 				return
 			}
 		}
 		if err := client.Delete(r.Context(), plan.InfoHash, false); err != nil {
+			a.unmarkTorrentDeletedByControl(id)
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "QB_CONTROL_FAILED", "error": "任务已取消，但 qBittorrent 没有移除该种子", "job_cancelled": job.Stage == "downloading"})
 			return
 		}
@@ -795,6 +799,7 @@ func (a *App) failDownload(execution *scheduler.Execution, class, message string
 	}); err != nil {
 		return scheduler.Outcome{}, err
 	}
+	a.forgetTaskRoot(token.ID)
 	return scheduler.Outcome{State: "failed", ErrorClass: class, Message: message}, nil
 }
 
@@ -1029,30 +1034,34 @@ func (a *App) cancelDownload(execution *scheduler.Execution) (scheduler.Outcome,
 	if raw, found, err := a.tasks.Data(token.ID, "arguments", 0); err == nil && found && len(raw) > 0 {
 		var plan downloadPlan
 		if json.Unmarshal(raw, &plan) == nil && strings.TrimSpace(plan.InfoHash) != "" {
-			creds, ok := a.qbittorrentSecret(plan.JobID)
-			if !ok {
-				if effective, resolved := a.effectiveDownloadRequest(downloadRequest{}); resolved {
-					if _, saved, _, _, valid := a.validDownloadSettings(effective); valid {
-						creds, ok = saved, true
-					}
-				}
-			}
-			if ok {
-				if client, clientErr := qbittorrent.NewClient(qbittorrent.Config{BaseURL: creds.BaseURL, Username: creds.Username, Password: creds.Password}); clientErr == nil {
-					cancelCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					if loginErr := client.Login(cancelCtx); loginErr == nil {
-						if delErr := client.Delete(cancelCtx, plan.InfoHash, false); delErr == nil {
-							message = "已取消下载；种子已从 qBittorrent 移除（文件保留），尚未入库"
-						} else {
-							message = "已取消下载；任务已停止，但未能从 qBittorrent 移除种子（文件保留），尚未入库"
-						}
-					} else {
-						message = "已取消下载；任务已停止，但未能登录 qBittorrent 移除种子（文件保留），尚未入库"
-					}
-					cancel()
-				}
+			if a.consumeTorrentDeletedByControl(plan.JobID) {
+				message = "已取消下载；种子已从 qBittorrent 移除（文件保留），尚未入库"
 			} else {
-				message = "已取消下载；任务已停止，但缺少 qBittorrent 登录凭据，未从客户端移除种子（文件保留），尚未入库"
+				creds, ok := a.qbittorrentSecret(plan.JobID)
+				if !ok {
+					if effective, resolved := a.effectiveDownloadRequest(downloadRequest{}); resolved {
+						if _, saved, _, _, valid := a.validDownloadSettings(effective); valid {
+							creds, ok = saved, true
+						}
+					}
+				}
+				if ok {
+					if client, clientErr := qbittorrent.NewClient(qbittorrent.Config{BaseURL: creds.BaseURL, Username: creds.Username, Password: creds.Password}); clientErr == nil {
+						cancelCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+						if loginErr := client.Login(cancelCtx); loginErr == nil {
+							if delErr := client.Delete(cancelCtx, plan.InfoHash, false); delErr == nil {
+								message = "已取消下载；种子已从 qBittorrent 移除（文件保留），尚未入库"
+							} else {
+								message = "已取消下载；任务已停止，但未能从 qBittorrent 移除种子（文件保留），尚未入库"
+							}
+						} else {
+							message = "已取消下载；任务已停止，但未能登录 qBittorrent 移除种子（文件保留），尚未入库"
+						}
+						cancel()
+					}
+				} else {
+					message = "已取消下载；任务已停止，但缺少 qBittorrent 登录凭据，未从客户端移除种子（文件保留），尚未入库"
+				}
 			}
 		}
 	}
@@ -1063,6 +1072,7 @@ func (a *App) cancelDownload(execution *scheduler.Execution) (scheduler.Outcome,
 	if err != nil && !errors.Is(err, workflow.ErrStale) {
 		return scheduler.Outcome{}, err
 	}
+	a.forgetTaskRoot(token.ID)
 	return scheduler.Outcome{State: "cancelled", Message: message}, nil
 }
 
@@ -1607,7 +1617,11 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 	if plan.PlaylistBatch {
 		existingTracks = a.verifiedPlaylistAlbumTracks(library, artist, album, plan.ExpectedTitle)
 		trackNumbers = playlistTrackNumbers(meta, seedDir)
-		indexedLibrary = a.playlistLibrary()
+		var libErr error
+		indexedLibrary, libErr = a.loadPlaylistLibrary()
+		if libErr != nil {
+			return nil, downloadError("LIBRARY_UNAVAILABLE", "无法读取本地曲库索引："+libErr.Error())
+		}
 	}
 	jobDigest := sha256.Sum256([]byte(plan.JobID))
 	short := hex.EncodeToString(jobDigest[:8])
@@ -1769,7 +1783,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		}
 		wroteLyrics := false
 		if scrape != nil && scrape.lyrics != "" && !hasLyricsSidecar(publishedPath) {
-			if err := writeLyricsSidecar(publishedPath, scrape.lyrics); err != nil {
+			if err := writeLyricsSidecarNoOverwrite(publishedPath, scrape.lyrics); err != nil {
 				cleanupIncoming(copiedName, convertedName, incomingName)
 				return nil, downloadError("SCRAPE_FAILED", "歌词侧车写入失败")
 			}
@@ -1914,6 +1928,55 @@ func truncateName(name string) string {
 	return name
 }
 
+// filesEqualStream compares two regular files chunk-by-chunk without loading
+// either file completely into memory.
+func filesEqualStream(leftPath, rightPath string) (bool, error) {
+	leftInfo, err := os.Stat(leftPath)
+	if err != nil {
+		return false, err
+	}
+	rightInfo, err := os.Stat(rightPath)
+	if err != nil {
+		return false, err
+	}
+	if leftInfo.Size() != rightInfo.Size() {
+		return false, nil
+	}
+	left, err := os.Open(leftPath)
+	if err != nil {
+		return false, err
+	}
+	defer left.Close()
+	right, err := os.Open(rightPath)
+	if err != nil {
+		return false, err
+	}
+	defer right.Close()
+	bufA := make([]byte, 64*1024)
+	bufB := make([]byte, 64*1024)
+	for {
+		nA, errA := io.ReadFull(left, bufA)
+		nB, errB := io.ReadFull(right, bufB)
+		if nA != nB || !bytes.Equal(bufA[:nA], bufB[:nB]) {
+			return false, nil
+		}
+		eofA := errA == io.EOF || errA == io.ErrUnexpectedEOF
+		eofB := errB == io.EOF || errB == io.ErrUnexpectedEOF
+		if eofA && eofB {
+			return true, nil
+		}
+		if errA != nil && !eofA {
+			return false, errA
+		}
+		if errB != nil && !eofB {
+			return false, errB
+		}
+		if eofA != eofB {
+			return false, nil
+		}
+	}
+}
+
 // copyIncoming copies a seed file into incoming/ (or reuses the copy when
 // the same bytes are already there, so a re-run does not ingest twice). A
 // different file under the same name is a conflict, never an overwrite.
@@ -1922,29 +1985,48 @@ func (a *App) copyIncoming(source, dest string) error {
 	if err != nil || !info.Mode().IsRegular() || info.Size() > audiorelease.MaxStagedAudioBytes {
 		return downloadError("AUDIO_REJECTED", "做种音频不是普通文件或超出入库大小限制")
 	}
-	body, err := os.ReadFile(source)
-	if err != nil {
-		return downloadError("AUDIO_MISSING", "做种文件不可读")
-	}
-	if existing, err := os.ReadFile(dest); err == nil {
-		if bytes.Equal(existing, body) {
+	if _, statErr := os.Stat(dest); statErr == nil {
+		equal, cmpErr := filesEqualStream(source, dest)
+		if cmpErr != nil {
+			return cmpErr
+		}
+		if equal {
 			return nil
 		}
 		return downloadError("INGEST_FAILED", "incoming 文件冲突："+filepath.Base(dest))
-	} else if err != nil && !os.IsNotExist(err) {
-		return err
+	} else if !os.IsNotExist(statErr) {
+		return statErr
 	}
-	release, err := a.reserveAudioCache(filepath.Dir(dest), int64(len(body)))
+	srcFile, err := os.Open(source)
+	if err != nil {
+		return downloadError("AUDIO_MISSING", "做种文件不可读")
+	}
+	defer srcFile.Close()
+	release, err := a.reserveAudioCache(filepath.Dir(dest), info.Size())
 	if err != nil {
 		return downloadError("CACHE_LIMIT", err.Error())
 	}
 	defer release()
 	temp := dest + ".tmp"
-	if err := os.WriteFile(temp, body, 0o600); err != nil {
+	dstFile, err := os.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
 		return err
 	}
+	written, copyErr := io.CopyBuffer(dstFile, io.LimitReader(srcFile, audiorelease.MaxStagedAudioBytes+1), make([]byte, 64*1024))
+	closeErr := dstFile.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(temp)
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeErr
+	}
+	if written > audiorelease.MaxStagedAudioBytes {
+		_ = os.Remove(temp)
+		return downloadError("AUDIO_REJECTED", "做种音频不是普通文件或超出入库大小限制")
+	}
 	if err := renameFileWithRetry(temp, dest); err != nil {
-		os.Remove(temp)
+		_ = os.Remove(temp)
 		return err
 	}
 	return nil
@@ -2001,6 +2083,7 @@ func (a *App) finishValidating(execution *scheduler.Execution, held taskrepo.Tok
 	}); err != nil {
 		return scheduler.Outcome{}, err
 	}
+	a.forget(job.RootID)
 	return scheduler.Outcome{State: "completed", Message: message}, nil
 }
 

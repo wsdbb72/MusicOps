@@ -311,9 +311,9 @@ func (a *App) reviewWithAI(w http.ResponseWriter, r *http.Request, id, requestID
 		if errors.Is(recoverErr, workflow.ErrStale) {
 			switch interruptedSearchRecoveryAction(inspection.Job, inspection.Task) {
 			case "retry":
-				result, recoverErr = a.flows.Review(requestID+"-fresh", id, workflow.ReviewDecision{Action: "retry"}, nowNS)
+				result, recoverErr = a.flows.Review(boundedReviewRequestID(requestID+"-fresh"), id, workflow.ReviewDecision{Action: "retry"}, nowNS)
 			case "abandon":
-				result, recoverErr = a.flows.AbandonInterrupted(requestID+"-exhausted", id, nowNS,
+				result, recoverErr = a.flows.AbandonInterrupted(boundedReviewRequestID(requestID+"-exhausted"), id, nowNS,
 					"安全搜索恢复和重试预算均已用尽；已自动结束，未下载、未入库")
 			}
 		}
@@ -537,7 +537,7 @@ func (a *App) settleReviewWithoutAIMatch(w http.ResponseWriter, requestID, id st
 	if reason = strings.TrimSpace(reason); reason != "" {
 		message += "（" + clipText(reason, 240) + "）"
 	}
-	result, err := a.flows.Review(requestID+"-skip", id, workflow.ReviewDecision{Action: "skip"}, nowNS)
+	result, err := a.flows.Review(boundedReviewRequestID(requestID+"-skip"), id, workflow.ReviewDecision{Action: "skip"}, nowNS)
 	if errors.Is(err, workflow.ErrStale) {
 		// Background review may have settled the same job between the initial
 		// inspection and this skip. Treat an already skipped job as success.
@@ -745,13 +745,13 @@ func (a *App) batchJobs(w http.ResponseWriter, r *http.Request) {
 		var job *workflow.Job
 		var err error
 		if body.Action == "retry" {
-			result, reviewErr := a.flows.Review("batch-retry-"+id+"-"+strconv.FormatInt(nowNS, 10), id, workflow.ReviewDecision{Action: "retry"}, nowNS)
+			result, reviewErr := a.flows.Review(boundedReviewRequestID("batch-retry-"+id+"-"+strconv.FormatInt(nowNS, 10)), id, workflow.ReviewDecision{Action: "retry"}, nowNS)
 			err = reviewErr
 			if err == nil {
 				job = result.Job
 			}
 		} else {
-			result, controlErr := a.flows.Control("batch-"+body.Action+"-"+id+"-"+strconv.FormatInt(nowNS, 10), id, body.Action, nowNS)
+			result, controlErr := a.flows.Control(boundedReviewRequestID("batch-"+body.Action+"-"+id+"-"+strconv.FormatInt(nowNS, 10)), id, body.Action, nowNS)
 			err = controlErr
 			if err == nil {
 				job = result.Job

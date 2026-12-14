@@ -1,3 +1,10 @@
+MusicOps 1.0.77
+
+- 彻底清零复核 Issues **#24（14 条未修 + 27 条部分修复）** 与 **#25（32 条新增缺陷）** 全部问题，并保留 `MusicOps source=...` 注释置底：
+  - **高危与跨平台（#25 H1/H3）**：修复 Roon 扩展 token 主机绑定读写不一致并兼容旧字面量 `"roon"` 自动迁移；抽离 `isUpdateInstallConfirmed` 至无 build tag 文件修复 Linux `go vet`/`go test` 编译。
+  - **发布流水线与供应链安全（#24 16-R04/R05、#25 M18~M21）**：保留 macOS arm64 与 Intel amd64 双架构构建并为 Intel 预编译 `ffmpeg`/`ffprobe` 补齐精确 SHA-256 强制校验（不移除 quarantine）；`native-core.yml` 接入 `desktop-release.yml` 作为发布阻塞门禁；Docker tag 严格禁止覆盖且 `latest` 推进加入语义版本单调守卫；发布分支守卫限定 `main` 与 `codex/release-*`。
+  - **下载、曲库、媒体与协议全链路补齐（#24 & #25）**：统一受控发布与入库名称清洗；网易云二次流媒体回退增加预算上限；迁移中断重试补齐首轮已入库回执；裸专辑搜索不再绕过核身门禁；qBittorrent 含端口凭据自动迁移旧键；媒体抓取走应用内代理同时保留 SSRF 防护；消除控制端点与执行器重复删种；FLAC 音频校验增加帧同步码与 `ffmpeg` 全帧解码校验；`audiorelease` 流式校验/分页回填/崩溃 `.partial` 自愈/过期二级索引清理；`rpc` checkpoint 原子回执幂等；`lrc` 非覆盖写接入生产路径；`docker-smoke` 改用命名卷消除宿主机 `0777`。
+
 MusicOps 1.0.76
 
 - 彻底清零静态审查 GitHub Issues **#9 ～ #19 全部 132 项 P3 问题**，完成独立全量代码审阅、四平台交叉编译与 27 个核心包全量单测验收：

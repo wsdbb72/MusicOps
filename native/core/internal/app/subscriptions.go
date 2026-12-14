@@ -513,6 +513,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 	library.commitPresenceSnapshots()
 	jobIDs := []string{}
 	queuedTracks := 0
+	var reusableCache *subscriptionReusableCache
 	for _, groupKey := range order {
 		members := groups[groupKey]
 		album := groupLabels[groupKey]
@@ -523,7 +524,10 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 				break
 			}
 		}
-		jobID, reusable, err := a.resolveSubscriptionAlbumJobID(playlistID, groupKey)
+		if reusableCache == nil {
+			reusableCache = &subscriptionReusableCache{}
+		}
+		jobID, reusable, err := a.resolveSubscriptionAlbumJobIDWithCache(playlistID, groupKey, reusableCache)
 		if err != nil {
 			row.LastResult = "排队未完成：" + err.Error()
 			_ = a.updateStoredSubscription(row)
@@ -601,7 +605,47 @@ func subscriptionBaseJobID(playlistID, groupKey string) string {
 // resolveSubscriptionAlbumJobID 为同一订阅专辑分配可复用的任务 ID：
 // 若该专辑已有在途任务，直接复用避免手动重复检查产生并行专辑任务；
 // 若历史任务已进入终态，则基于 revision 分配新的替换 ID。
+type subscriptionReusableCache struct {
+	loaded bool
+	byBase map[string]string
+}
+
+func (a *App) loadSubscriptionReusableIndex(cache *subscriptionReusableCache) error {
+	if cache.loaded {
+		return nil
+	}
+	cache.byBase = map[string]string{}
+	var cursor []byte
+	for {
+		page, listErr := a.flows.List(cursor, 200)
+		if listErr != nil {
+			return listErr
+		}
+		for _, candidate := range page.Jobs {
+			if candidate.CancelRequested || !playlistJobReusable(candidate.Stage) {
+				continue
+			}
+			if idx := strings.Index(candidate.ID, "-r-"); idx > 0 {
+				base := candidate.ID[:idx]
+				if _, exists := cache.byBase[base]; !exists {
+					cache.byBase[base] = candidate.ID
+				}
+			}
+		}
+		if len(page.Next) == 0 {
+			break
+		}
+		cursor = page.Next
+	}
+	cache.loaded = true
+	return nil
+}
+
 func (a *App) resolveSubscriptionAlbumJobID(playlistID, groupKey string) (string, bool, error) {
+	return a.resolveSubscriptionAlbumJobIDWithCache(playlistID, groupKey, &subscriptionReusableCache{})
+}
+
+func (a *App) resolveSubscriptionAlbumJobIDWithCache(playlistID, groupKey string, cache *subscriptionReusableCache) (string, bool, error) {
 	baseJobID := subscriptionBaseJobID(playlistID, groupKey)
 	existing, err := a.flows.Job(baseJobID)
 	if err != nil {
@@ -613,28 +657,23 @@ func (a *App) resolveSubscriptionAlbumJobID(playlistID, groupKey string) (string
 	if !existing.CancelRequested && playlistJobReusable(existing.Stage) {
 		return baseJobID, true, nil
 	}
-	prefix := baseJobID + "-r"
-	var cursor []byte
-	for {
-		page, listErr := a.flows.List(cursor, 200)
-		if listErr != nil {
-			return "", false, listErr
+	if cache != nil {
+		if err := a.loadSubscriptionReusableIndex(cache); err != nil {
+			return "", false, err
 		}
-		for _, candidate := range page.Jobs {
-			if candidate.ID == baseJobID || strings.HasPrefix(candidate.ID, prefix) {
-				if !candidate.CancelRequested && playlistJobReusable(candidate.Stage) {
-					return candidate.ID, true, nil
-				}
-			}
+		if reusableID, ok := cache.byBase[baseJobID]; ok {
+			return reusableID, true, nil
 		}
-		if len(page.Next) == 0 {
-			break
-		}
-		cursor = page.Next
+	}
+	if err := a.supersedePlaylistFamily(baseJobID); err != nil {
+		return "", false, err
 	}
 	jobID, err := a.replacementPlaylistJobID(baseJobID, existing.Revision)
 	if err != nil {
 		return "", false, err
+	}
+	if cache != nil && cache.byBase != nil {
+		cache.byBase[baseJobID] = jobID
 	}
 	return jobID, false, nil
 }
@@ -648,7 +687,7 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 	if err := os.MkdirAll(incoming, 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(incoming, playlistFileName(jobID)), encoded, 0o644); err != nil {
+	if err := replaceFileAtomically(filepath.Join(incoming, playlistFileName(jobID)), encoded, 0o600); err != nil {
 		return err
 	}
 	sites, err := a.loadSiteSettings()
@@ -817,6 +856,8 @@ func subscriptionTrackGroup(track playlistTrack) (key, label string) {
 	album := strings.TrimSpace(track.Album)
 	artist := strings.TrimSpace(track.Artist)
 	title := strings.TrimSpace(track.Title)
+	albumID := strings.TrimSpace(track.AlbumID)
+	year := strings.TrimSpace(track.Year)
 	if track.NeteaseAlbumID > 0 {
 		label = album
 		if label == "" {
@@ -824,8 +865,24 @@ func subscriptionTrackGroup(track playlistTrack) (key, label string) {
 		}
 		return fmt.Sprintf("netease-album:%d", track.NeteaseAlbumID), label
 	}
+	if albumID != "" {
+		label = album
+		if artist != "" && album != "" {
+			label = artist + " — " + album
+		} else if label == "" {
+			label = artist + " - " + title
+		}
+		return "album-id\x00" + strings.ToLower(albumID), label
+	}
 	if album != "" && artist != "" {
-		return "album\x00" + textnorm.Fold(album) + "\x00" + textnorm.Fold(artist), artist + " — " + album
+		// 保留版本/括号差异与发行年份，避免同名不同发行版本（如普通版 vs Deluxe/Remastered 或不同年份重发）
+		// 被折叠进同一个补专任务。
+		editionKey := strings.Join(strings.Fields(strings.ToLower(album)), " ")
+		groupKey := "album\x00" + editionKey + "\x00" + textnorm.Fold(artist)
+		if year != "" {
+			groupKey += "\x00" + year
+		}
+		return groupKey, artist + " — " + album
 	}
 	label = album
 	if label == "" {

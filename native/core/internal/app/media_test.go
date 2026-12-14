@@ -207,6 +207,7 @@ func syntheticFLAC(t *testing.T, withPicture bool) []byte {
 	binary.LittleEndian.PutUint32(n[:], 0)
 	comment.Write(n[:])
 	writeBlock(4, comment.Bytes(), true)
+	buf.Write([]byte{0xFF, 0xF8})
 	buf.WriteString("FAKEAUDIOBYTES")
 	return buf.Bytes()
 }

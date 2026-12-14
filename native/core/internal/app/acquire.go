@@ -783,6 +783,7 @@ func (a *App) finishSkipAcquire(held taskrepo.Token, job workflow.Job, message s
 	if _, err := a.flows.Complete(intentID("acquire", held.ID, held.Fence), held, complete); err != nil {
 		return scheduler.Outcome{}, err
 	}
+	a.forget(job.RootID)
 	return scheduler.Outcome{State: "completed", Message: message}, nil
 }
 

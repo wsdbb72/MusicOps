@@ -105,7 +105,10 @@ func (a *App) pruneSuccessfulQuarantineLocked(maxAge time.Duration, now time.Tim
 	if err != nil {
 		return 0, 0, err
 	}
-	index := a.playlistLibrary()
+	index, err := a.loadPlaylistLibrary()
+	if err != nil {
+		return 0, 0, err
+	}
 	entries := entriesForPlaylistIndex(index)
 	if len(entries) == 0 {
 		return 0, 0, nil

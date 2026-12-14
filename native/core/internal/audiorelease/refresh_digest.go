@@ -29,8 +29,11 @@ func RefreshPathDigests(engine *dataengine.Engine, paths []string) (int, error) 
 		if strings.TrimSpace(raw) == "" {
 			continue
 		}
+		if !filepath.IsAbs(raw) {
+			return 0, dataengine.ErrInvalidRequest
+		}
 		path, err := filepath.Abs(filepath.Clean(raw))
-		if err != nil || path != filepath.Clean(path) {
+		if err != nil {
 			return 0, dataengine.ErrInvalidRequest
 		}
 		if _, seen := targets[pathKey(path)]; seen {
@@ -57,20 +60,21 @@ func RefreshPathDigests(engine *dataengine.Engine, paths []string) (int, error) 
 	updates := []plannedUpdate{}
 	planned := map[string]bool{}
 	lateIndexes := map[string]pathIndexEntry{}
-	addUpdate := func(key, raw []byte, target pathDigest) error {
+	staleIndexes := map[string]pathIndexEntry{}
+	addUpdate := func(key, raw []byte, target pathDigest) (bool, error) {
 		// 历史记录在去重合并、重命名或迁移后可能不再处于 published 状态或指向新路径，
-		// 二级路径索引若残余旧指向，安全跳过而不阻断同路径活跃记录与整批刷新。
+		// 二级路径索引若残余旧指向，返回 active=false 以便上层清理过期二级索引行。
 		var rec record
 		if json.Unmarshal(raw, &rec) != nil || rec.State != "published" || !rec.Verified || !rec.LibraryPublished || !sameReleasePath(rec.Path, target.Path) {
-			return nil
+			return false, nil
 		}
 		updated, changed, err := refreshedRecord(raw, target)
 		if err != nil || !changed || planned[string(key)] {
-			return err
+			return true, err
 		}
 		planned[string(key)] = true
 		updates = append(updates, plannedUpdate{key: append([]byte(nil), key...), raw: append([]byte(nil), raw...), new: updated})
-		return nil
+		return true, nil
 	}
 	err := engine.View(func(view *dataengine.View) error {
 		scan := func(prefix []byte, visit func([]byte, []byte) error) error {
@@ -94,61 +98,80 @@ func RefreshPathDigests(engine *dataengine.Engine, paths []string) (int, error) 
 
 		for targetKey, target := range targets {
 			releasePrefix := pathReleaseIndexPrefix(target.Path)
-			releaseIDs := map[string]bool{}
+			releaseRows := map[string]pathIndexEntry{}
 			if err := scan(releasePrefix, func(key, raw []byte) error {
 				if string(raw) != targetKey {
 					return nil
 				}
 				id := strings.TrimPrefix(string(key), string(releasePrefix))
 				if validID(id) {
-					releaseIDs[id] = true
+					releaseRows[id] = pathIndexEntry{key: append([]byte(nil), key...), value: append([]byte(nil), raw...)}
 				}
 				return nil
 			}); err != nil {
 				return err
 			}
-			for id := range releaseIDs {
+			activeReleases := 0
+			for id, idxRow := range releaseRows {
 				raw, found, err := view.Get(releaseKey(id))
 				if err != nil {
 					return err
 				}
-				if found {
-					if err := addUpdate(releaseKey(id), raw, target); err != nil {
-						return err
-					}
+				if !found {
+					staleIndexes[string(idxRow.key)] = idxRow
+					continue
+				}
+				active, err := addUpdate(releaseKey(id), raw, target)
+				if err != nil {
+					return err
+				}
+				if active {
+					activeReleases++
+				} else {
+					staleIndexes[string(idxRow.key)] = idxRow
 				}
 			}
 
 			albumPrefix := pathAlbumIndexPrefix(target.Path)
 			albumMatched := 0
-			if err := scan(albumPrefix, func(_ []byte, albumKey []byte) error {
+			if err := scan(albumPrefix, func(idxKey, albumKey []byte) error {
 				raw, found, err := view.Get(albumKey)
 				if err != nil {
 					return err
 				}
-				if found {
+				if !found {
+					staleIndexes[string(idxKey)] = pathIndexEntry{key: append([]byte(nil), idxKey...), value: append([]byte(nil), albumKey...)}
+					return nil
+				}
+				active, err := addUpdate(albumKey, raw, target)
+				if err != nil {
+					return err
+				}
+				if active {
 					albumMatched++
-					return addUpdate(albumKey, raw, target)
+				} else {
+					staleIndexes[string(idxKey)] = pathIndexEntry{key: append([]byte(nil), idxKey...), value: append([]byte(nil), albumKey...)}
 				}
 				return nil
 			}); err != nil {
 				return err
 			}
 
-			if len(releaseIDs) > 0 && albumMatched > 0 {
+			if activeReleases > 0 && albumMatched > 0 {
 				continue
 			}
 			// A record created by an older process after the one-time backfill
 			// may lack an index row. Repair that path conservatively with a full
 			// scan; normal writes keep this fallback out of the hot path.
-			if len(releaseIDs) == 0 {
+			if activeReleases == 0 {
 				if err := scan([]byte("library/audio/"), func(key, raw []byte) error {
 					var rec record
 					if json.Unmarshal(raw, &rec) != nil || rec.State != "published" || !rec.Verified || !rec.LibraryPublished || !sameReleasePath(rec.Path, target.Path) {
 						return nil
 					}
 					lateIndexes[string(pathReleaseIndexKey(rec.Path, rec.RequestID))] = pathReleaseIndexEntry(rec.Path, rec.RequestID)
-					return addUpdate(key, raw, target)
+					_, err := addUpdate(key, raw, target)
+					return err
 				}); err != nil {
 					return err
 				}
@@ -160,7 +183,8 @@ func RefreshPathDigests(engine *dataengine.Engine, paths []string) (int, error) 
 						return nil
 					}
 					lateIndexes[string(pathAlbumIndexKey(rec.Path, rec.RequestID, key))] = pathAlbumIndexEntry(rec.Path, rec.RequestID, key)
-					return addUpdate(key, raw, target)
+					_, err := addUpdate(key, raw, target)
+					return err
 				}); err != nil {
 					return err
 				}
@@ -170,6 +194,16 @@ func RefreshPathDigests(engine *dataengine.Engine, paths []string) (int, error) 
 	})
 	if err != nil {
 		return 0, err
+	}
+	if len(staleIndexes) > 0 {
+		orderedStale := make([]pathIndexEntry, 0, len(staleIndexes))
+		for _, entry := range staleIndexes {
+			orderedStale = append(orderedStale, entry)
+		}
+		sort.Slice(orderedStale, func(i, j int) bool { return string(orderedStale[i].key) < string(orderedStale[j].key) })
+		if err := deleteStalePathIndexEntries(engine, orderedStale); err != nil {
+			return 0, err
+		}
 	}
 	if len(lateIndexes) > 0 {
 		ordered := make([]pathIndexEntry, 0, len(lateIndexes))

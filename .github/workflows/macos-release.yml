@@ -39,10 +39,6 @@ jobs:
   build:
     name: macOS ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    # Homebrew stopped publishing bottles for Intel macOS, so the ARM runner
-    # installs ffmpeg in a minute while the Intel runner has to build it (and
-    # its dependencies) from source. Each arch gets its own budget instead of
-    # one timeout that is either too small for Intel or wasteful for ARM.
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
@@ -91,12 +87,15 @@ jobs:
           fi
           if [ "${{ matrix.arch }}" = "amd64" ]; then
             # Homebrew no longer publishes Intel x86_64 bottles (from-source build exceeds 100m);
-            # install pinned static darwin-x64 binaries directly from GitHub Releases.
+            # download pinned static darwin-x64 binaries and verify exact SHA-256 before execution.
             mkdir -p /usr/local/bin
             curl -fsSL -o /usr/local/bin/ffmpeg https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-x64
             curl -fsSL -o /usr/local/bin/ffprobe https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-x64
+            shasum -a 256 -c <<'SHASUMS'
+ebdddc936f61e14049a2d4b549a412b8a40deeff6540e58a9f2a2da9e6b18894  /usr/local/bin/ffmpeg
+fa3add0ce901f7241abe0dfc0155d958fc834aca3f8ce61f87cc712ae669c1e0  /usr/local/bin/ffprobe
+SHASUMS
             chmod +x /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
-            xattr -dr com.apple.quarantine /usr/local/bin/ffmpeg /usr/local/bin/ffprobe 2>/dev/null || true
           else
             export HOMEBREW_NO_AUTO_UPDATE=1
             export HOMEBREW_NO_INSTALL_CLEANUP=1

@@ -79,7 +79,14 @@ func playlistPageRequestWithToken(ctx context.Context, spec remotePlatform, orig
 		endpoint := origin + spec.Path + url.PathEscape(id) + "/tracks?offset=" + strconv.Itoa(page*100) + "&limit=100"
 		return http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	case "api.music.apple.com":
-		return http.NewRequestWithContext(ctx, http.MethodGet, origin+spec.Path+url.PathEscape(id), nil)
+		if page == 0 || strings.TrimSpace(pageToken) == "" {
+			return http.NewRequestWithContext(ctx, http.MethodGet, origin+spec.Path+url.PathEscape(id), nil)
+		}
+		nextPath := strings.TrimSpace(pageToken)
+		if !strings.HasPrefix(nextPath, "/") || strings.HasPrefix(nextPath, "//") {
+			return nil, errors.New("Apple Music 翻页路径无效")
+		}
+		return http.NewRequestWithContext(ctx, http.MethodGet, origin+nextPath, nil)
 	case "www.googleapis.com":
 		endpoint, err := url.Parse(origin + spec.Path)
 		if err != nil {
@@ -177,18 +184,30 @@ func decodeExtraPlaylist(platform, id string, decoded map[string]any) ([]playlis
 		if len(list) == 0 {
 			return nil, "", 0, true, errors.New("Apple Music 歌单不存在或未公开")
 		}
-		meta, _ := list[0].(map[string]any)
-		if meta == nil {
+		first, _ := list[0].(map[string]any)
+		if first == nil {
 			return nil, "", 0, true, errors.New("Apple Music 歌单不存在或未公开")
 		}
-		if meta["id"] != nil && textField(meta["id"]) != id {
-			return nil, "", 0, true, errors.New("Apple Music 返回了其他歌单")
+		// 后续翻页（/tracks?offset=...）直接返回曲目数组与顶层 next 游标。
+		if rels, hasRels := first["relationships"].(map[string]any); hasRels {
+			if first["id"] != nil && textField(first["id"]) != id {
+				return nil, "", 0, true, errors.New("Apple Music 返回了其他歌单")
+			}
+			attrs, _ := first["attributes"].(map[string]any)
+			trackRel, _ := rels["tracks"].(map[string]any)
+			rows := appleRows(trackRel["data"])
+			total := len(rows)
+			if strings.TrimSpace(textField(trackRel["next"])) != "" {
+				total = len(rows) + 1
+			}
+			return rows, textField(attrs["name"]), total, true, nil
 		}
-		attrs, _ := meta["attributes"].(map[string]any)
-		rels, _ := meta["relationships"].(map[string]any)
-		trackRel, _ := rels["tracks"].(map[string]any)
-		rows := appleRows(trackRel["data"])
-		return rows, textField(attrs["name"]), len(rows), true, nil
+		rows := appleRows(list)
+		total := len(rows)
+		if strings.TrimSpace(textField(decoded["next"])) != "" {
+			total = len(rows) + 1
+		}
+		return rows, "", total, true, nil
 	case "youtube":
 		rows := youtubeRows(decoded["items"])
 		total := len(rows)

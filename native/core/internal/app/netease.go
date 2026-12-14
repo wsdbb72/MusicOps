@@ -948,14 +948,28 @@ func (a *App) recoverNeteaseFromSecondaryStreams(ctx context.Context, plan Searc
 	seenArtists := map[string]bool{}
 	notes := []string{}
 	class := downloadpolicy.ClassNoResult
+	const (
+		maxSecondaryStreamAttemptsTotal     = 6
+		maxSecondaryStreamAttemptsPerSource = 3
+	)
+	attempts := 0
 	for _, source := range []string{"qqmusic", "kugou", "kuwo"} {
+		if ctx.Err() != nil || attempts >= maxSecondaryStreamAttemptsTotal {
+			break
+		}
+		perSource := 0
 		for _, artist := range artists {
+			if ctx.Err() != nil || attempts >= maxSecondaryStreamAttemptsTotal || perSource >= maxSecondaryStreamAttemptsPerSource {
+				break
+			}
 			artist = strings.TrimSpace(artist)
 			key := normalizeNeteaseArtist(artist)
 			if artist == "" || key == "" || seenArtists[source+"\x00"+key] {
 				continue
 			}
 			seenArtists[source+"\x00"+key] = true
+			attempts++
+			perSource++
 			recoveryPlan := plan
 			recoveryPlan.ExpectedTitle = anchor.Name
 			recoveryPlan.ExpectedArtist = artist

@@ -287,7 +287,10 @@ func (r *Repository) Progress(token Token, point Point) (Checkpoint, error) {
 		Percent        float64
 	}{point.Phase, point.Message, point.Percent})
 	hash := digest(content)
-	for retry := 0; retry < 256; retry++ {
+	for retry := 0; retry < 32; retry++ {
+		if retry > 0 {
+			casBackoff(retry)
+		}
 		var result Checkpoint
 		var conditions []dataengine.Condition
 		var mutations []dataengine.Mutation

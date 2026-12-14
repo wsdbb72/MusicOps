@@ -199,8 +199,9 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 		return empty, err
 	}
 	var (
-		republishMissing bool
-		republishRaw     []byte
+		republishMissing  bool
+		republishRaw      []byte
+		republishExisting record
 	)
 	if existingRaw, found, err := readRaw(engine, releaseKey(input.RequestID)); err != nil {
 		return empty, err
@@ -224,6 +225,7 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 				}
 				republishMissing = true
 				republishRaw = existingRaw
+				republishExisting = existing
 			} else {
 				return empty, fmt.Errorf("%w: committed release target no longer matches its record", ErrConflict)
 			}
@@ -365,8 +367,19 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 	if !exists {
 		temp := filepath.Join(folder, ".musicops-"+input.RequestID+".partial")
 		if err = writeNew(temp, body); err != nil {
-			os.Remove(temp)
-			return empty, err
+			// 若上次发布在重命名前崩溃残留了同 RequestID 的普通 .partial 文件，
+			// 在已持有路径锁的前提下安全清理后重试一次，避免下一次发布无故失败。
+			if errors.Is(err, os.ErrExist) {
+				if staleInfo, statErr := os.Lstat(temp); statErr == nil && staleInfo.Mode().IsRegular() {
+					if removeErr := os.Remove(temp); removeErr == nil {
+						err = writeNew(temp, body)
+					}
+				}
+			}
+			if err != nil {
+				_ = os.Remove(temp)
+				return empty, err
+			}
 		}
 		if replaceExisting {
 			backup = replacementBackup
@@ -428,6 +441,10 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 		DecodeState: decodeState, Origin: origin, SourceName: input.SourceName, TorrentManaged: input.TorrentManaged,
 		State: "published", Verified: true, LibraryPublished: true, Library: library, IndexedStat: snapshot,
 		// Downloaded stays false: a verified local import is not a download.
+	}
+	if republishMissing {
+		rec.AliasedFrom = republishExisting.AliasedFrom
+		rec.AliasOfRequestID = republishExisting.AliasOfRequestID
 	}
 	encoded, err := json.Marshal(rec)
 	if err != nil {
@@ -503,10 +520,8 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 		// cannot leave an orphaned library file behind. A destination whose
 		// bytes differ from our digest belongs to another publish and is left alone.
 		if created {
-			if data, readErr := os.ReadFile(dest); readErr == nil {
-				if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) == digest {
-					_ = os.Remove(dest)
-				}
+			if sameFile(dest, digest) == nil {
+				_ = os.Remove(dest)
 			}
 		}
 		if restoreErr := restoreOriginal(); restoreErr != nil {

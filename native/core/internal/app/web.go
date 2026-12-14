@@ -370,8 +370,13 @@ const appJS = `(function () {
           if (eligible.length) {
             eligible.forEach(function(id) { ids.add(id); });
           } else {
-            var jid = job.job_id || "";
-            if (jid) skipOnlyIds.add(jid);
+            var pending = Array.isArray(job.needs_review_job_ids) ? job.needs_review_job_ids.filter(Boolean) : [];
+            if (pending.length) {
+              pending.forEach(function(id) { skipOnlyIds.add(id); });
+            } else {
+              var jid = job.job_id || "";
+              if (jid) skipOnlyIds.add(jid);
+            }
           }
         });
         cursor = page.next || "";
@@ -1599,6 +1604,27 @@ const appJS = `(function () {
       setBusy(false);
     }
   }
+  function preserveUnsavedInputs(skipIds, fn) {
+    var skip = {};
+    (skipIds || []).forEach(function(id) { if (id) skip[id] = true; });
+    var saved = {};
+    var activeId = document.activeElement && document.activeElement.id ? document.activeElement.id : "";
+    document.querySelectorAll("input[id], textarea[id], select[id]").forEach(function(el) {
+      if (!el.id || skip[el.id]) return;
+      saved[el.id] = el.type === "checkbox" || el.type === "radio" ? {checked: el.checked} : {value: el.value};
+    });
+    fn();
+    Object.keys(saved).forEach(function(id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      if ("checked" in saved[id]) el.checked = saved[id].checked;
+      else el.value = saved[id].value;
+    });
+    if (activeId && !skip[activeId]) {
+      var target = document.getElementById(activeId);
+      if (target && typeof target.focus === "function") target.focus();
+    }
+  }
   async function saveCookie(site) {
     if (loading) return;
     var field = document.getElementById("cookie-" + site);
@@ -1608,7 +1634,7 @@ const appJS = `(function () {
       var body = await postSetting("/v1/settings/cookies", {site: site, cookie_json: field ? field.value : ""});
       cookieSettings = Array.isArray(body.sites) ? body.sites : [];
       setStatus("ok", site + " Cookie 已保存。");
-      render();
+      preserveUnsavedInputs(["cookie-" + site], renderSettings);
     } catch (err) {
       setStatus("fail", "保存失败。" + (err && err.message ? "（" + err.message + "）" : ""));
     } finally {
@@ -1631,7 +1657,7 @@ const appJS = `(function () {
       });
       aiSettings = body.ai;
       setStatus("ok", "已保存。");
-      renderSettings();
+      preserveUnsavedInputs(["ai-key"], renderSettings);
     } catch (err) {
       setStatus("fail", "保存失败。" + (err && err.message ? "（" + err.message + "）" : ""));
     } finally {

@@ -65,12 +65,15 @@ func PrepareDedupeAlias(engine *dataengine.Engine, input DedupeAliasInput) (Dedu
 	if strings.TrimSpace(input.Library) == "" || strings.TrimSpace(input.KeeperPath) == "" {
 		return empty, dataengine.ErrInvalidRequest
 	}
+	if !filepath.IsAbs(input.Library) || !filepath.IsAbs(input.KeeperPath) {
+		return empty, dataengine.ErrInvalidRequest
+	}
 	library, err := filepath.Abs(filepath.Clean(input.Library))
-	if err != nil || library != filepath.Clean(library) {
+	if err != nil {
 		return empty, dataengine.ErrInvalidRequest
 	}
 	keeper, err := filepath.Abs(filepath.Clean(input.KeeperPath))
-	if err != nil || keeper != filepath.Clean(keeper) || !inside(library, keeper) {
+	if err != nil || !inside(library, keeper) {
 		return empty, dataengine.ErrInvalidRequest
 	}
 	realLibrary, err := filepath.EvalSymlinks(library)
@@ -165,6 +168,9 @@ func PrepareDedupeAlias(engine *dataengine.Engine, input DedupeAliasInput) (Dedu
 		if err := appendPathReleaseIndexIfMissing(engine, &batch.Conditions, &batch.Mutations, keeper, input.RequestID); err != nil {
 			return empty, err
 		}
+		if err := appendDeletePathReleaseIndexIfPresent(engine, &batch.Conditions, &batch.Mutations, rec.Path, input.RequestID); err != nil {
+			return empty, err
+		}
 	}
 	keys, err := albumKeysFor(engine, rec.RootID)
 	if err != nil {
@@ -190,6 +196,9 @@ func PrepareDedupeAlias(engine *dataengine.Engine, input DedupeAliasInput) (Dedu
 			if err := appendPathAlbumIndexIfMissing(engine, &batch.Conditions, &batch.Mutations, keeper, input.RequestID, key); err != nil {
 				return empty, err
 			}
+			if err := appendDeletePathAlbumIndexIfPresent(engine, &batch.Conditions, &batch.Mutations, rec.Path, input.RequestID, key); err != nil {
+				return empty, err
+			}
 		}
 	}
 	if matched == 0 {
@@ -209,6 +218,9 @@ func PrepareDedupeAlias(engine *dataengine.Engine, input DedupeAliasInput) (Dedu
 		batch.Mutations = append(batch.Mutations, dataengine.Mutation{Key: key, Value: encoded})
 		if pathChanged {
 			if err := appendPathAlbumIndexIfMissing(engine, &batch.Conditions, &batch.Mutations, keeper, input.RequestID, key); err != nil {
+				return empty, err
+			}
+			if err := appendDeletePathAlbumIndexIfPresent(engine, &batch.Conditions, &batch.Mutations, rec.Path, input.RequestID, key); err != nil {
 				return empty, err
 			}
 		}

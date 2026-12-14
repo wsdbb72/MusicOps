@@ -237,7 +237,11 @@ func LinuxDefaultKeyFile() string {
 	if existing := os.Getenv("MUSICOPS_VAULT_KEY_FILE"); existing != "" {
 		return existing
 	}
-	path := filepath.Join(UserDataRoot(), "MusicOps", "vault.key")
+	root := strings.TrimSpace(UserDataRoot())
+	if root == "" || !filepath.IsAbs(root) {
+		return ""
+	}
+	path := filepath.Join(root, "MusicOps", "vault.key")
 	_ = os.Setenv("MUSICOPS_VAULT_KEY_FILE", path)
 	return path
 }

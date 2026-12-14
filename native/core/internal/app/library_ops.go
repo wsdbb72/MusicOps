@@ -362,7 +362,11 @@ func (a *App) libraryWorkflow(w http.ResponseWriter, r *http.Request) {
 		chosen = append(chosen, resolved)
 	}
 	if !body.Confirmed {
-		files, total, offset := a.libraryFilePage(0, 20)
+		files, total, offset, pageErr := a.libraryFilePage(0, 20)
+		if pageErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": pageErr.Error()})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": true, "started": false, "downloaded": false, "imported": false,
 			"files": files, "total": total, "offset": offset, "paths": chosen,
@@ -600,7 +604,7 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 		note := "标签已经和目录一致，没有改动文件。"
 		sidecarWritten := false
 		if existing := firstTagValue(current.Raw, "LYRICS"); lyricsTextUsable(existing) && !hasLyricsSidecar(path) {
-			if writeLyricsSidecar(path, existing) == nil {
+			if writeLyricsSidecarNoOverwrite(path, existing) == nil {
 				sidecarWritten = true
 				note += "已按标签内容补写同名 lrc（Roon / Plex / Navidrome 读文件）。"
 			}
@@ -618,7 +622,7 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	settings, _ := a.loadLyricsSettings()
 	mode := coverWriteMode(body.CoverMode, settings)
-	if len(updates) > 0 || cover != nil && mode == "embed" {
+	if len(updates) > 0 || cover != nil && mode == "embedded" {
 		if err := checkNotHardlinked(path); err != nil {
 			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "HARDLINK_EDIT_FORBIDDEN", "written": false, "error": err.Error()})
 			return
@@ -1275,11 +1279,15 @@ func (a *App) libraryFiles(w http.ResponseWriter, r *http.Request) {
 			limit = value
 		}
 	}
-	files, total, offset := a.libraryFilePage(offset, limit)
+	files, total, offset, err := a.libraryFilePage(offset, limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "files": files, "total": total, "offset": offset, "downloaded": false})
 }
 
-func (a *App) libraryFilePage(offset, limit int) ([]string, int, int) {
+func (a *App) libraryFilePage(offset, limit int) ([]string, int, int, error) {
 	root := a.libraryDir()
 	files := []string{}
 	if entries, err := audiorelease.ListIndexed(a.engine); err == nil {
@@ -1296,7 +1304,7 @@ func (a *App) libraryFilePage(offset, limit int) ([]string, int, int) {
 		}
 	}
 	if len(files) == 0 {
-		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				if skipLibraryWalkError(root, path, walkErr) {
 					return nil
@@ -1318,7 +1326,9 @@ func (a *App) libraryFilePage(offset, limit int) ([]string, int, int) {
 			}
 			files = append(files, path)
 			return nil
-		})
+		}); err != nil {
+			return nil, 0, offset, err
+		}
 	}
 	sort.Strings(files)
 	if offset > len(files) {
@@ -1331,7 +1341,7 @@ func (a *App) libraryFilePage(offset, limit int) ([]string, int, int) {
 	if end > len(files) {
 		end = len(files)
 	}
-	return append([]string(nil), files[offset:end]...), len(files), offset
+	return append([]string(nil), files[offset:end]...), len(files), offset, nil
 }
 
 // fetchArtwork reads the lyrics and the cover for one track from the lyrics

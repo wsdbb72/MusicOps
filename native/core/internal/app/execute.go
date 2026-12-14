@@ -193,13 +193,12 @@ func (a *App) confirmExternalSearchIdentity(ctx context.Context, token taskrepo.
 	if plan == nil {
 		return false
 	}
-	// 仅对明确的单曲搜索任务（歌单/单曲点歌，或外部客户端以 scene=upgrade 且无本地替换基线
-	// LibraryTracks 提交的单曲点歌）执行在线单曲核身；裸专辑搜索必须停在人工核对检查点，
-	// 绝不能把专辑名当成单曲名去匹配并伪造 TracklistVerified 证据。
+	// 仅对携带明确单曲证据的搜索任务执行在线单曲核身；绝不凭 scene 字符串
+	// （如 playlist / upgrade）放行裸专辑搜索，防止裸专辑名被改写成单曲或伪造
+	// TracklistVerified 证据。
 	isExplicitSingleTrack := strings.TrimSpace(plan.PlaylistTrack) != "" ||
 		plan.NeteaseTrackOnly ||
-		plan.Scene == "playlist" ||
-		(plan.Scene == "upgrade" && len(plan.LibraryTracks) == 0)
+		plan.NeteaseSongID > 0
 	if !isExplicitSingleTrack {
 		return false
 	}

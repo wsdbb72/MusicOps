@@ -629,19 +629,55 @@ func PCMHash(path string) (string, error) {
 }
 
 func flacPCMHash(path string) (string, error) {
-	decoded, err := decodePCM(path)
+	flacFile, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
-	if decoded.bits < 4 || decoded.bits > 32 {
-		return "", refuse("BAD_FLAC", fmt.Sprintf("不支持的 FLAC 位深：%d", decoded.bits))
+	defer flacFile.Close()
+	audio, _, err := readFLACStreamInfo(flacFile)
+	if err != nil {
+		return "", err
+	}
+	if audio.bits < 4 || audio.bits > 32 {
+		return "", refuse("BAD_FLAC", fmt.Sprintf("不支持的 FLAC 位深：%d", audio.bits))
 	}
 	sh := sha256.New()
-	width := (decoded.bits + 7) / 8
-	buf := make([]byte, width)
-	for _, sample := range decoded.samples {
-		writeCanonical(buf, sample, decoded.bits)
-		_, _ = sh.Write(buf)
+	width := (audio.bits + 7) / 8
+	sampleBuf := make([]byte, width)
+	buf := make([]byte, 0, 256*1024)
+	eof := false
+	frame := 0
+	for {
+		if !eof && len(buf) < 16 {
+			var rerr error
+			buf, eof, rerr = fillVerifyBuf(flacFile, buf, 16)
+			if rerr != nil {
+				return "", rerr
+			}
+		}
+		if len(buf) == 0 {
+			break
+		}
+		need := estimateFLACFrameBytes(buf, audio)
+		if !eof && len(buf) < need {
+			var rerr error
+			buf, eof, rerr = fillVerifyBuf(flacFile, buf, need)
+			if rerr != nil {
+				return "", rerr
+			}
+		}
+		used, samples, err := decodeFrame(buf, audio, frame)
+		if err != nil {
+			return "", err
+		}
+		for _, sample := range samples {
+			writeCanonical(sampleBuf, sample, audio.bits)
+			_, _ = sh.Write(sampleBuf)
+		}
+		remaining := len(buf) - used
+		copy(buf[:remaining], buf[used:])
+		buf = buf[:remaining]
+		frame++
 	}
 	return hex.EncodeToString(sh.Sum(nil)), nil
 }
@@ -1380,68 +1416,6 @@ type decodedAudio struct {
 	channels int
 	bits     int
 	rate     int
-	samples  []int32
-}
-
-func decodePCM(path string) (decodedAudio, error) {
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return decodedAudio{}, err
-	}
-	if len(body) < 4 || string(body[:4]) != "fLaC" {
-		return decodedAudio{}, refuse("VERIFY", "转码输出不是 FLAC")
-	}
-	pos := 4
-	var audio decodedAudio
-	var md5sum []byte
-	for pos+4 <= len(body) {
-		header := body[pos]
-		last := header&0x80 != 0
-		typ := header & 0x7f
-		n := int(body[pos+1])<<16 | int(body[pos+2])<<8 | int(body[pos+3])
-		pos += 4
-		if pos+n > len(body) {
-			return decodedAudio{}, refuse("VERIFY", "FLAC 元数据不完整")
-		}
-		block := body[pos : pos+n]
-		pos += n
-		if typ == 0 && len(block) == 34 {
-			v := binary.BigEndian.Uint64(block[10:18])
-			audio.rate = int(v >> 44)
-			audio.channels = int((v>>41)&0x7) + 1
-			audio.bits = int((v>>36)&0x1f) + 1
-			md5sum = append([]byte(nil), block[18:34]...)
-		}
-		if last {
-			break
-		}
-	}
-	if audio.channels == 0 || audio.bits == 0 {
-		return decodedAudio{}, refuse("VERIFY", "FLAC 缺少流信息")
-	}
-	frame := 0
-	for pos < len(body) {
-		next, samples, err := decodeFrame(body[pos:], audio, frame)
-		if err != nil {
-			return decodedAudio{}, err
-		}
-		audio.samples = append(audio.samples, samples...)
-		pos += next
-		frame++
-	}
-	_ = md5sum
-	return audio, nil
-}
-
-func streamMD5(body []byte) []byte {
-	if len(body) < 42 || string(body[:4]) != "fLaC" {
-		return nil
-	}
-	n := int(body[5])<<16 | int(body[6])<<8 | int(body[7])
-	if body[4]&0x7f != 0 || 8+n > len(body) || n < 34 {
-		return nil
-	}
-	return body[8+18 : 8+34]
 }
 
 func decodeFrame(frame []byte, info decodedAudio, number int) (int, []int32, error) {
@@ -1552,59 +1526,6 @@ func (b *bitReader) align() {
 
 func (b *bitReader) bytesUsed() int { return b.used }
 
-func embedCover(data, image []byte, mime string) ([]byte, error) {
-	if mime == "" {
-		if len(image) >= 2 && image[0] == 0xff && image[1] == 0xd8 {
-			mime = "image/jpeg"
-		} else if len(image) >= 8 && string(image[:8]) == "\x89PNG\r\n\x1a\n" {
-			mime = "image/png"
-		} else {
-			return nil, refuse("BAD_WAV", "WAV 内嵌封面不是 JPEG 或 PNG，没有转换")
-		}
-	}
-	payload := picturePayload(mime, image)
-	if len(data) < 4 || string(data[:4]) != "fLaC" {
-		return nil, refuse("VERIFY", "转码输出不是 FLAC")
-	}
-	blocks := []struct {
-		typ  byte
-		data []byte
-	}{}
-	pos := 4
-	for pos+4 <= len(data) {
-		header := data[pos]
-		last := header&0x80 != 0
-		typ := header & 0x7f
-		n := int(data[pos+1])<<16 | int(data[pos+2])<<8 | int(data[pos+3])
-		pos += 4
-		if pos+n > len(data) {
-			return nil, refuse("VERIFY", "FLAC 元数据不完整")
-		}
-		blocks = append(blocks, struct {
-			typ  byte
-			data []byte
-		}{typ, append([]byte(nil), data[pos:pos+n]...)})
-		pos += n
-		if last {
-			break
-		}
-	}
-	audio := append([]byte(nil), data[pos:]...)
-	blocks = append(blocks, struct {
-		typ  byte
-		data []byte
-	}{6, payload})
-	var out bytes.Buffer
-	out.WriteString("fLaC")
-	for i, block := range blocks {
-		if err := writeBlock(&out, block.typ, block.data, i == len(blocks)-1); err != nil {
-			return nil, err
-		}
-	}
-	out.Write(audio)
-	return out.Bytes(), nil
-}
-
 func picturePayload(mime string, image []byte) []byte {
 	desc := "MusicOps front cover"
 	var buf bytes.Buffer
@@ -1633,14 +1554,19 @@ func ReadDescription(path string) (Tags, error) {
 	return tags, err
 }
 
-// FormatMD5 reports the STREAMINFO MD5 of a FLAC file.
+// FormatMD5 reports the STREAMINFO MD5 of a FLAC file by reading only its
+// metadata blocks without loading the entire audio stream into memory.
 func FormatMD5(path string) (string, error) {
-	body, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
-	sum := streamMD5(body)
-	if sum == nil {
+	defer file.Close()
+	_, sum, err := readFLACStreamInfo(file)
+	if err != nil {
+		return "", err
+	}
+	if len(sum) == 0 {
 		return "", fmt.Errorf("没有读到 FLAC MD5")
 	}
 	return hex.EncodeToString(sum), nil

@@ -1194,6 +1194,10 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 				for _, path := range chunk {
 					state.releaseAttempt("catalog|" + path)
 				}
+			} else if len(counts.FailedPaths) > 0 {
+				for _, path := range counts.FailedPaths {
+					state.releaseAttempt("catalog|" + path)
+				}
 			}
 			processed += len(chunk)
 			state.update(func(report *libraryAutomationReport) {
@@ -1248,6 +1252,10 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 			counts, err := a.runAutomatedGenericScrapeDir(ctx, dir, chunk)
 			if err != nil || ctx.Err() != nil {
 				for _, path := range chunk {
+					state.releaseAttempt("catalog-generic|" + path)
+				}
+			} else if len(counts.FailedPaths) > 0 {
+				for _, path := range counts.FailedPaths {
 					state.releaseAttempt("catalog-generic|" + path)
 				}
 			}
@@ -1418,6 +1426,7 @@ func (a *App) runAutomatedScrapeChunk(ctx context.Context, paths []string, withA
 	counts.Failed += left.Failed
 	counts.LyricsWritten += left.LyricsWritten
 	counts.CoverWritten += left.CoverWritten
+	counts.FailedPaths = append(counts.FailedPaths, left.FailedPaths...)
 	if leftErr != nil {
 		return counts, leftErr
 	}
@@ -1426,6 +1435,7 @@ func (a *App) runAutomatedScrapeChunk(ctx context.Context, paths []string, withA
 	counts.Failed += right.Failed
 	counts.LyricsWritten += right.LyricsWritten
 	counts.CoverWritten += right.CoverWritten
+	counts.FailedPaths = append(counts.FailedPaths, right.FailedPaths...)
 	return counts, rightErr
 }
 
@@ -1440,6 +1450,7 @@ func (a *App) runAutomatedGenericScrapeDir(ctx context.Context, dir string, path
 		info, err := probeGenericAudio(ctx, path)
 		if err != nil || info.Artist == "" || info.Album == "" || info.Title == "" {
 			counts.Failed++
+			counts.FailedPaths = append(counts.FailedPaths, path)
 			continue
 		}
 		albumArtist := firstNonEmpty(info.AlbumArtist, info.Artist)
@@ -1581,6 +1592,7 @@ type automationScrapeCounts struct {
 	Failed        int
 	LyricsWritten int
 	CoverWritten  int
+	FailedPaths   []string
 }
 
 func (a *App) runScrapeBatch(ctx context.Context, paths []string, withArtwork bool) (automationScrapeCounts, error) {
@@ -1610,11 +1622,29 @@ func (a *App) runScrapeBatch(ctx context.Context, paths []string, withArtwork bo
 		Failed        int `json:"failed"`
 		LyricsWritten int `json:"lyrics_written"`
 		CoverWritten  int `json:"cover_written"`
+		Items         []struct {
+			Path string `json:"path"`
+			OK   bool   `json:"ok"`
+		} `json:"items"`
 	}
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		return automationScrapeCounts{}, err
 	}
-	return automationScrapeCounts{Written: decoded.Written, Failed: decoded.Failed, LyricsWritten: decoded.LyricsWritten, CoverWritten: decoded.CoverWritten}, nil
+	failedPaths := []string{}
+	for _, item := range decoded.Items {
+		if !item.OK && strings.TrimSpace(item.Path) != "" {
+			failedPaths = append(failedPaths, item.Path)
+		}
+	}
+	if decoded.Failed > 0 && len(failedPaths) == 0 {
+		// 若响应未逐条列出失败路径，保守释放整批占位以免失败文件被 24 小时静默跳过。
+		failedPaths = append(failedPaths, paths...)
+	}
+	return automationScrapeCounts{
+		Written: decoded.Written, Failed: decoded.Failed,
+		LyricsWritten: decoded.LyricsWritten, CoverWritten: decoded.CoverWritten,
+		FailedPaths: failedPaths,
+	}, nil
 }
 
 func maintenanceNeedsCatalogTags(tags *flactags.Tags) bool {

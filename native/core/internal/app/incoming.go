@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
 )
@@ -17,6 +19,8 @@ import (
 // is verified later by /v1/audio/release, which is the only step that can
 // put a file into the library. Nothing is written anywhere else, and an
 // existing file is never overwritten.
+var incomingUploadSeq atomic.Uint64
+
 func (a *App) uploadIncoming(w http.ResponseWriter, r *http.Request) {
 	limit := a.incomingAudioLimit()
 	r.Body = http.MaxBytesReader(w, r.Body, limit+(1<<20))
@@ -66,12 +70,13 @@ func (a *App) uploadIncoming(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE"})
 		return
 	}
-	release, err := a.reserveAudioCache(incoming, header.Size)
-	if err != nil {
+	// 仅在锁内登记缓存预留配额后立刻释放全局互斥锁，避免整文件拷贝阻塞其它音频写入。
+	reservationID := "incoming-upload-" + strconv.FormatUint(incomingUploadSeq.Add(1), 10)
+	if err := a.reserveAudioCacheDownload(reservationID, incoming, header.Size); err != nil {
 		writeJSON(w, http.StatusInsufficientStorage, map[string]any{"ok": false, "code": "CACHE_LIMIT", "error": err.Error()})
 		return
 	}
-	defer release()
+	defer a.clearAudioCacheDownload(reservationID)
 	// The name is a validated basename, so the destination is always inside
 	// incoming/. O_EXCL keeps an existing delivery from being overwritten.
 	out, err := os.OpenFile(filepath.Join(incoming, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -113,9 +118,9 @@ func (a *App) incomingAudioLimit() int64 {
 	return audiorelease.MaxAudioBytes
 }
 
-// validIncomingName accepts only a plain basename: no directories, no empty
-// names, no separators. The standard multipart parser already strips
-// directory components, so this is defence in depth for hand-built requests.
+// validIncomingName accepts only a plain basename with no leading/trailing
+// whitespace, directories, or separators, matching safeIncomingName used at
+// release time so an uploaded file is never rejected later on publish.
 func validIncomingName(name string) bool {
-	return name != "" && name != "." && name != ".." && filepath.Base(name) == name && !strings.ContainsAny(name, `/\`)
+	return safeIncomingName(name)
 }

@@ -129,6 +129,9 @@ func (r *Repository) acceptAction(job *Job, task *taskrepo.Task) ReviewAction {
 	if job.TaskType != "search" {
 		return ReviewAction{Action: "accept", Reason: "候选只能在检索任务上确认，获取任务请重试或跳过"}
 	}
+	if task == nil && isMigratedHeldJob(job) {
+		return ReviewAction{Action: "accept", Allowed: true}
+	}
 	if task == nil || task.State != "blocked" {
 		return ReviewAction{Action: "accept", Reason: "任务状态不允许确认"}
 	}
@@ -137,6 +140,11 @@ func (r *Repository) acceptAction(job *Job, task *taskrepo.Task) ReviewAction {
 
 func (r *Repository) retryAction(job *Job, task *taskrepo.Task) ReviewAction {
 	if task == nil {
+		if isMigratedHeldJob(job) {
+			if _, _, _, ok := migratedHeldRetrySpec(*job); ok {
+				return ReviewAction{Action: "retry", Allowed: true}
+			}
+		}
 		return ReviewAction{Action: "retry", Reason: "没有可重试的任务"}
 	}
 	switch job.Stage {
@@ -217,12 +225,23 @@ func (r *Repository) Review(requestID, jobID string, in ReviewDecision, nowNS in
 			return Result{}, ErrNotFound
 		}
 		if task == nil {
-			if in.Action == "skip" && isMigratedHeldJob(job) {
-				res, skipErr := r.reviewSkipHeld(requestID, *job, nowNS)
-				if errors.Is(skipErr, errRetry) {
+			if isMigratedHeldJob(job) {
+				var heldRes Result
+				var heldErr error
+				switch in.Action {
+				case "skip":
+					heldRes, heldErr = r.reviewSkipHeld(requestID, *job, nowNS)
+				case "retry":
+					heldRes, heldErr = r.reviewRetryHeld(requestID, *job, in, nowNS)
+				case "accept":
+					heldRes, heldErr = r.reviewAcceptHeld(requestID, *job, in, nowNS)
+				default:
+					return Result{}, ErrStale
+				}
+				if errors.Is(heldErr, errRetry) {
 					continue
 				}
-				return res, skipErr
+				return heldRes, heldErr
 			}
 			return Result{}, ErrStale
 		}
@@ -248,6 +267,173 @@ func (r *Repository) Review(requestID, jobID string, in ReviewDecision, nowNS in
 		return res, err
 	}
 	return Result{}, ErrStale
+}
+
+func migratedHeldRetrySpec(job Job) (command, lane, stage string, ok bool) {
+	switch job.TaskType {
+	case "search":
+		return cmdSearch, "aux", "searching", true
+	case "identification":
+		return cmdIdentify, "identify", "identifying", true
+	case "album":
+		return cmdProcess, "aux", "requesting", true
+	default:
+		return "", "", "", false
+	}
+}
+
+func (r *Repository) reviewRetryHeld(requestID string, job Job, in ReviewDecision, nowNS int64) (Result, error) {
+	if job.Paused || !isMigratedHeldJob(&job) {
+		return Result{}, ErrStale
+	}
+	command, lane, stage, ok := migratedHeldRetrySpec(job)
+	if !ok {
+		return Result{}, ErrStale
+	}
+	payload := in.Plan
+	if len(payload) == 0 {
+		payload = []byte(`{}`)
+	}
+	if len(payload) > taskrepo.PayloadLimit || !json.Valid(payload) {
+		return Result{}, dataengine.ErrInvalidRequest
+	}
+	taskID := job.ID
+	spec := taskrepo.Spec{
+		ID:        taskID,
+		Command:   command,
+		Lane:      lane,
+		Priority:  jobPriority(job),
+		CreatedNS: nowNS,
+	}
+	extra, _ := json.Marshal(struct{ JobID, Action string }{job.ID, "retry-held"})
+	result, err := r.tasks.CreateOwned(requestID, spec, payload, job.ID, extra, func(v *dataengine.View, _, after *taskrepo.Task, _ []taskrepo.Task) ([]dataengine.Condition, []dataengine.Mutation, json.RawMessage, error) {
+		live, raw, err := readJob(v, job.ID)
+		if err != nil || live == nil {
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			return nil, nil, nil, ErrNotFound
+		}
+		if live.Revision != job.Revision || !isMigratedHeldJob(live) {
+			return nil, nil, nil, errRetry
+		}
+		if after == nil || after.ID != taskID || after.WorkflowJobID != job.ID {
+			return nil, nil, nil, ErrStale
+		}
+		next := *live
+		next.Stage = stage
+		next.ActiveTaskID = taskID
+		next.ReviewKind = ""
+		next.ErrorClass = ""
+		next.Paused = false
+		next.Message = "已恢复旧版迁入挂起任务并重新排队"
+		updated, err := bump(next, nowNS, true)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		condition, writes, err := putJob(raw, updated)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		attached, err := json.Marshal(Result{Job: &updated})
+		return []dataengine.Condition{condition}, writes, attached, err
+	})
+	return decode(result, err)
+}
+
+func (r *Repository) reviewAcceptHeld(requestID string, job Job, in ReviewDecision, nowNS int64) (Result, error) {
+	if job.Paused || !isMigratedHeldJob(&job) {
+		return Result{}, ErrStale
+	}
+	if job.ReviewKind != "candidate" || job.TaskType != "search" {
+		return Result{}, ErrStale
+	}
+	if len(in.Plan) == 0 || len(in.Plan) > taskrepo.PayloadLimit || !json.Valid(in.Plan) {
+		return Result{}, dataengine.ErrInvalidRequest
+	}
+	decision := searchdecision.Decision{Action: searchdecision.ActionQueueRequest, SelectedSite: in.Site}
+	if in.Search != nil {
+		if in.Search.Scene != job.Scene {
+			return Result{}, dataengine.ErrInvalidRequest
+		}
+		decided, err := searchdecision.Decide(*in.Search)
+		if err != nil {
+			return Result{}, dataengine.ErrInvalidRequest
+		}
+		decision = decided
+	}
+	childID := processJobID(job.ID)
+	child := job
+	child.ID = childID
+	child.ParentJobID = job.ID
+	child.RootID = job.RootID
+	child.Stage = "requesting"
+	if decision.Action == searchdecision.ActionFallback {
+		child.Stage = "fallback"
+	}
+	child.TaskType = "album"
+	child.TaskGroup = "process"
+	child.ActiveTaskID = childID
+	child.Revision = 1
+	child.CreatedNS = nowNS
+	child.UpdatedNS = nowNS
+	child.StageStartedNS = nowNS
+	child.CancelRequested = false
+	child.Paused = false
+	child.ReviewKind = ""
+	child.ErrorClass = ""
+	child.SearchJobID = job.ID
+	child.ProcessingJobID = ""
+	child.SearchAction = decision.Action
+	child.Message = "已确认候选，等待获取；尚未下载、尚未入库"
+	if !validJob(child) {
+		return Result{}, dataengine.ErrInvalidRequest
+	}
+	spec := taskrepo.Spec{
+		ID:        childID,
+		Command:   cmdProcess,
+		Lane:      "aux",
+		Priority:  jobPriority(job),
+		CreatedNS: nowNS,
+	}
+	extra, _ := json.Marshal(struct{ JobID, Action string }{job.ID, "accept-held"})
+	result, err := r.tasks.CreateOwned(requestID, spec, in.Plan, childID, extra, func(v *dataengine.View, _, after *taskrepo.Task, _ []taskrepo.Task) ([]dataengine.Condition, []dataengine.Mutation, json.RawMessage, error) {
+		live, raw, err := readJob(v, job.ID)
+		if err != nil || live == nil {
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			return nil, nil, nil, ErrNotFound
+		}
+		if live.Revision != job.Revision || !isMigratedHeldJob(live) {
+			return nil, nil, nil, errRetry
+		}
+		if after == nil || after.ID != childID || after.WorkflowJobID != childID {
+			return nil, nil, nil, ErrStale
+		}
+		next := *live
+		next.Stage = "completed"
+		next.ProcessingJobID = childID
+		next.ReviewKind = ""
+		next.ErrorClass = ""
+		next.SearchAction = decision.Action
+		next.Message = child.Message
+		updated, err := bump(next, nowNS, true)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		condSearch, writesSearch, err := putJob(raw, updated)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		condProc, writesProc, err := putJob(nil, child)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		attached, err := json.Marshal(Result{Job: &updated, Children: []Job{child}, Search: &decision})
+		return []dataengine.Condition{condSearch, condProc}, append(writesSearch, writesProc...), attached, err
+	})
+	return decode(result, err)
 }
 
 func (r *Repository) reviewSkipHeld(requestID string, job Job, nowNS int64) (Result, error) {

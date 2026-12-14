@@ -198,7 +198,7 @@ func Run(ctx context.Context, cfg Config) Report {
 	}
 	r.check("manifest_hashes_match", func() error { return CheckManifest(cfg.BundleDir, cfg.ManifestRel, cfg.RequireManifest) })
 	r.check("engines_present", func() error { return CheckEngines(cfg.ServicesDir, cfg.RequireEngines) })
-	r.check("ffmpeg_present", func() error { return checkFFmpegWithTimeout(cfg.ToolsDir, cfg.Timeout) })
+	r.check("ffmpeg_present", func() error { return checkFFmpegWithOptions(cfg.ToolsDir, cfg.Timeout, cfg.RequireEngines) })
 	if !r.report.Checks["core_present_and_executable"] || !r.report.Checks["core_is_go_built"] {
 		r.finish()
 		return r.report
@@ -488,34 +488,45 @@ func CheckEngines(servicesDir string, required bool) error {
 	return nil
 }
 
-// checkFFmpeg requires ffmpeg and ffprobe to run (from the bundle's
-// tools directory or PATH) — the transcode executor resolves them via
-// exec.LookPath.
+// checkFFmpeg requires ffmpeg and ffprobe to run (preferring the bundle's
+// tools directory, falling back to PATH when not requiring bundled tools).
 func checkFFmpeg(toolsDir string) error {
-	return checkFFmpegWithTimeout(toolsDir, 15*time.Second)
+	return checkFFmpegWithOptions(toolsDir, 15*time.Second, false)
 }
 
 func checkFFmpegWithTimeout(toolsDir string, timeout time.Duration) error {
+	return checkFFmpegWithOptions(toolsDir, timeout, false)
+}
+
+func checkFFmpegWithOptions(toolsDir string, timeout time.Duration, requireBundled bool) error {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
 	for _, name := range []string{"ffmpeg", "ffprobe"} {
-		full, err := exec.LookPath(name)
-		if err != nil {
-			// LookPath uses the process PATH; retry the bundle's tools
-			// directory directly.
+		full := ""
+		if strings.TrimSpace(toolsDir) != "" {
 			candidate := filepath.Join(toolsDir, name)
 			if runtime.GOOS == "windows" {
 				candidate += ".exe"
 			}
-			if _, err := os.Stat(candidate); err != nil {
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				full = candidate
+			} else if requireBundled {
+				return fmt.Errorf("bundled %s missing in %s: %w", name, toolsDir, err)
+			}
+		} else if requireBundled {
+			return fmt.Errorf("bundled %s requires a non-empty tools directory", name)
+		}
+		if full == "" {
+			looked, err := exec.LookPath(name)
+			if err != nil {
 				return fmt.Errorf("%s not runnable: %w", name, err)
 			}
-			full = candidate
+			full = looked
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		cmd := exec.CommandContext(ctx, full, "-version")
-		err = cmd.Run()
+		err := cmd.Run()
 		cancel()
 		if err != nil {
 			return fmt.Errorf("%s -version failed: %w", name, err)
@@ -952,7 +963,9 @@ func (r *runner) checkTranscode(stateDir string) error {
 			if receipt["request_id"] != "smoke-tc-1" {
 				continue
 			}
-			if receipt["sha256"] == "" || receipt["pcm_sha256"] == "" {
+			sha256Val, _ := receipt["sha256"].(string)
+			pcmSHA256Val, _ := receipt["pcm_sha256"].(string)
+			if strings.TrimSpace(sha256Val) == "" || strings.TrimSpace(pcmSHA256Val) == "" {
 				return fmt.Errorf("transcode receipt is missing hashes: %v", receipt)
 			}
 			output, _ := receipt["output"].(string)

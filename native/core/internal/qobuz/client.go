@@ -625,11 +625,15 @@ func (c *Client) GetBestLosslessFileURL(ctx context.Context, token, trackID stri
 	return FileURLResult{}, lastErr
 }
 
+// maxDownloadAudioBytes caps a single in-memory Qobuz FLAC download at 256 MiB.
+// Paired with downloadSem (2), total in-flight memory stays capped at 512 MiB.
+const maxDownloadAudioBytes int64 = 256 << 20
+
 // DownloadAudio fetches the FLAC bytes from a signed Qobuz file URL, enforcing
 // a byte ceiling and verifying the fLaC header.
 func (c *Client) DownloadAudio(ctx context.Context, fileURL string, maxBytes int64) ([]byte, error) {
-	if maxBytes <= 0 {
-		maxBytes = 256 << 20 // 256 MiB per-track ceiling; paired with downloadSem (2) caps in-flight memory at 512 MiB
+	if maxBytes <= 0 || maxBytes > maxDownloadAudioBytes {
+		maxBytes = maxDownloadAudioBytes
 	}
 	select {
 	case downloadSem <- struct{}{}:

@@ -128,11 +128,11 @@ func TestXLSXToTableRejectsWideColumnAmplification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create sheet: %v", err)
 	}
-	// XFD1 is column 16384; previously expanded into 16384 tab-separated columns.
+	// XFE1 is column 16385, exceeding Excel's legal maximum (16384 / XFD).
 	_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetData>
-    <row r="1"><c r="XFD1" t="inlineStr"><is><t>boom</t></is></c></row>
+    <row r="1"><c r="XFE1" t="inlineStr"><is><t>boom</t></is></c></row>
   </sheetData>
 </worksheet>`))
 	if err := zw.Close(); err != nil {

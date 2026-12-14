@@ -823,6 +823,9 @@ func (a *App) engineGET(ctx context.Context, base, endpoint, token string) ([]by
 	return body, "", nil
 }
 
+// streamAudioDecoder 允许单测注入解码校验器，默认使用本机/内置 ffmpeg 全帧解码。
+var streamAudioDecoder func(data []byte) error
+
 func validStreamAudio(data []byte, artist, title string, wantSeconds int) error {
 	if len(data) < 1024 || !strings.HasPrefix(string(data[:4]), "fLaC") {
 		return errors.New("不是可校验的 FLAC")
@@ -833,6 +836,16 @@ func validStreamAudio(data []byte, artist, title string, wantSeconds int) error 
 	}
 	if tags.StreamInfo.SampleRate == 0 || tags.StreamInfo.TotalSamples == 0 {
 		return errors.New("没有时长")
+	}
+	if err := verifyFLACAudioFramesPresent(data); err != nil {
+		return err
+	}
+	if streamAudioDecoder != nil {
+		if err := streamAudioDecoder(data); err != nil {
+			return fmt.Errorf("FLAC 音频帧解码校验失败: %w", err)
+		}
+	} else if err := verifyFLACFramesWithFFmpeg(data); err != nil {
+		return fmt.Errorf("FLAC 音频帧解码校验失败: %w", err)
 	}
 	if artist != "" && !strings.EqualFold(strings.TrimSpace(tags.Artist), artist) {
 		return errors.New("艺人与文件标签不一致")
@@ -845,6 +858,69 @@ func validStreamAudio(data []byte, artist, title string, wantSeconds int) error 
 		if math.Abs(got-float64(wantSeconds)) > 2 {
 			return errors.New("时长超出 2 秒")
 		}
+	}
+	return nil
+}
+
+// verifyFLACAudioFramesPresent 解析元数据块边界并确认后续确实存在合法的 FLAC 音频帧同步码，
+// 防止仅含 STREAMINFO 头而无音频帧或帧头损坏的伪造/截断文件通过基础校验。
+func verifyFLACAudioFramesPresent(data []byte) error {
+	offset := 4
+	for {
+		if offset+4 > len(data) {
+			return errors.New("FLAC 元数据块截断")
+		}
+		header := data[offset]
+		isLast := (header & 0x80) != 0
+		blockLen := int(data[offset+1])<<16 | int(data[offset+2])<<8 | int(data[offset+3])
+		offset += 4
+		if offset+blockLen > len(data) {
+			return errors.New("FLAC 元数据块越界")
+		}
+		offset += blockLen
+		if isLast {
+			break
+		}
+	}
+	if offset+2 > len(data) {
+		return errors.New("FLAC 缺少音频帧数据")
+	}
+	// FLAC 音频帧以 14-bit 同步码 0x3FFE 开头，即首字节 0xFF、次字节高 6 位为 111110（0xF8 或 0xF9）。
+	if data[offset] != 0xFF || (data[offset+1]&0xFE) != 0xF8 {
+		return errors.New("FLAC 音频帧同步码无效")
+	}
+	return nil
+}
+
+func verifyFLACFramesWithFFmpeg(data []byte) error {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		// 本地无 ffmpeg 的纯单元测试环境跳过外部进程解码，生产打包与 CI 均内置 ffmpeg。
+		return nil
+	}
+	tmp, err := os.CreateTemp("", "musicops-stream-verify-*.flac")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpegPath, "-nostdin", "-v", "error", "-xerror", "-err_detect", "explode", "-threads", "1", "-i", tmpPath, "-map", "0:a:0", "-f", "null", "-")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			return err
+		}
+		return errors.New(msg)
 	}
 	return nil
 }

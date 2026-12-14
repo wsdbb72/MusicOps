@@ -63,6 +63,9 @@ type Client struct {
 	// response (subscription pushes).
 	OnMessage func(Message)
 
+	// OnError receives protocol decode or routing errors observed by readLoop.
+	OnError func(error)
+
 	closed atomic.Bool
 }
 
@@ -212,6 +215,9 @@ func (c *Client) readLoop() {
 		}
 		message, err := ParseMessage(string(data))
 		if err != nil {
+			if c.OnError != nil {
+				c.OnError(err)
+			}
 			continue
 		}
 		if message.Kind == "REQUEST" {
@@ -229,6 +235,11 @@ func (c *Client) readLoop() {
 				default:
 				}
 			}
+		} else {
+			if c.OnError != nil {
+				c.OnError(fmt.Errorf("roon: unexpected message without positive Request-Id: kind=%s status=%s", message.Kind, message.Status))
+			}
+			continue
 		}
 		if c.OnMessage != nil {
 			c.OnMessage(message)
@@ -285,6 +296,7 @@ func ParseMessage(raw string) (Message, error) {
 			message.Status = parts[2]
 		}
 	}
+	hasRequestID := false
 	for _, line := range lines[1:] {
 		name, value, found := strings.Cut(line, ":")
 		if !found {
@@ -299,7 +311,11 @@ func ParseMessage(raw string) (Message, error) {
 				return Message{}, fmt.Errorf("roon: invalid Request-Id %q", value)
 			}
 			message.RequestID = id
+			hasRequestID = true
 		}
+	}
+	if !hasRequestID {
+		return Message{}, errors.New("roon: missing Request-Id")
 	}
 	return message, nil
 }

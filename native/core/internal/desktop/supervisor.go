@@ -264,31 +264,6 @@ func probeHealth(url, password string) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-// readRendezvous reads core.json and the vault-protected core-password.
-// It returns nil, nil when no rendezvous exists.
-func readRendezvous(profile string) (*rendezvous, string, error) {
-	raw, err := readRendezvousFile(coreJSONPath(profile))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, "", nil
-		}
-		return nil, "", err
-	}
-	var rec rendezvous
-	if err := json.Unmarshal(raw, &rec); err != nil {
-		return nil, "", fmt.Errorf("core.json is corrupt: %w", err)
-	}
-	blob, err := readRendezvousFile(corePasswordPath(profile))
-	if err != nil {
-		return nil, "", fmt.Errorf("core password file is missing: %w", err)
-	}
-	plain, err := vault.Unprotect(blob)
-	if err != nil {
-		return nil, "", fmt.Errorf("cannot decrypt the core password: %w", err)
-	}
-	return &rec, string(plain), nil
-}
-
 // readRendezvousFile tolerates the short Windows sharing window between an
 // atomic rename and the antivirus/indexer releasing the previous core.json.
 // Only I/O errors are retried; a complete but malformed file is returned to the

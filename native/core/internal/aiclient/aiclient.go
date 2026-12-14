@@ -262,8 +262,8 @@ func (c *Client) SuggestAlias(ctx context.Context, request AliasRequest) (AliasS
 		{Role: "user", Content: string(user)},
 	}
 	text, err := c.callAlias(ctx, input, true)
-	if errors.Is(err, ErrContract) {
-		text, err = c.call(ctx, input, false)
+	if errors.Is(err, errStructuredRejected) {
+		text, err = c.callAlias(ctx, input, false)
 	}
 	if err != nil {
 		return AliasSuggestion{}, err
@@ -359,6 +359,8 @@ func (c *Client) callAlias(ctx context.Context, input []inputMessage, structured
 		return "", fmt.Errorf("%w: HTTP %d", ErrRateLimited, resp.StatusCode)
 	case resp.StatusCode >= 500:
 		return "", fmt.Errorf("%w: HTTP %d", ErrTransient, resp.StatusCode)
+	case (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && structured:
+		return "", fmt.Errorf("%w: HTTP %d", errStructuredRejected, resp.StatusCode)
 	case resp.StatusCode != http.StatusOK:
 		return "", fmt.Errorf("%w: HTTP %d", ErrContract, resp.StatusCode)
 	}

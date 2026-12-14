@@ -13,7 +13,7 @@ import (
 
 const (
 	maxXLSXRow         = 1048576
-	maxXLSXCol         = 256
+	maxXLSXCol         = 16384
 	maxXLSXOutputBytes = 8 << 20
 )
 

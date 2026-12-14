@@ -312,7 +312,13 @@ func (a *App) reconcileLibrarySatisfiedRootsContext(ctx context.Context, now tim
 		ctx = context.Background()
 	}
 	cutoff := now.Add(-10 * time.Minute).UnixNano()
-	index := a.playlistLibrary()
+	index, err := a.loadPlaylistLibrary()
+	if err != nil {
+		if log != nil {
+			log("workflow_reconcile", "library index load failed: "+scrub(err.Error()))
+		}
+		return 0
+	}
 	var after []byte
 	reconciled := 0
 	for {

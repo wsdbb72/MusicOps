@@ -281,7 +281,15 @@ func isSideEffectGET(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case "/v1/library/duplicates", "/v1/library/tools/scan", "/v1/qobuz/direct-download":
+	case "/v1/library/duplicates",
+		"/v1/library/tools/scan",
+		"/v1/library/artist-folders",
+		"/v1/library/gaps",
+		"/v1/library/compilations",
+		"/v1/library/files",
+		"/v1/settings/cookies/check",
+		"/v1/qobuz/search",
+		"/v1/qobuz/direct-download":
 		return true
 	default:
 		return false
@@ -325,6 +333,19 @@ func allowedOriginHost(r *http.Request, candidateScheme, candidateHost string) b
 			return true
 		}
 	}
+	if origHost := strings.TrimSpace(r.Header.Get("X-Original-Host")); origHost != "" {
+		first, _, _ := strings.Cut(origHost, ",")
+		if sameHost(candidateHost, strings.TrimSpace(first), candidateScheme) {
+			return true
+		}
+	}
+	if fwd := strings.TrimSpace(r.Header.Get("Forwarded")); fwd != "" {
+		for _, host := range parseForwardedHosts(fwd) {
+			if sameHost(candidateHost, host, candidateScheme) {
+				return true
+			}
+		}
+	}
 	if extra := strings.TrimSpace(os.Getenv("MUSICOPS_ALLOWED_ORIGINS")); extra != "" {
 		for _, item := range strings.Split(extra, ",") {
 			item = strings.TrimSpace(item)
@@ -348,6 +369,23 @@ func allowedOriginHost(r *http.Request, candidateScheme, candidateHost string) b
 	return false
 }
 
+func parseForwardedHosts(header string) []string {
+	var hosts []string
+	for _, entry := range strings.Split(header, ",") {
+		for _, part := range strings.Split(entry, ";") {
+			k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+			if !ok || !strings.EqualFold(strings.TrimSpace(k), "host") {
+				continue
+			}
+			v = strings.Trim(strings.TrimSpace(v), `"`)
+			if v != "" {
+				hosts = append(hosts, v)
+			}
+		}
+	}
+	return hosts
+}
+
 func sameOriginMutationAllowed(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodOptions:
@@ -356,6 +394,10 @@ func sameOriginMutationAllowed(r *http.Request) bool {
 		if !isSideEffectGET(r) {
 			return true
 		}
+	}
+	// 带自定义认证头的调用非浏览器简单跨站请求（服务端不返回 CORS 允许头）。
+	if strings.TrimSpace(r.Header.Get("X-MusicOps-Key")) != "" {
+		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))) {
 	case "cross-site":
@@ -605,7 +647,6 @@ func (a *App) reviewWorkflowJobs(after []byte, limit int) ([]jobView, string, er
 	if limit < 1 {
 		limit = 100
 	}
-	roots := map[string]*workflow.Job{}
 	reviews := map[string]workflow.Job{}
 	order := []string{}
 	var pageCursor []byte
@@ -616,25 +657,18 @@ func (a *App) reviewWorkflowJobs(after []byte, limit int) ([]jobView, string, er
 		}
 		for i := range page.Jobs {
 			job := page.Jobs[i]
+			if job.Stage != "needs_review" {
+				continue
+			}
 			root := job.RootID
 			if root == "" {
 				root = job.ID
 			}
-			if job.ID == root {
-				copied := job
-				roots[root] = &copied
-				if _, seen := reviews[root]; !seen {
-					order = append(order, root)
-				}
-			}
-			if job.Stage == "needs_review" {
-				if _, seen := roots[root]; !seen {
-					roots[root] = nil
-					order = append(order, root)
-				}
-				if current, ok := reviews[root]; !ok || job.UpdatedNS >= current.UpdatedNS {
-					reviews[root] = job
-				}
+			if current, ok := reviews[root]; !ok {
+				order = append(order, root)
+				reviews[root] = job
+			} else if job.UpdatedNS >= current.UpdatedNS {
+				reviews[root] = job
 			}
 		}
 		if len(page.Next) == 0 {
@@ -642,33 +676,58 @@ func (a *App) reviewWorkflowJobs(after []byte, limit int) ([]jobView, string, er
 		}
 		pageCursor = page.Next
 	}
-	out := make([]jobView, 0, limit)
-	next := ""
+	type reviewRoot struct {
+		rootID  string
+		rootJob workflow.Job
+		review  workflow.Job
+		cursor  []byte
+	}
+	candidates := make([]reviewRoot, 0, len(order))
 	for _, root := range order {
-		review, ok := reviews[root]
-		if !ok {
-			continue
+		review := reviews[root]
+		rootJob, err := a.flows.Job(root)
+		if err != nil {
+			return nil, "", err
 		}
-		rootJob := roots[root]
 		if rootJob == nil {
-			rootJob = &review
+			copied := review
+			rootJob = &copied
 		}
 		cursor := workflow.ListCursor(*rootJob)
 		if len(after) > 0 && bytes.Compare(cursor, after) <= 0 {
 			continue
 		}
+		candidates = append(candidates, reviewRoot{
+			rootID:  root,
+			rootJob: *rootJob,
+			review:  review,
+			cursor:  cursor,
+		})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		return bytes.Compare(candidates[i].cursor, candidates[j].cursor) < 0
+	})
+	out := make([]jobView, 0, limit)
+	next := ""
+	for _, item := range candidates {
+		root := item.rootID
+		rootJob := &item.rootJob
 		family, err := a.flows.Family(root)
 		if err != nil {
 			return nil, "", err
 		}
 		familyViews := make([]jobView, 0, len(family))
 		reviewJobIDs := []string{}
+		needsReviewJobIDs := []string{}
 		for _, job := range family {
 			entry := a.publicJobWithResult(job)
 			eligible := a.aiReviewEligible(job)
 			entry.AIReviewEligible = eligible
 			if eligible {
 				reviewJobIDs = append(reviewJobIDs, job.ID)
+			}
+			if job.Stage == "needs_review" && !job.CancelRequested && !job.Paused {
+				needsReviewJobIDs = append(needsReviewJobIDs, job.ID)
 			}
 			if task, taskErr := a.tasks.Get(job.ActiveTaskID); taskErr == nil && task != nil {
 				entry.ExecutionState = task.State
@@ -699,6 +758,7 @@ func (a *App) reviewWorkflowJobs(after []byte, limit int) ([]jobView, string, er
 			entry.Result = summary.Result
 		}
 		entry.ReviewJobIDs = reviewJobIDs
+		entry.NeedsReviewJobIDs = needsReviewJobIDs
 		entry.AIReviewEligible = len(reviewJobIDs) > 0
 		out = append(out, entry)
 		if len(out) >= limit {

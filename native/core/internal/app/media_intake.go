@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/netproxy"
 )
 
 const intakeUserAgent = "MusicOps/1.0 (https://github.com/wsdbb72/MusicOps)"
@@ -98,11 +100,41 @@ func validateIntakeFetchURL(raw string) (*url.URL, error) {
 	return nil, fmt.Errorf("media URL host %q is not in allowed platforms", host)
 }
 
+func isConfiguredProxyDialAddr(addr string) bool {
+	proxyRaw, ok := netproxy.Current()
+	if !ok || strings.TrimSpace(proxyRaw) == "" {
+		return false
+	}
+	parsed, err := url.Parse(proxyRaw)
+	if err != nil || parsed.Hostname() == "" {
+		return false
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	proxyPort := parsed.Port()
+	if proxyPort == "" {
+		switch strings.ToLower(parsed.Scheme) {
+		case "https":
+			proxyPort = "443"
+		case "socks5", "socks5h":
+			proxyPort = "1080"
+		default:
+			proxyPort = "80"
+		}
+	}
+	return strings.EqualFold(strings.Trim(host, "[]"), strings.Trim(parsed.Hostname(), "[]")) && port == proxyPort
+}
+
 func newSafeIntakeHTTPClient(timeout time.Duration) *http.Client {
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
-	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+	base := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			// 允许拨号到用户显式配置的应用内出站代理，直连目标站点则强制公网 IP 校验防 SSRF。
+			if isConfiguredProxyDialAddr(addr) {
+				return dialer.DialContext(ctx, network, addr)
+			}
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err
@@ -122,6 +154,7 @@ func newSafeIntakeHTTPClient(timeout time.Duration) *http.Client {
 			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
 		},
 	}
+	transport := netproxy.Transport(base)
 	return &http.Client{
 		Timeout:   timeout,
 		Transport: transport,

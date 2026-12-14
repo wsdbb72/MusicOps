@@ -32,6 +32,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/taskrepo"
@@ -139,6 +141,20 @@ func (r *Repository) StartDownload(requestID, jobID string, in DownloadInput, no
 	if !sourcePattern.MatchString(in.Site) || !validResourceID(in.ResourceID) || !validInfoHash(in.InfoHash) || !in.FreeConfirmed {
 		return Result{}, dataengine.ErrInvalidRequest
 	}
+	for attempt := 0; attempt < 8; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 2 * time.Millisecond)
+		}
+		res, err := r.startDownloadOnce(requestID, jobID, in, nowNS)
+		if errors.Is(err, errRetry) {
+			continue
+		}
+		return res, err
+	}
+	return Result{}, ErrStale
+}
+
+func (r *Repository) startDownloadOnce(requestID, jobID string, in DownloadInput, nowNS int64) (Result, error) {
 	job, task, err := r.reviewTarget(jobID)
 	if err != nil {
 		return Result{}, err

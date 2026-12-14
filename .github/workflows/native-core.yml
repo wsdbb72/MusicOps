@@ -1,17 +1,24 @@
 name: Native core development checks
 on:
   push:
-    branches: ['refactor/go-core', 'refactor/go-desktop', 'main']
+    branches: ['refactor/go-core', 'refactor/go-desktop', 'main', 'codex/release-*']
     paths: ['native/**', '.github/workflows/native-core.yml']
   pull_request:
-    branches: ['refactor/go-core', 'refactor/go-desktop', 'main']
+    branches: ['refactor/go-core', 'refactor/go-desktop', 'main', 'codex/release-*']
     paths: ['native/**', '.github/workflows/native-core.yml']
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Exact source commit supplied by the calling release workflow'
+        type: string
+        required: false
+        default: ''
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: native-core-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'workflow_call' && format('native-core-call-{0}-{1}', github.run_id, github.run_attempt) || format('native-core-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
 jobs:
   native:
     strategy:
@@ -25,6 +32,9 @@ jobs:
       GOMAXPROCS: '4'
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.3'
@@ -51,6 +61,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.3'

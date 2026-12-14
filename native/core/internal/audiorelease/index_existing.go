@@ -281,7 +281,10 @@ func RemoveIndexed(engine *dataengine.Engine, requestID, rootID string, track in
 		}
 		mutations := []dataengine.Mutation{{Key: releaseKey(requestID), Delete: true}, {Key: key, Delete: true}}
 		if strings.TrimSpace(current.Path) != "" {
-			mutations = append(mutations, dataengine.Mutation{Key: pathReleaseIndexKey(current.Path, requestID), Delete: true})
+			mutations = append(mutations,
+				dataengine.Mutation{Key: pathReleaseIndexKey(current.Path, requestID), Delete: true},
+				dataengine.Mutation{Key: pathAlbumIndexKey(current.Path, requestID, key), Delete: true},
+			)
 		}
 		ok, err := engine.CompareAndSwap(
 			[]dataengine.Condition{{Key: key, Value: raw}},
@@ -301,6 +304,53 @@ func RemoveIndexed(engine *dataengine.Engine, requestID, rootID string, track in
 type indexedStat struct {
 	Size       int64 `json:"size"`
 	ModifiedNS int64 `json:"modified_ns"`
+}
+
+// LookupIndexedTrack checks whether requestID is already indexed under rootID
+// (starting from startTrack across up to maxAttempts candidate slots) with the
+// given path and sourceName. Used by live-migration retries to idempotently
+// record keys already indexed during an interrupted earlier attempt.
+func LookupIndexedTrack(engine *dataengine.Engine, requestID, rootID, path, sourceName string, startTrack, maxAttempts int) (int, bool, error) {
+	if engine == nil || !validID(requestID) || !validID(rootID) || startTrack < 1 {
+		return 0, false, nil
+	}
+	raw, found, err := readRaw(engine, releaseKey(requestID))
+	if err != nil || !found {
+		return 0, false, err
+	}
+	var rec record
+	if json.Unmarshal(raw, &rec) != nil {
+		return 0, false, nil
+	}
+	if rec.RequestID != requestID || rec.RootID != rootID {
+		return 0, false, nil
+	}
+	if sourceName != "" && rec.SourceName != sourceName {
+		return 0, false, nil
+	}
+	if path != "" && filepath.Clean(rec.Path) != filepath.Clean(path) {
+		return 0, false, nil
+	}
+	if maxAttempts <= 0 {
+		maxAttempts = 20
+	}
+	for attempt := 0; attempt < maxAttempts && startTrack+attempt <= 999; attempt++ {
+		t := startTrack + attempt
+		for _, key := range [][]byte{albumKey(rootID, t), alternateAlbumKey(rootID, t, requestID)} {
+			kRaw, kFound, kErr := readRaw(engine, key)
+			if kErr != nil {
+				return 0, false, kErr
+			}
+			if !kFound {
+				continue
+			}
+			var kRec record
+			if json.Unmarshal(kRaw, &kRec) == nil && kRec.RequestID == requestID {
+				return t, true, nil
+			}
+		}
+	}
+	return 0, false, nil
 }
 
 func indexedStatForPath(path string) (*indexedStat, error) {

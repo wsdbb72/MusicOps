@@ -10,6 +10,8 @@ package app
 // background goroutine while the page polls the status.
 
 import (
+	"errors"
+	"log"
 	"net"
 	"net/http"
 	"strconv"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/roon"
+	"github.com/wsdbb72/MusicOps/native/core/internal/vault"
 	"github.com/wsdbb72/MusicOps/native/core/internal/version"
 )
 
@@ -119,8 +122,14 @@ func (a *App) connectRoon(host string, port int) (map[string]any, error) {
 
 	token := ""
 	if a.vault != nil {
-		if raw, ok, _ := a.vault.Get(roonTokenRef, host); ok {
+		if raw, ok, err := a.vault.Get(roonTokenRef, host); ok {
 			token = strings.TrimSpace(raw)
+		} else if errors.Is(err, vault.ErrHostMismatch) {
+			// 兼容旧版本按字面量 "roon" 保存的扩展凭据，命中后静默迁移到真实主机。
+			if legacy, legacyOK, _ := a.vault.Get(roonTokenRef, "roon"); legacyOK && strings.TrimSpace(legacy) != "" {
+				token = strings.TrimSpace(legacy)
+				_, _ = a.vault.Set(roonTokenRef, token, host)
+			}
 		}
 	}
 
@@ -274,15 +283,63 @@ func (a *App) upsertRoonZone(zone roon.Zone) {
 	a.roonZones = append(a.roonZones, zone)
 }
 
+// storedRoonTarget resolves the target Roon Core host/port when a stored
+// extension token exists in the vault. It inspects the actual hosts bound to
+// roonTokenRef (and preserves compatibility with legacy "roon"-bound tokens).
+func (a *App) storedRoonTarget() (string, int, bool) {
+	if a.vault == nil {
+		return "", 0, false
+	}
+	targetHost := "127.0.0.1"
+	targetPort := 9330
+	if saved, ok := a.loadRoonSettings(); ok {
+		if h := strings.TrimSpace(saved.Host); h != "" {
+			targetHost = h
+		}
+		if saved.Port > 0 {
+			targetPort = saved.Port
+		}
+	}
+	refs, err := a.vault.ListRefs()
+	if err != nil {
+		return "", 0, false
+	}
+	var tokenRef *vault.Ref
+	for i := range refs {
+		if refs[i].Ref == roonTokenRef {
+			tokenRef = &refs[i]
+			break
+		}
+	}
+	if tokenRef == nil {
+		return "", 0, false
+	}
+	if raw, ok, _ := a.vault.Get(roonTokenRef, targetHost); ok && strings.TrimSpace(raw) != "" {
+		return targetHost, targetPort, true
+	}
+	for _, h := range tokenRef.Hosts {
+		h = strings.TrimSpace(h)
+		if h == "" || strings.EqualFold(h, "roon") {
+			continue
+		}
+		if raw, ok, _ := a.vault.Get(roonTokenRef, h); ok && strings.TrimSpace(raw) != "" {
+			return h, targetPort, true
+		}
+	}
+	if raw, ok, _ := a.vault.Get(roonTokenRef, "roon"); ok && strings.TrimSpace(raw) != "" {
+		return targetHost, targetPort, true
+	}
+	log.Printf("warning: roon token ref %s exists in vault with hosts %v but no matching host could be read", roonTokenRef, tokenRef.Hosts)
+	return "", 0, false
+}
+
 // startRoonSupervisor connects on startup when a token is stored, and keeps
 // retrying while the core is unreachable. Roon lists an extension only while
 // it is connected, so requiring a click after every launch made MusicOps
 // disappear from Roon's Extensions page whenever the app started first.
 func (a *App) startRoonSupervisor() {
-	if a.vault == nil {
-		return
-	}
-	if _, ok, _ := a.vault.Get(roonTokenRef, "roon"); !ok {
+	targetHost, targetPort, ok := a.storedRoonTarget()
+	if !ok {
 		return
 	}
 	a.roonMu.Lock()
@@ -316,7 +373,7 @@ func (a *App) startRoonSupervisor() {
 				timer.Reset(30 * time.Second)
 				continue
 			}
-			_, _ = a.connectRoon("127.0.0.1", 9330)
+			_, _ = a.connectRoon(targetHost, targetPort)
 			timer.Reset(60 * time.Second)
 		}
 	}()

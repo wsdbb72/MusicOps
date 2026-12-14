@@ -214,7 +214,7 @@ func (a *App) qobuzDirectDownloadHandler(w http.ResponseWriter, r *http.Request)
 
 	maxBytes := a.incomingLimitOverride
 	if maxBytes <= 0 {
-		maxBytes = 512 << 20
+		maxBytes = 256 << 20
 	}
 	body, err := client.DownloadAudio(ctx, fileRes.URL, maxBytes)
 	if err != nil {

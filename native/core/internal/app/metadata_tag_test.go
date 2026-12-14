@@ -90,6 +90,7 @@ func flacWithDuration(t *testing.T, seconds float64) []byte {
 	comment.Write([]byte{0, 0, 0, 0, 0, 0, 0, 0})
 	buf.Write([]byte{0x84, 0x00, 0x00, byte(comment.Len())})
 	buf.Write(comment.Bytes())
+	buf.Write([]byte{0xFF, 0xF8})
 	buf.WriteString("FAKEAUDIOBYTES")
 	return buf.Bytes()
 }

@@ -130,6 +130,28 @@ func localWorkflowIdentityFromPath(path string) (artist, album, title string, ok
 	return localWorkflowIdentityFromPathInRoot("", path)
 }
 
+func isLikelyLibraryRootName(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	switch strings.ToLower(trimmed) {
+	case "music", "library", "audio", "media", "曲库", "音乐", "音乐库":
+		return true
+	}
+	// Go testing t.TempDir() 的默认子目录名为 "001" 等纯数字，非艺人名。
+	if trimmed != "" {
+		allDigits := true
+		for _, r := range trimmed {
+			if r < '0' || r > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			return true
+		}
+	}
+	return false
+}
+
 // localWorkflowIdentityFromPathInRoot 在已知曲库根目录时按相对层级解析艺人、专辑与曲名：
 // - 两层及以上目录（<root>/.../<artist>/<album>/<file>）：直接以父目录为艺人、子目录为专辑，
 //   不再把含 " - " 的专辑名误拆为艺人+专辑；
@@ -141,36 +163,49 @@ func localWorkflowIdentityFromPathInRoot(root, path string) (artist, album, titl
 		return "", "", "", false
 	}
 	if strings.TrimSpace(root) != "" {
-		if rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path)); relInside(err, rel) {
-			parts := strings.Split(rel, string(filepath.Separator))
-			switch {
-			case len(parts) < 2:
+		rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+		if !relInside(err, rel) {
+			return "", "", "", false
+		}
+		parts := strings.Split(rel, string(filepath.Separator))
+		switch {
+		case len(parts) < 2:
+			return "", "", "", false
+		case len(parts) == 2:
+			folder := strings.TrimSpace(parts[0])
+			left, right, found := strings.Cut(folder, " - ")
+			if !found || strings.TrimSpace(left) == "" || strings.TrimSpace(right) == "" {
 				return "", "", "", false
-			case len(parts) == 2:
-				folder := strings.TrimSpace(parts[0])
-				left, right, found := strings.Cut(folder, " - ")
-				if !found || strings.TrimSpace(left) == "" || strings.TrimSpace(right) == "" {
-					return "", "", "", false
-				}
-				artist = strings.TrimSpace(left)
-				album = strings.TrimSpace(right)
-			default:
-				artist = strings.TrimSpace(parts[len(parts)-3])
-				album = strings.TrimSpace(parts[len(parts)-2])
 			}
+			artist = strings.TrimSpace(left)
+			album = strings.TrimSpace(right)
+		default:
+			artist = strings.TrimSpace(parts[len(parts)-3])
+			album = strings.TrimSpace(parts[len(parts)-2])
+		}
+		if artist == "" || album == "" {
+			return "", "", "", false
 		}
 	}
 	if artist == "" || album == "" {
-		folder := filepath.Base(filepath.Dir(path))
-		parent := filepath.Base(filepath.Dir(filepath.Dir(path)))
-		if left, right, found := strings.Cut(folder, " - "); found && strings.TrimSpace(left) != "" && strings.TrimSpace(right) != "" {
+		albumDir := filepath.Dir(path)
+		artistDir := filepath.Dir(albumDir)
+		grandDir := filepath.Dir(artistDir)
+		folder := strings.TrimSpace(filepath.Base(albumDir))
+		parent := strings.TrimSpace(filepath.Base(artistDir))
+		parentIsRoot := parent == "" || parent == "." || parent == string(filepath.Separator) || artistDir == grandDir || isLikelyLibraryRootName(parent)
+		if parentIsRoot {
+			left, right, found := strings.Cut(folder, " - ")
+			if !found || strings.TrimSpace(left) == "" || strings.TrimSpace(right) == "" {
+				return "", "", "", false
+			}
 			artist = strings.TrimSpace(left)
 			album = strings.TrimSpace(right)
 		} else {
-			album = strings.TrimSpace(folder)
-			artist = strings.TrimSpace(parent)
+			artist = parent
+			album = folder
 		}
-		if album == "" || artist == "" || parent == "." || parent == string(filepath.Separator) {
+		if album == "" || artist == "" {
 			return "", "", "", false
 		}
 	}

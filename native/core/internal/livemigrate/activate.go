@@ -356,6 +356,7 @@ func importLibrary(engine *dataengine.Engine, db *sql.DB, libraryRoot string) ([
 		}
 		request := safeID("file-", path, 80)
 		format := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+		startTrack := track
 		var ok bool
 		for attempt := 0; attempt < 20 && track <= 999; attempt++ {
 			ok, err = audiorelease.IndexExisting(engine, audiorelease.Existing{
@@ -368,6 +369,14 @@ func importLibrary(engine *dataengine.Engine, db *sql.DB, libraryRoot string) ([
 				break
 			}
 			track++
+		}
+		if !ok {
+			if existingTrack, exists, lookupErr := audiorelease.LookupIndexedTrack(engine, request, root, path, "migrated", startTrack, 20); lookupErr != nil {
+				return nil, 0, lookupErr
+			} else if exists {
+				ok = true
+				track = existingTrack
+			}
 		}
 		if ok {
 			out = append(out, libraryKey{RequestID: request, RootID: root, Track: track})

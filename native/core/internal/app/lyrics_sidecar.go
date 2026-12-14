@@ -32,6 +32,16 @@ func hasLyricsSidecar(audioPath string) bool {
 // three need it to detect the encoding. The older "<audio>.flac.lrc" name is
 // removed so a player cannot pick up a stale copy.
 func writeLyricsSidecar(audioPath, lyrics string) error {
+	return writeLyricsSidecarWithMode(audioPath, lyrics, true)
+}
+
+// writeLyricsSidecarNoOverwrite 仅在目标 .lrc 不存在或内容完全相同时写入，
+// 拒绝静默覆盖已有不同歌词文件（生产路径复用 lrc.WriteSidecarRaw 拒覆盖语义）。
+func writeLyricsSidecarNoOverwrite(audioPath, lyrics string) error {
+	return writeLyricsSidecarWithMode(audioPath, lyrics, false)
+}
+
+func writeLyricsSidecarWithMode(audioPath, lyrics string, overwrite bool) error {
 	body := trimLyricsBody(lyrics)
 	if body == "" {
 		return nil
@@ -39,8 +49,14 @@ func writeLyricsSidecar(audioPath, lyrics string) error {
 	if !lyricsTextUsable(body) {
 		return errors.New("lrc: refusing lyrics with masked word placeholders")
 	}
-	if err := replaceFileAtomically(lrc.SidecarPath(audioPath), []byte(body+"\n"), 0); err != nil {
-		return err
+	if overwrite {
+		if err := replaceFileAtomically(lrc.SidecarPath(audioPath), []byte(body+"\n"), 0); err != nil {
+			return err
+		}
+	} else {
+		if err := lrc.WriteSidecarRaw(audioPath, body+"\n"); err != nil {
+			return err
+		}
 	}
 	if legacy := audioPath + ".lrc"; legacy != lrc.SidecarPath(audioPath) {
 		if err := os.Remove(legacy); err != nil && !os.IsNotExist(err) {

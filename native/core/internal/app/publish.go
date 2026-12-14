@@ -106,11 +106,14 @@ func (a *App) publish(ctx context.Context, execution *scheduler.Execution, paylo
 // organises it into the library, re-verifies the organised file's hash, and
 // only then completes the job.
 func (a *App) publishControlled(ctx context.Context, execution *scheduler.Execution, receipt publishPayload) (scheduler.Outcome, error) {
+	artist := cleanControlledPublishName(receipt.Artist)
+	album := cleanControlledPublishName(receipt.Album)
+	title := cleanControlledPublishName(receipt.Title)
 	result, err := audiopublish.Publish(ctx, a.engine, audiopublish.Request{
 		RequestID: receipt.RequestID,
-		Artist:    cleanControlledPublishName(receipt.Artist),
-		Album:     cleanControlledPublishName(receipt.Album),
-		Title:     cleanControlledPublishName(receipt.Title),
+		Artist:    artist,
+		Album:     album,
+		Title:     title,
 		Track:     receipt.Track, Library: a.libraryDir(), SourceURL: receipt.SourceURL, Now: a.now(),
 	})
 	if err != nil {
@@ -131,7 +134,7 @@ func (a *App) publishControlled(ctx context.Context, execution *scheduler.Execut
 	// this record, so a failure here converges instead of duplicating.
 	if _, err := audiorelease.RecordPublished(ctx, a.engine, audiorelease.PublishedInput{
 		RequestID: receipt.RequestID, RootID: receipt.RootID,
-		Artist: receipt.Artist, Album: receipt.Album, Title: receipt.Title, Track: receipt.Track,
+		Artist: artist, Album: album, Title: title, Track: receipt.Track,
 		Path: result.Path, Library: a.libraryDir(),
 		Decoder: audiorelease.SystemDecoder(),
 	}); err != nil {
@@ -259,6 +262,7 @@ func (a *App) failPublish(execution *scheduler.Execution, receipt publishPayload
 	}); err != nil {
 		return scheduler.Outcome{}, err
 	}
+	a.forgetTaskRoot(token.ID)
 	return scheduler.Outcome{State: "failed", ErrorClass: class, Message: message}, nil
 }
 
@@ -281,6 +285,9 @@ func (a *App) completePublish(ctx context.Context, execution *scheduler.Executio
 		Evidence: evidence,
 		NowNS:    a.now().UnixNano(),
 	})
+	if err == nil {
+		a.forgetTaskRoot(token.ID)
+	}
 	return err
 }
 

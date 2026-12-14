@@ -6,9 +6,11 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sync/atomic"
@@ -467,8 +469,44 @@ func (h *Handler) dispatch(request Request) (any, error) {
 		if !checkpointIDPattern.MatchString(p.ID) {
 			return nil, dataengine.ErrInvalidRequest
 		}
-		err := h.Engine.Checkpoint(filepath.Join(h.BackupDirectory, p.ID))
-		return map[string]any{"checkpoint_id": p.ID}, err
+		if err := os.MkdirAll(h.BackupDirectory, 0o700); err != nil {
+			return nil, err
+		}
+		dest := filepath.Join(h.BackupDirectory, p.ID)
+		receiptPath := filepath.Join(dest, ".musicops-checkpoint-done")
+		if _, err := os.Stat(receiptPath); err == nil {
+			return map[string]any{"checkpoint_id": p.ID, "idempotent": true}, nil
+		}
+		if _, err := os.Stat(dest); err == nil {
+			return nil, fmt.Errorf("checkpoint %s exists without completion receipt", p.ID)
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+		tmpDest, err := os.MkdirTemp(h.BackupDirectory, "."+p.ID+".tmp-*")
+		if err != nil {
+			return nil, err
+		}
+		// Pebble's Checkpoint requires the target directory not to exist yet,
+		// so remove the empty reserved placeholder path and checkpoint into it.
+		if err := os.Remove(tmpDest); err != nil {
+			return nil, err
+		}
+		if err := h.Engine.Checkpoint(tmpDest); err != nil {
+			_ = os.RemoveAll(tmpDest)
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(tmpDest, ".musicops-checkpoint-done"), []byte(p.ID+"\n"), 0o600); err != nil {
+			_ = os.RemoveAll(tmpDest)
+			return nil, err
+		}
+		if err := os.Rename(tmpDest, dest); err != nil {
+			_ = os.RemoveAll(tmpDest)
+			if _, statErr := os.Stat(receiptPath); statErr == nil {
+				return map[string]any{"checkpoint_id": p.ID, "idempotent": true}, nil
+			}
+			return nil, err
+		}
+		return map[string]any{"checkpoint_id": p.ID, "idempotent": false}, nil
 	default:
 		return nil, dataengine.ErrInvalidRequest
 	}

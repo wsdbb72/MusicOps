@@ -20,7 +20,7 @@ permissions:
 # pull request or a manual run with publish left off do not take it and
 # do not create a Release, tag or Docker latest tag.
 concurrency:
-  group: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && 'musicops-desktop-publication' || format('musicops-desktop-acceptance-{0}', github.ref) }}
+  group: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/release-')) && 'musicops-desktop-publication' || format('musicops-desktop-acceptance-{0}', github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -231,8 +231,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  native_core:
+    name: Native core cross-platform & race checks
+    uses: ./.github/workflows/native-core.yml
+    with:
+      ref: ${{ github.sha }}
+
   macos:
-    name: macOS native installers (arm64 & amd64)
+    name: macOS native installer (arm64)
     needs: [windows]
     permissions:
       contents: read
@@ -248,13 +254,13 @@ jobs:
     uses: ./.github/workflows/docker-release.yml
     with:
       version: ${{ needs.windows.outputs.version }}
-      push_image: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+      push_image: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/release-')) }}
     secrets: inherit
 
   publish:
     name: Publish only the complete verified desktop release
-    needs: [windows, macos, linux]
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    needs: [native_core, windows, macos, linux]
+    if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/release-'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -413,7 +419,7 @@ jobs:
   docker_latest:
     name: Advance Docker latest after the complete release
     needs: [publish, linux]
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/release-'))
     runs-on: ubuntu-latest
     steps:
       - uses: docker/setup-buildx-action@v4
@@ -421,6 +427,32 @@ jobs:
         with:
           username: wsdbb72
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Guard monotonic Docker latest promotion
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          import json, os, re, urllib.request
+          cur = tuple(int(x) for x in os.environ['RELEASE_VERSION'].split('.'))
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{os.environ['GH_REPO']}/releases?per_page=100",
+              headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json'},
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              releases = json.load(resp)
+          highest = cur
+          for r in releases:
+              if r.get('draft') or r.get('prerelease'):
+                  continue
+              m = re.fullmatch(r'v(\d+\.\d+\.\d+)', r.get('tag_name', ''))
+              if m:
+                  v = tuple(int(x) for x in m.group(1).split('.'))
+                  if v > highest:
+                      highest = v
+          if cur < highest:
+              raise SystemExit(f"Refusing to downgrade Docker latest from {highest} to {cur}")
       - name: Promote the exact tested immutable image digest
         env:
           IMAGE_DIGEST: ${{ needs.linux.outputs.digest }}

@@ -30,10 +30,11 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 )
 
-// lyricsBackfillMaxFiles bounds one pass; a library larger than this is
-// processed by starting another pass.
+// lyricsBackfillMaxFiles 默认为 0（不设文件数硬上限，避免超大曲库被静默截断）；
+// 仅在显式配置或单测覆写为正数时启用上限。
+var lyricsBackfillMaxFiles = 0
+
 const (
-	lyricsBackfillMaxFiles  = 200000
 	lyricsBackfillMaxFailed = 50
 	lyricsBackfillTimeout   = 30 * time.Minute
 )
@@ -112,7 +113,7 @@ func (a *App) backfillLyricsSidecars(ctx context.Context, root string, dryRun bo
 			return nil
 		}
 		counted++
-		if counted > lyricsBackfillMaxFiles {
+		if lyricsBackfillMaxFiles > 0 && counted > lyricsBackfillMaxFiles {
 			truncated = true
 			return fs.SkipAll
 		}
@@ -148,7 +149,7 @@ func (a *App) backfillLyricsSidecars(ctx context.Context, root string, dryRun bo
 				case dryRun:
 					written = true
 				default:
-					if writeErr := writeLyricsSidecar(path, text); writeErr != nil {
+					if writeErr := writeLyricsSidecarNoOverwrite(path, text); writeErr != nil {
 						skipped = true
 						lyricsBackfill.mu.Lock()
 						lyricsBackfill.report.recordFailure(path + ": " + writeErr.Error())

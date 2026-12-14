@@ -196,9 +196,6 @@ func RollbackUnrecorded(engine *dataengine.Engine, requestID, path, digest strin
 	if existing.Path != path || existing.SHA256 != digest {
 		return nil
 	}
-	if sameFile(path, digest) == nil {
-		_ = os.Remove(path)
-	}
 	pathSum := sha256.Sum256([]byte(path))
 	pathKey := []byte("library/path/" + hex.EncodeToString(pathSum[:]))
 	releaseKey := []byte("library/release/" + requestID)
@@ -212,8 +209,14 @@ func RollbackUnrecorded(engine *dataengine.Engine, requestID, path, digest strin
 		conds = append(conds, dataengine.Condition{Key: pathKey, Value: owner})
 		muts = append(muts, dataengine.Mutation{Key: pathKey, Delete: true})
 	}
-	_, err = engine.CompareAndSwap(conds, muts)
-	return err
+	ok, err := engine.CompareAndSwap(conds, muts)
+	if err != nil || !ok {
+		return err
+	}
+	if sameFile(path, digest) == nil {
+		_ = os.Remove(path)
+	}
+	return nil
 }
 
 var renameFile = os.Rename

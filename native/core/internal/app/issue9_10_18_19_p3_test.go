@@ -15,6 +15,7 @@ import (
 func openP3TestApp(t *testing.T) *App {
 	t.Helper()
 	dir := t.TempDir()
+	t.Setenv("MUSICOPS_VAULT_KEY_FILE", filepath.Join(dir, "vault.key"))
 	application, err := Open(filepath.Join(dir, "state"), filepath.Join(dir, "backups"), "test-password-16b")
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)

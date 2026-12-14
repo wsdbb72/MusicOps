@@ -105,12 +105,25 @@ func (a *App) savedQBittorrentLogin() (qbtLogin, string, bool) {
 		return qbtLogin{}, "", false
 	}
 	raw, found, err := a.vault.Get(ref, host)
+	migratedFromLegacy := false
+	if err != nil || !found || raw == "" {
+		legacyRef := vaultUserRef("qbt", strings.ToLower(host))
+		if legacyRef != ref {
+			if legacyRaw, legacyFound, legacyErr := a.vault.Get(legacyRef, host); legacyErr == nil && legacyFound && legacyRaw != "" {
+				raw, found, err = legacyRaw, true, nil
+				migratedFromLegacy = true
+			}
+		}
+	}
 	if err != nil || !found || raw == "" {
 		return qbtLogin{}, "", false
 	}
 	var login qbtLogin
 	if err := json.Unmarshal([]byte(raw), &login); err != nil || login.Username == "" || login.Password == "" {
 		return qbtLogin{}, "", false
+	}
+	if migratedFromLegacy {
+		_, _ = a.vault.Set(ref, raw, host)
 	}
 	return login, settings.BaseURL, true
 }

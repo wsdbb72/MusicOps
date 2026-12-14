@@ -261,7 +261,7 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 		}
 		maxBytes := a.incomingLimitOverride
 		if maxBytes <= 0 {
-			maxBytes = 512 << 20
+			maxBytes = 256 << 20
 		}
 		body, err := client.DownloadAudio(ctx, fileRes.URL, maxBytes)
 		if err != nil {

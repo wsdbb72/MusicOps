@@ -290,14 +290,6 @@ func syncDesktopProxy(ctx context.Context, handle *CoreHandle) error {
 	return err
 }
 
-func isUpdateInstallConfirmed(answer string) bool {
-	trimmed := strings.TrimSpace(answer)
-	return trimmed == "下载并安装" ||
-		trimmed == "是" ||
-		strings.EqualFold(trimmed, "Yes") ||
-		strings.EqualFold(trimmed, "Ok")
-}
-
 // checkForUpdates runs one manual update check: Check, ask the user, then
 // Stage (with progress in the log), Verify, Launch (waiting for this
 // process), and quit so the installer can take over.
@@ -312,9 +304,20 @@ func checkForUpdates(ctx context.Context, logger *log.Logger, handle *CoreHandle
 		})
 		return
 	}
+	dataRoot := strings.TrimSpace(UserDataRoot())
+	if dataRoot == "" {
+		logger.Printf("update directory unavailable: empty user data root")
+		_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+			Type:    wailsruntime.ErrorDialog,
+			Title:   "MusicOps 更新",
+			Message: "无法确定用户数据目录，已取消检查更新。",
+			Buttons: []string{"确定"},
+		})
+		return
+	}
 	u := &updater.Updater{
 		HTTP:      &http.Client{Timeout: 10 * time.Minute},
-		Directory: filepath.Join(UserDataRoot(), "MusicOps", "updates"),
+		Directory: filepath.Join(dataRoot, "MusicOps", "updates"),
 		Current:   version.Version,
 		// System and Machine are left empty: the updater resolves them
 		// from runtime ("win32"/"darwin", "amd64"/"arm64").

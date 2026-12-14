@@ -122,6 +122,54 @@ func appendPathAlbumIndexIfMissing(engine *dataengine.Engine, conditions *[]data
 	return nil
 }
 
+func appendDeletePathReleaseIndexIfPresent(engine *dataengine.Engine, conditions *[]dataengine.Condition, mutations *[]dataengine.Mutation, path, requestID string) error {
+	if strings.TrimSpace(path) == "" || !validID(requestID) {
+		return nil
+	}
+	key := pathReleaseIndexKey(path, requestID)
+	raw, found, err := readRaw(engine, key)
+	if err != nil || !found {
+		return err
+	}
+	*conditions = append(*conditions, dataengine.Condition{Key: key, Value: raw})
+	*mutations = append(*mutations, dataengine.Mutation{Key: key, Delete: true})
+	return nil
+}
+
+func appendDeletePathAlbumIndexIfPresent(engine *dataengine.Engine, conditions *[]dataengine.Condition, mutations *[]dataengine.Mutation, path, requestID string, albumRecordKey []byte) error {
+	if strings.TrimSpace(path) == "" || !validID(requestID) || len(albumRecordKey) == 0 {
+		return nil
+	}
+	key := pathAlbumIndexKey(path, requestID, albumRecordKey)
+	raw, found, err := readRaw(engine, key)
+	if err != nil || !found {
+		return err
+	}
+	*conditions = append(*conditions, dataengine.Condition{Key: key, Value: raw})
+	*mutations = append(*mutations, dataengine.Mutation{Key: key, Delete: true})
+	return nil
+}
+
+func deleteStalePathIndexEntries(engine *dataengine.Engine, stale []pathIndexEntry) error {
+	const batchSize = 256
+	for start := 0; start < len(stale); start += batchSize {
+		end := start + batchSize
+		if end > len(stale) {
+			end = len(stale)
+		}
+		for _, entry := range stale[start:end] {
+			_, err := engine.CompareAndSwap(
+				[]dataengine.Condition{{Key: entry.key, Value: entry.value}},
+				[]dataengine.Mutation{{Key: entry.key, Delete: true}},
+			)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func ensurePathIndex(engine *dataengine.Engine) error {
 	var ready bool
 	if err := engine.View(func(view *dataengine.View) error {
@@ -135,57 +183,57 @@ func ensurePathIndex(engine *dataengine.Engine) error {
 		return nil
 	}
 
-	entries := map[string]pathIndexEntry{}
-	err := engine.View(func(view *dataengine.View) error {
-		scan := func(prefix []byte, visit func([]byte, []byte) error) error {
-			var after []byte
-			for {
+	backfillPrefix := func(prefix []byte, build func(key, raw []byte) (pathIndexEntry, bool)) error {
+		var after []byte
+		for {
+			batch := make([]pathIndexEntry, 0, 200)
+			var next []byte
+			err := engine.View(func(view *dataengine.View) error {
 				page, err := view.Scan(prefix, after, 200)
 				if err != nil {
 					return err
 				}
 				for _, item := range page.Items {
-					if err := visit(item.Key, item.Value); err != nil {
-						return err
+					if entry, ok := build(item.Key, item.Value); ok {
+						batch = append(batch, entry)
 					}
 				}
-				if len(page.Next) == 0 {
-					return nil
+				next = append([]byte(nil), page.Next...)
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			if len(batch) > 0 {
+				sort.Slice(batch, func(i, j int) bool { return string(batch[i].key) < string(batch[j].key) })
+				if err := installPathIndexEntries(engine, batch); err != nil {
+					return err
 				}
-				after = page.Next
 			}
-		}
-		if err := scan([]byte("library/audio/"), func(_ []byte, raw []byte) error {
-			var rec record
-			if json.Unmarshal(raw, &rec) != nil || !validID(rec.RequestID) || strings.TrimSpace(rec.Path) == "" {
+			if len(next) == 0 {
 				return nil
 			}
-			entry := pathReleaseIndexEntry(rec.Path, rec.RequestID)
-			entries[string(entry.key)] = entry
-			return nil
-		}); err != nil {
-			return err
+			after = next
 		}
-		return scan([]byte("library/album-audio/"), func(key, raw []byte) error {
-			var rec record
-			if json.Unmarshal(raw, &rec) != nil || !validID(rec.RequestID) || strings.TrimSpace(rec.Path) == "" {
-				return nil
-			}
-			entry := pathAlbumIndexEntry(rec.Path, rec.RequestID, key)
-			entries[string(entry.key)] = entry
-			return nil
-		})
-	})
-	if err != nil {
-		return fmt.Errorf("scan path index backfill: %w", err)
 	}
-	ordered := make([]pathIndexEntry, 0, len(entries))
-	for _, entry := range entries {
-		ordered = append(ordered, entry)
+
+	if err := backfillPrefix([]byte("library/audio/"), func(_ []byte, raw []byte) (pathIndexEntry, bool) {
+		var rec record
+		if json.Unmarshal(raw, &rec) != nil || !validID(rec.RequestID) || strings.TrimSpace(rec.Path) == "" {
+			return pathIndexEntry{}, false
+		}
+		return pathReleaseIndexEntry(rec.Path, rec.RequestID), true
+	}); err != nil {
+		return fmt.Errorf("backfill release path index: %w", err)
 	}
-	sort.Slice(ordered, func(i, j int) bool { return string(ordered[i].key) < string(ordered[j].key) })
-	if err := installPathIndexEntries(engine, ordered); err != nil {
-		return fmt.Errorf("install path index backfill: %w", err)
+	if err := backfillPrefix([]byte("library/album-audio/"), func(key, raw []byte) (pathIndexEntry, bool) {
+		var rec record
+		if json.Unmarshal(raw, &rec) != nil || !validID(rec.RequestID) || strings.TrimSpace(rec.Path) == "" {
+			return pathIndexEntry{}, false
+		}
+		return pathAlbumIndexEntry(rec.Path, rec.RequestID, key), true
+	}); err != nil {
+		return fmt.Errorf("backfill album path index: %w", err)
 	}
 	ok, err := engine.CompareAndSwap(
 		[]dataengine.Condition{{Key: pathIndexReadyKey, Absent: true}},

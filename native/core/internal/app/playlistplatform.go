@@ -469,7 +469,7 @@ func (a *App) startPlaylistJob(slug string, remote remotePlaylist, mode string) 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(dir, playlistFileName(jobID)), encodeM3U(remote.Name, remote.Tracks), 0o600); err != nil {
+	if err := replaceFileAtomically(filepath.Join(dir, playlistFileName(jobID)), encodeM3U(remote.Name, remote.Tracks), 0o600); err != nil {
 		return "", err
 	}
 	sites := []string{}

@@ -113,6 +113,7 @@ type App struct {
 	proxySaveMu           sync.Mutex
 	panicLogMu            sync.Mutex
 	secrets               map[string]string
+	deletedTorrents       map[string]struct{}
 	proxyConfigErr        string
 	stopSubs              chan struct{}
 	stopReconcile         chan struct{}
@@ -303,6 +304,9 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 				Edge: workflow.EdgeTerminal, NextStage: "cancelled", TaskState: "cancelled",
 				Message: "已取消；未开始的阶段不会继续", NowNS: nowNS,
 			})
+			if err == nil {
+				app.forgetTaskRoot(token.ID)
+			}
 			return err
 		},
 	}); err != nil {
@@ -548,9 +552,60 @@ func (a *App) rememberDownload(jobID, site, value string) {
 }
 
 func (a *App) forget(jobID string) {
+	if jobID == "" {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.secrets, jobID)
 	delete(a.secrets, jobID+"/dicmusic")
 	delete(a.secrets, jobID+"/orpheus")
+}
+
+func (a *App) forgetTaskRoot(taskID string) {
+	if taskID == "" || a.tasks == nil || a.flows == nil {
+		return
+	}
+	task, err := a.tasks.Get(taskID)
+	if err != nil || task == nil || task.WorkflowJobID == "" {
+		return
+	}
+	if job, err := a.flows.Job(task.WorkflowJobID); err == nil && job != nil && job.RootID != "" {
+		a.forget(job.RootID)
+	}
+	a.forget(task.WorkflowJobID)
+}
+
+func (a *App) markTorrentDeletedByControl(jobID string) {
+	if jobID == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.deletedTorrents == nil {
+		a.deletedTorrents = map[string]struct{}{}
+	}
+	a.deletedTorrents[jobID] = struct{}{}
+}
+
+func (a *App) unmarkTorrentDeletedByControl(jobID string) {
+	if jobID == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.deletedTorrents, jobID)
+}
+
+func (a *App) consumeTorrentDeletedByControl(jobID string) bool {
+	if jobID == "" {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.deletedTorrents[jobID]; ok {
+		delete(a.deletedTorrents, jobID)
+		return true
+	}
+	return false
 }

@@ -83,6 +83,7 @@ func TestConfirmExternalSearchIdentityAllowsStreamingSingleTrackFallback(t *test
 		Query:            "五月天 玫瑰少年",
 		ExpectedTitle:    "玫瑰少年",
 		ExpectedArtist:   "五月天",
+		PlaylistTrack:    "玫瑰少年",
 		StreamingEnabled: true,
 	}
 	if !application.confirmExternalSearchIdentity(t.Context(), taskrepo.Token{ID: "opamp-test-track", Fence: 1}, &plan) {

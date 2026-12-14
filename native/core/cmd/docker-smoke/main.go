@@ -70,10 +70,10 @@ type runner struct {
 	skipped   []string
 	err       string
 	password  string // generated /config/web-password, never logged
-	tmpDir    string
-	configDir string
-	mediaDir  string
-	bundleDir string
+	tmpDir       string
+	configVolume string
+	mediaVolume  string
+	bundleDir    string
 	name      string
 	client    *http.Client
 	baseURL   string
@@ -114,37 +114,15 @@ func (r *runner) run() int {
 	if !r.opts.keep {
 		defer os.RemoveAll(tmp)
 	}
-	r.configDir = filepath.Join(tmp, "config")
-	r.mediaDir = filepath.Join(tmp, "media")
 	r.bundleDir = filepath.Join(tmp, "bundle")
-	for _, dir := range []string{r.configDir, r.mediaDir} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			fmt.Fprintf(os.Stderr, "docker-smoke: cannot create %s: %v\n", dir, err)
-			return 1
-		}
-	}
-	// The container runs as uid 1000. When the host user is already uid 1000,
-	// keep the throwaway directories private (0700). Otherwise make the temp
-	// root traversable and set the sticky bit on the bind-mounted directories
-	// (01777) instead of plain 0777 so other local users cannot rename/delete
-	// files inside; the generated web-password file remains 0600.
-	if os.Getuid() != 1000 {
-		if err := os.Chmod(tmp, 0o755); err != nil {
-			fmt.Fprintf(os.Stderr, "docker-smoke: cannot chmod %s: %v\n", tmp, err)
-			return 1
-		}
-		for _, dir := range []string{r.configDir, r.mediaDir} {
-			if err := os.Chmod(dir, os.ModeSticky|0o777); err != nil {
-				fmt.Fprintf(os.Stderr, "docker-smoke: cannot chmod %s: %v\n", dir, err)
-				return 1
-			}
-		}
-	}
 	r.name = containerNameFor(os.Getpid())
+	r.configVolume = r.name + "-config"
+	r.mediaVolume = r.name + "-media"
 	if !r.opts.keep {
 		defer func() {
 			_, _ = r.docker("rm", "-f", r.name)
 			_, _ = r.docker("rm", "-f", r.name+"-extract")
+			_, _ = r.docker("volume", "rm", "-f", r.configVolume, r.mediaVolume)
 		}()
 	}
 	if err := r.extractBundle(); err != nil {
@@ -235,13 +213,11 @@ func (r *runner) extractBundle() error {
 	return nil
 }
 
-// checkBundle runs the shared smoke helpers over the extracted bundle.
-func (r *runner) checkBundle() {
-	services := filepath.Join(r.bundleDir, "tools", "services")
-	r.recordErr("bundle_no_python", smoke.CheckNoPython(r.bundleDir, services))
-	corePath := filepath.Join(r.bundleDir, "musicops")
-	r.recordErr("core_is_go_built", smoke.CheckGoBuilt(corePath))
-	if runtime.GOARCH == "amd64" {
+// checkHostCoreVersion verifies the extracted amd64 binary version on amd64
+// hosts. On non-amd64 hosts the check is recorded only in Skipped (not as true
+// in Checks) so consumers can distinguish skipped checks from passed ones.
+func (r *runner) checkHostCoreVersion(goarch, corePath string) {
+	if goarch == "amd64" {
 		// The extracted core is an amd64 binary; it only runs on an
 		// amd64 host. The in-container version check below is the
 		// portable one.
@@ -251,14 +227,21 @@ func (r *runner) checkBundle() {
 		if r.opts.tag != "" {
 			r.record("core_version_matches_tag", r.version == r.opts.tag)
 		}
-	} else {
-		r.record("core_version", true)
-		r.skipped = append(r.skipped, "core_version")
-		if r.opts.tag != "" {
-			r.record("core_version_matches_tag", true)
-			r.skipped = append(r.skipped, "core_version_matches_tag")
-		}
+		return
 	}
+	r.skipped = append(r.skipped, "core_version")
+	if r.opts.tag != "" {
+		r.skipped = append(r.skipped, "core_version_matches_tag")
+	}
+}
+
+// checkBundle runs the shared smoke helpers over the extracted bundle.
+func (r *runner) checkBundle() {
+	services := filepath.Join(r.bundleDir, "tools", "services")
+	r.recordErr("bundle_no_python", smoke.CheckNoPython(r.bundleDir, services))
+	corePath := filepath.Join(r.bundleDir, "musicops")
+	r.recordErr("core_is_go_built", smoke.CheckGoBuilt(corePath))
+	r.checkHostCoreVersion(runtime.GOARCH, corePath)
 	if err := smoke.CheckManifest(r.bundleDir, "manifest.json", false); err != nil {
 		if errors.Is(err, smoke.ErrNotApplicable) {
 			// The Docker bundle carries no manifest; that is allowed.
@@ -279,8 +262,8 @@ func (r *runner) checkBundle() {
 func (r *runner) runContainerChecks() {
 	if _, err := r.docker("run", "-d", "--name", r.name, "--platform", "linux/amd64", "--shm-size", "1g",
 		"-p", "127.0.0.1::8080",
-		"-v", r.configDir+":/config",
-		"-v", r.mediaDir+":/media",
+		"-v", r.configVolume+":/config",
+		"-v", r.mediaVolume+":/media",
 		r.opts.image); err != nil {
 		r.recordErr("container_starts", err)
 		return
@@ -335,6 +318,8 @@ func (r *runner) runContainerChecks() {
 	}
 	if r.version != "" {
 		versionOK = versionOK && ver == r.version
+	} else if ver != "" {
+		r.version = ver
 	}
 	r.record("version_matches", versionOK)
 

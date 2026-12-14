@@ -327,6 +327,13 @@ func WriteSidecarLyrics(audioPath string, lyr *Lyrics) error {
 	return writeSidecarFile(SidecarPath(audioPath), lyr.Format())
 }
 
+// WriteSidecarRaw writes raw UTF-8 lyrics text as "<audio>.lrc" and refuses to
+// overwrite an existing sidecar with different content (an identical file is
+// treated as a no-op success).
+func WriteSidecarRaw(audioPath, content string) error {
+	return writeSidecarFile(SidecarPath(audioPath), content)
+}
+
 func writeSidecarFile(path, content string) error {
 	if existing, err := os.ReadFile(path); err == nil {
 		if string(existing) == content {

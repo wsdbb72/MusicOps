@@ -38,6 +38,8 @@ type playlistTrack struct {
 	Artist         string `json:"artist"`
 	Title          string `json:"title"`
 	Album          string `json:"album,omitempty"`
+	AlbumID        string `json:"album_id,omitempty"`
+	Year           string `json:"year,omitempty"`
 	Duration       string `json:"duration"`
 	NeteaseSongID  int64  `json:"netease_song_id,omitempty"`
 	NeteaseAlbumID int64  `json:"netease_album_id,omitempty"`
@@ -353,6 +355,7 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 		if _, err := a.flows.Complete(intentID("streaming", held.ID, held.Fence), held, complete); err != nil {
 			return scheduler.Outcome{}, err
 		}
+		a.forget(job.RootID)
 		return scheduler.Outcome{State: "completed", Message: message}, nil
 	}
 	steps, err := playlistFallbackSteps(a.streamingOrder(), neteaseAlbum, exclusiveNetease)
@@ -478,6 +481,7 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 		if _, err := a.flows.Complete(intentID("streaming", held.ID, held.Fence), held, complete); err != nil {
 			return scheduler.Outcome{}, err
 		}
+		a.forget(job.RootID)
 		return scheduler.Outcome{State: "completed", Message: message}, nil
 	}
 	complete := workflow.Complete{

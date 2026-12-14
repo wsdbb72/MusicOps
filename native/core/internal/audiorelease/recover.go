@@ -430,7 +430,7 @@ func scanRecoveryFiles(ctx context.Context, library, digest, format string, incl
 			format == "" && ext != "flac" && ext != "wav" {
 			return nil
 		}
-		candidateDigest, err := recoveryFileDigest(path)
+		candidateDigest, err := recoveryFileDigest(ctx, path)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, fs.ErrPermission) || errors.Is(err, dataengine.ErrInvalidRequest) {
 				return nil
@@ -455,7 +455,12 @@ func scanRecoveryFiles(ctx context.Context, library, digest, format string, incl
 	return match, nil
 }
 
-func recoveryFileDigest(path string) (string, error) {
+func recoveryFileDigest(ctx context.Context, path string) (string, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -469,9 +474,27 @@ func recoveryFileDigest(path string) (string, error) {
 		return "", dataengine.ErrInvalidRequest
 	}
 	hash := sha256.New()
-	written, err := io.Copy(hash, file)
-	if err != nil {
-		return "", err
+	buf := make([]byte, 256*1024)
+	var written int64
+	for {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		n, readErr := file.Read(buf)
+		if n > 0 {
+			if _, werr := hash.Write(buf[:n]); werr != nil {
+				return "", werr
+			}
+			written += int64(n)
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return "", readErr
+		}
 	}
 	after, err := file.Stat()
 	if err != nil {

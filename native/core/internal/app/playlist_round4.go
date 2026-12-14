@@ -84,11 +84,17 @@ func missingNeteaseTrackIDs(ids []int, rawTracks []any, parsed []playlistTrack) 
 		}
 	}
 	if len(have) == 0 {
-		// 兼容未携带 id 字段的旧响应或测试桩：按原始条数截断。
-		if len(rawTracks) < len(ids) {
-			return ids[len(rawTracks):]
+		// 响应未携带任何可核对的曲目 ID 时，绝不按条数盲目截取（会漏掉前面实际缺失的 ID）；
+		// 返回全部去重后的 IDs 交由后续批次补查。
+		seen := make(map[int]bool, len(ids))
+		missing := make([]int, 0, len(ids))
+		for _, id := range ids {
+			if !seen[id] {
+				seen[id] = true
+				missing = append(missing, id)
+			}
 		}
-		return nil
+		return missing
 	}
 	seen := make(map[int]bool, len(ids))
 	missing := make([]int, 0, len(ids))
@@ -574,6 +580,21 @@ func (a *App) fetchPaged(ctx context.Context, spec remotePlatform, platform, ori
 		}
 		prevPage = part
 		tracks = append(tracks, part...)
+		if platform == "applemusic" {
+			nextPath := extractAppleMusicNextPath(payload)
+			if nextPath == "" {
+				truncated = false
+				break
+			}
+			if !strings.HasPrefix(nextPath, "/") || strings.HasPrefix(nextPath, "//") || seenTokens[nextPath] {
+				truncated = true
+				break
+			}
+			seenTokens[nextPath] = true
+			pageToken = nextPath
+			truncated = page == 19
+			continue
+		}
 		if platform == "youtube" {
 			nextToken := extractNextPageToken(payload)
 			if nextToken == "" {
@@ -599,6 +620,28 @@ func (a *App) fetchPaged(ctx context.Context, spec remotePlatform, platform, ori
 		return remotePlaylist{}, errors.New(spec.Name + " 歌单没有可读曲目")
 	}
 	return remotePlaylist{Platform: platform, ID: id, Name: name, Tracks: tracks, Truncated: truncated}, nil
+}
+
+func extractAppleMusicNextPath(payload []byte) string {
+	var body struct {
+		Next string `json:"next"`
+		Data []struct {
+			Relationships struct {
+				Tracks struct {
+					Next string `json:"next"`
+				} `json:"tracks"`
+			} `json:"relationships"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(payload, &body) != nil {
+		return ""
+	}
+	if len(body.Data) > 0 {
+		if next := strings.TrimSpace(body.Data[0].Relationships.Tracks.Next); next != "" {
+			return next
+		}
+	}
+	return strings.TrimSpace(body.Next)
 }
 
 func extractNextPageToken(payload []byte) string {

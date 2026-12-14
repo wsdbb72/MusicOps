@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"sync"
+	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 )
@@ -173,6 +174,14 @@ type change func(*dataengine.View, *Task) (*Task, []dataengine.Mutation, error)
 // drops every mutation from this attempt, including successor tasks.
 type Domain func(v *dataengine.View, before, after *Task, children []Task) (conditions []dataengine.Condition, mutations []dataengine.Mutation, attached json.RawMessage, err error)
 
+func casBackoff(attempt int) {
+	delay := time.Millisecond << min(attempt-1, 4)
+	if delay > 20*time.Millisecond {
+		delay = 20 * time.Millisecond
+	}
+	time.Sleep(delay)
+}
+
 // apply persists the business response together with its effects. Replaying a
 // command returns that original response even after progress/control changes.
 func (r *Repository) apply(requestID, id string, intent any, decide change, domain Domain, followers ...preparedTask) (Result, error) {
@@ -184,7 +193,10 @@ func (r *Repository) apply(requestID, id string, intent any, decide change, doma
 		return Result{}, dataengine.ErrInvalidRequest
 	}
 	signature := digest(body)
-	for retry := 0; retry < 256; retry++ {
+	for retry := 0; retry < 32; retry++ {
+		if retry > 0 {
+			casBackoff(retry)
+		}
 		var replay *Receipt
 		var receipt Receipt
 		var conditions []dataengine.Condition

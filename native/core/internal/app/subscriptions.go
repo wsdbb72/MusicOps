@@ -342,11 +342,11 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 		remoteTruncated, remotePreview = remote.Truncated, remote.Preview
 		remoteTrackCount = len(remote.Tracks)
 		if remote.Truncated || remote.Preview {
-			// Preserve a canonical saved list while continuing the useful
-			// subscription work. The truncated response is only a refresh
-			// failure; it must not block every later queue pass forever.
+			// Preserve a canonical saved list while still merging any newly added
+			// remote tracks so large playlists (e.g. NetEase playlists with a few
+			// unavailable/grey tracks) never silently drop newly liked songs.
 			localTracks, _, readErr := a.readSavedPlaylist(playlistID)
-			if readErr != nil || len(localTracks) == 0 || len(localTracks) <= len(remote.Tracks) {
+			if readErr != nil || len(localTracks) == 0 {
 				kind := "截断"
 				if remote.Preview {
 					kind = "预览"
@@ -364,13 +364,23 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 					"message": row.LastResult,
 				}, nil
 			}
-			tracks = localTracks
+			merged, addedFromRemote := mergeSubscriptionTracks(localTracks, remote.Tracks, row.ArtistID != "")
+			tracks = merged
 			preservedFromLocal = true
+			if addedFromRemote > 0 && row.ArtistID == "" {
+				if writeErr := a.writeSavedPlaylist(playlistID, remote.Name, tracks); writeErr != nil {
+					return nil, writeErr
+				}
+			}
 			kind := "截断"
 			if remote.Preview {
 				kind = "预览"
 			}
-			incompleteNotice = fmt.Sprintf("远端只返回%s名单（%d 首），已沿用本地完整名单（%d 首）核对", kind, remoteTrackCount, len(tracks))
+			if addedFromRemote > 0 {
+				incompleteNotice = fmt.Sprintf("远端只返回%s名单（%d 首），已合并新增 %d 首至本地名单（共 %d 首）核对", kind, remoteTrackCount, addedFromRemote, len(tracks))
+			} else {
+				incompleteNotice = fmt.Sprintf("远端只返回%s名单（%d 首），已沿用本地完整名单（%d 首）核对", kind, remoteTrackCount, len(tracks))
+			}
 		} else {
 			tracks = remote.Tracks
 			if row.ArtistID == "" {
@@ -896,6 +906,36 @@ func subscriptionJobID(playlistID, album string, now time.Time, index int) strin
 		sum = (sum*33 + int(r)) % 100000000
 	}
 	return fmt.Sprintf("sub-%s-%d-%d-%08d", playlistID, now.UnixNano(), index, sum)
+}
+
+func subscriptionTrackMergeKey(track playlistTrack, artistSub bool) string {
+	if artistSub && track.NeteaseSongID > 0 {
+		return strconv.FormatInt(track.NeteaseSongID, 10)
+	}
+	return trackKey(track)
+}
+
+// mergeSubscriptionTracks 保留本地已确认完整名单中的全部曲目，并追加远端新出现但本地尚未收录的曲目。
+func mergeSubscriptionTracks(local, remote []playlistTrack, artistSub bool) ([]playlistTrack, int) {
+	seen := make(map[string]bool, len(local)+len(remote))
+	merged := make([]playlistTrack, 0, len(local)+len(remote))
+	for _, track := range local {
+		merged = append(merged, track)
+		if key := subscriptionTrackMergeKey(track, artistSub); key != "" {
+			seen[key] = true
+		}
+	}
+	added := 0
+	for _, track := range remote {
+		key := subscriptionTrackMergeKey(track, artistSub)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		merged = append(merged, track)
+		added++
+	}
+	return merged, added
 }
 
 func (a *App) runSubscriptions(stop <-chan struct{}) {

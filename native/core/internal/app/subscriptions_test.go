@@ -1,6 +1,8 @@
 package app
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -162,5 +164,86 @@ func TestManualSubscriptionCheckBypassesAlbumRetryAndKeepsFullAlbumPlan(t *testi
 	}
 	if second["queued"] != 0 {
 		t.Fatalf("second manual check queued duplicate in-flight album job: %+v", second)
+	}
+}
+
+func TestTruncatedSubscriptionRefreshMergesRemoteNewTracks(t *testing.T) {
+	mode := "shorter"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg" || r.URL.Query().Get("disstid") != "456" {
+			http.NotFound(w, r)
+			return
+		}
+		var body string
+		switch mode {
+		case "shorter":
+			// 远端声称 3 首但返回 2 首（截断），包含 1 首已有与 1 首新增，总数(2) < 本地(3)
+			if r.URL.Query().Get("song_begin") == "0" {
+				body = `{"code":0,"cdlist":[{"disstid":456,"dissname":"我的喜欢","songnum":3,"songlist":[{"name":"第一首","singer":[{"name":"甲"}],"albumname":"旧专","interval":200},{"name":"新加曲一","singer":[{"name":"丁"}],"albumname":"新专一","interval":210}]}]}`
+			} else {
+				body = `{"code":0,"cdlist":[{"disstid":456,"dissname":"我的喜欢","songnum":3,"songlist":[]}]}`
+			}
+		case "longer":
+			// 本地已有 4 首，远端声称 6 首但返回 5 首（截断且 len(remote) >= len(local)），包含新增曲目
+			if r.URL.Query().Get("song_begin") == "0" {
+				body = `{"code":0,"cdlist":[{"disstid":456,"dissname":"我的喜欢","songnum":6,"songlist":[` +
+					`{"name":"第一首","singer":[{"name":"甲"}],"albumname":"旧专","interval":200},` +
+					`{"name":"第二首","singer":[{"name":"乙"}],"albumname":"旧专","interval":190},` +
+					`{"name":"第三首","singer":[{"name":"丙"}],"albumname":"旧专","interval":180},` +
+					`{"name":"新加曲一","singer":[{"name":"丁"}],"albumname":"新专一","interval":210},` +
+					`{"name":"新加曲二","singer":[{"name":"戊"}],"albumname":"新专二","interval":220}` +
+					`]}]}`
+			} else {
+				body = `{"code":0,"cdlist":[{"disstid":456,"dissname":"我的喜欢","songnum":6,"songlist":[]}]}`
+			}
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+
+	application := newApp(t)
+	application.playlistBases = map[string]string{"qqmusic": server.URL}
+	slug := "qqmusic-456"
+	local := []playlistTrack{
+		{Artist: "甲", Album: "旧专", Title: "第一首", Duration: "200"},
+		{Artist: "乙", Album: "旧专", Title: "第二首", Duration: "190"},
+		{Artist: "丙", Album: "旧专", Title: "第三首", Duration: "180"},
+	}
+	if err := application.writeSavedPlaylist(slug, "我的喜欢", local); err != nil {
+		t.Fatal(err)
+	}
+	seen := []string{trackKey(local[0]), trackKey(local[1]), trackKey(local[2])}
+	future := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+	retry := map[string]string{seen[0]: future, seen[1]: future, seen[2]: future}
+	if err := application.storeSubscriptions([]playlistSubscription{{
+		PlaylistID: slug, Name: "我的喜欢", IntervalHours: 6, Platform: "qqmusic", RemoteID: "456",
+		Seen: seen, RetryMissing: retry, LastChecked: "2026-01-01T00:00:00Z",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := application.runSubscriptionCheck(slug, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first["preserved"] != true || first["truncated"] != true || first["local_track_count"] != 4 || first["queued"] != 1 {
+		t.Fatalf("unexpected first check result: %+v", first)
+	}
+	saved, _, err := application.readSavedPlaylist(slug)
+	if err != nil || len(saved) != 4 {
+		t.Fatalf("expected 4 merged tracks persisted, got len=%d err=%v", len(saved), err)
+	}
+
+	mode = "longer"
+	second, err := application.runSubscriptionCheck(slug, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second["preserved"] != true || second["truncated"] != true || second["local_track_count"] != 5 || second["queued"] != 1 {
+		t.Fatalf("unexpected second check result when remote is longer than local: %+v", second)
+	}
+	saved2, _, err := application.readSavedPlaylist(slug)
+	if err != nil || len(saved2) != 5 {
+		t.Fatalf("expected 5 merged tracks persisted, got len=%d err=%v", len(saved2), err)
 	}
 }

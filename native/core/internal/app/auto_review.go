@@ -44,7 +44,7 @@ type autoReviewRuntime struct {
 func (a *App) runAutoReview(stop <-chan struct{}) {
 	initialDelay := 8 * time.Second
 	a.setAutoReviewRuntime(func(runtime *autoReviewRuntime) {
-		*runtime = autoReviewRuntime{Enabled: true, NextRunNS: a.now().Add(initialDelay).UnixNano()}
+		*runtime = autoReviewRuntime{Enabled: true, NextRunNS: a.currentNow().Add(initialDelay).UnixNano()}
 	})
 	defer a.setAutoReviewRuntime(func(runtime *autoReviewRuntime) {
 		runtime.Enabled = false
@@ -61,7 +61,7 @@ func (a *App) runAutoReview(stop <-chan struct{}) {
 	for {
 		if a.pipelinePaused() {
 			timer := time.NewTimer(time.Second)
-			a.setAutoReviewRuntime(func(runtime *autoReviewRuntime) { runtime.NextRunNS = a.now().Add(time.Second).UnixNano() })
+			a.setAutoReviewRuntime(func(runtime *autoReviewRuntime) { runtime.NextRunNS = a.currentNow().Add(time.Second).UnixNano() })
 			select {
 			case <-stop:
 				timer.Stop()
@@ -89,10 +89,10 @@ func (a *App) runAutoReview(stop <-chan struct{}) {
 		close(done)
 		<-monitorDone
 		cancel()
-		nextNS := a.now().Add(autoReviewInterval).UnixNano()
+		nextNS := a.currentNow().Add(autoReviewInterval).UnixNano()
 		a.setAutoReviewRuntime(func(runtime *autoReviewRuntime) {
 			runtime.Active = false
-			runtime.LastRunNS = a.now().UnixNano()
+			runtime.LastRunNS = a.currentNow().UnixNano()
 			runtime.NextRunNS = nextNS
 			runtime.Last = stats
 		})
@@ -117,18 +117,18 @@ func (a *App) autoReviewPass(ctx context.Context) autoReviewStats {
 		if stats.Candidates >= autoReviewBatch || ctx.Err() != nil {
 			break
 		}
-		if !a.aiReviewEligible(job) || a.autoReviewCoolingDown(job.ID, a.now()) {
+		if !a.aiReviewEligible(job) || a.autoReviewCoolingDown(job.ID, a.currentNow()) {
 			continue
 		}
 		// 防止同一任务在多次自动 AI 核对后仍反复回退到 needs_review 造成无限死循环
 		if a.autoReviewAttemptCount(job.ID) >= autoReviewMaxAttempts {
-			requestID := boundedReviewRequestID("auto-loop-skip-" + job.ID + "-" + strconv.FormatInt(a.now().UnixNano(), 10))
-			result, skipErr := a.flows.Review(requestID, job.ID, workflow.ReviewDecision{Action: "skip"}, a.now().UnixNano())
+			requestID := boundedReviewRequestID("auto-loop-skip-" + job.ID + "-" + strconv.FormatInt(a.currentNow().UnixNano(), 10))
+			result, skipErr := a.flows.Review(requestID, job.ID, workflow.ReviewDecision{Action: "skip"}, a.currentNow().UnixNano())
 			if skipErr == nil && result.Job != nil && result.Job.Stage == "skipped" {
 				stats.Settled++
 				a.clearAutoReviewCooldown(job.ID)
 			} else {
-				a.setAutoReviewCooldown(job.ID, a.now())
+				a.setAutoReviewCooldown(job.ID, a.currentNow())
 			}
 			continue
 		}
@@ -144,29 +144,29 @@ func (a *App) autoReviewPass(ctx context.Context) autoReviewStats {
 				// checkpoint belongs in the held count. A token item can now
 				// move to a durable delayed retry and is not still in review.
 				stats.Held++
-				a.setAutoReviewCooldown(job.ID, a.now())
+				a.setAutoReviewCooldown(job.ID, a.currentNow())
 			case inspection.Job.Stage == "skipped":
 				stats.Settled++
 				a.clearAutoReviewCooldown(job.ID)
 			default:
 				stats.Accepted++
 				// 统一写入冷却窗口：防止未真正离开 blocked 队列或反复回退的任务每 30 秒死循环重审
-				a.setAutoReviewCooldown(job.ID, a.now())
+				a.setAutoReviewCooldown(job.ID, a.currentNow())
 			}
 		} else if autoReviewNoMatch(code, body) {
-			requestID := boundedReviewRequestID("auto-skip-" + job.ID + "-" + strconv.FormatInt(a.now().UnixNano(), 10))
-			result, skipErr := a.flows.Review(requestID, job.ID, workflow.ReviewDecision{Action: "skip"}, a.now().UnixNano())
+			requestID := boundedReviewRequestID("auto-skip-" + job.ID + "-" + strconv.FormatInt(a.currentNow().UnixNano(), 10))
+			result, skipErr := a.flows.Review(requestID, job.ID, workflow.ReviewDecision{Action: "skip"}, a.currentNow().UnixNano())
 			if skipErr == nil && result.Job != nil && result.Job.Stage == "skipped" {
 				stats.Settled++
 				a.clearAutoReviewCooldown(job.ID)
 			} else {
 				stats.Held++
-				a.setAutoReviewCooldown(job.ID, a.now())
+				a.setAutoReviewCooldown(job.ID, a.currentNow())
 			}
 		} else {
 			stats.Failed++
 			stats.Held++
-			a.setAutoReviewCooldown(job.ID, a.now())
+			a.setAutoReviewCooldown(job.ID, a.currentNow())
 		}
 	}
 	return stats

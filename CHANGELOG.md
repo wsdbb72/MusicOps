@@ -1,3 +1,10 @@
+MusicOps 1.0.79
+
+- 修复 3 项跨平台与并发 CI 单测回归：
+  - `library_selected.go`：`ffprobe` 标签白名单补充 `album_artist`，兼容新版 ID3v2 MP3 `TPE2` 专辑艺人解析（修复 `TestLibraryWorkflowExpandAcceptsMultiArtistAlbum`）。
+  - `taskrepo`（`tasks.go` / `repository.go`）：并发 `Claim` 与 `apply` 的 CAS 重试次数提升至 128 轮并将单轮退避封顶收紧至 2ms，消除 Windows 高并发场景下偶发 `ErrStale` 失败。
+  - `app.go` / `auto_review.go` / `token_reconcile.go` / `token_chain_test.go`：为 `App.now` 时钟函数增加 `nowMu` 读写锁保护及测试原子时钟，彻底消除 `-race` 数据竞争检测告警。
+
 MusicOps 1.0.78
 
 - 修复歌单/歌手订阅在远端返回截断或预览名单时直接丢弃远端新增曲目的缺陷（`subscriptions.go`）：即使远端响应因灰色/不可用曲目触发截断（且无论远端返回曲目数是否大于等于本地缓存数量），均改为将远端新出现的曲目合并追加到本地完整名单、更新本地 `.m3u` 并立即入队，同时保留本地历史完整名单不丢失。

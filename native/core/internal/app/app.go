@@ -56,6 +56,7 @@ type App struct {
 	// vault lives two levels up. Keys, cookies and tokens are only ever
 	// read through it, never from the settings documents.
 	vault *vault.Vault
+	nowMu sync.RWMutex
 	now   func() time.Time
 	Wait  func(context.Context, time.Duration) error
 	// playlistBases replaces a platform origin in tests. Production leaves it nil,
@@ -522,6 +523,24 @@ func (a *App) Close() error {
 		return errors.Join(shutdownErr, err)
 	}
 	return shutdownErr
+}
+
+// currentNow 线程安全地读取并返回当前时间，避免并发测试替换时钟函数触发数据竞争。
+func (a *App) currentNow() time.Time {
+	a.nowMu.RLock()
+	fn := a.now
+	a.nowMu.RUnlock()
+	if fn == nil {
+		return time.Now()
+	}
+	return fn()
+}
+
+// setNow 线程安全地替换时钟函数（用于测试注入可控时钟）。
+func (a *App) setNow(fn func() time.Time) {
+	a.nowMu.Lock()
+	a.now = fn
+	a.nowMu.Unlock()
 }
 
 func (a *App) remember(jobID, cookie string) {

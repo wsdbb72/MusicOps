@@ -66,12 +66,9 @@ func (r *Repository) Claim(requestID, lane, owner string, nowNS int64) (Result, 
 	}
 	intent := struct{ Operation, Lane, Owner string }{"claim", lane, owner}
 	signature, _ := json.Marshal(intent)
-	for retry := 0; retry < 32; retry++ {
+	for retry := 0; retry < 128; retry++ {
 		if retry > 0 {
-			backoff := time.Duration(retry) * time.Millisecond
-			if backoff > 10*time.Millisecond {
-				backoff = 10 * time.Millisecond
-			}
+			backoff := time.Duration(min(retry, 4)) * 500 * time.Microsecond
 			time.Sleep(backoff)
 		}
 		var receipt *Receipt

@@ -49,7 +49,7 @@ func (a *App) runTokenReconciler(stop <-chan struct{}) {
 			return
 		case <-ticker.C:
 			ctx, cancel := context.WithTimeout(context.Background(), tokenReconcileBudget)
-			a.reconcileTokens(ctx, a.now())
+			a.reconcileTokens(ctx, a.currentNow())
 			cancel()
 		}
 	}

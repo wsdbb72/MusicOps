@@ -333,9 +333,10 @@ func TestRateLimitRecheckDoesNotDownloadAndThenRestoresTheRead(t *testing.T) {
 	}))
 	defer server.Close()
 	application := newApp(t)
-	clock := time.Now()
-	application.now = func() time.Time { return clock }
-	application.searcher.Now = application.now
+	var clockNS atomic.Int64
+	clockNS.Store(time.Now().UnixNano())
+	application.setNow(func() time.Time { return time.Unix(0, clockNS.Load()) })
+	application.searcher.Now = application.currentNow
 	body := tokenBody("album-limit-token", server.URL, []string{"dicmusic"})
 	body["token_cost"] = 1
 	body["balance"] = 99
@@ -351,7 +352,7 @@ func TestRateLimitRecheckDoesNotDownloadAndThenRestoresTheRead(t *testing.T) {
 	if early["site_read"] != false || index.Load() != 1 || nested(t, early, "observation")["error_class"] != "rate_limited" || downloads.Load() != 0 {
 		t.Fatal(early, index.Load())
 	}
-	clock = clock.Add(31 * time.Second)
+	clockNS.Add(int64(31 * time.Second))
 	restored := postRecheck(t, application, map[string]any{
 		"site": "dicmusic", "cookie": "session=cookie-secret-not-stored", "synthetic": true, "base_url": server.URL,
 	})

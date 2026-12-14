@@ -175,9 +175,9 @@ type change func(*dataengine.View, *Task) (*Task, []dataengine.Mutation, error)
 type Domain func(v *dataengine.View, before, after *Task, children []Task) (conditions []dataengine.Condition, mutations []dataengine.Mutation, attached json.RawMessage, err error)
 
 func casBackoff(attempt int) {
-	delay := time.Millisecond << min(attempt-1, 4)
-	if delay > 20*time.Millisecond {
-		delay = 20 * time.Millisecond
+	delay := time.Duration(min(attempt, 4)) * 500 * time.Microsecond
+	if delay > 2*time.Millisecond {
+		delay = 2 * time.Millisecond
 	}
 	time.Sleep(delay)
 }
@@ -193,7 +193,7 @@ func (r *Repository) apply(requestID, id string, intent any, decide change, doma
 		return Result{}, dataengine.ErrInvalidRequest
 	}
 	signature := digest(body)
-	for retry := 0; retry < 32; retry++ {
+	for retry := 0; retry < 128; retry++ {
 		if retry > 0 {
 			casBackoff(retry)
 		}

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
 	"github.com/wsdbb72/MusicOps/native/core/internal/reviewmatch"
 )
 
@@ -219,6 +220,46 @@ func isLossyFLACProvenance(comment string) bool {
 	// Keep those files upgrade-eligible instead of permanently treating the
 	// FLAC container as proof that its PCM came from a lossless source.
 	return strings.Contains(comment, "lossy source:")
+}
+
+// appendMusicOpsSourceComment 保留音频原有的全部介绍/注释内容，去重旧的
+// MusicOps source= 标记后，将新标记统一写在所有介绍的最下面。
+func appendMusicOpsSourceComment(existing []string, marker string) []string {
+	marker = strings.TrimSpace(marker)
+	if marker == "" {
+		return existing
+	}
+	var kept []string
+	for _, entry := range existing {
+		entry = strings.ReplaceAll(entry, "\r\n", "\n")
+		entry = strings.ReplaceAll(entry, "\r", "\n")
+		for _, line := range strings.Split(entry, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" {
+				continue
+			}
+			if strings.HasPrefix(strings.ToLower(trimmed), "musicops source=") {
+				continue
+			}
+			kept = append(kept, trimmed)
+		}
+	}
+	if len(kept) == 0 {
+		return []string{marker}
+	}
+	return []string{strings.Join(kept, "\n") + "\n" + marker}
+}
+
+// commentWithMusicOpsSource 读取目标 FLAC 已有的 COMMENT，将 MusicOps 来源标记
+// 追加到所有原有介绍的最下面，避免覆盖原有简介。
+func commentWithMusicOpsSource(path, marker string) []string {
+	var existing []string
+	if path != "" {
+		if meta, err := flactags.ReadMetadata(path); err == nil {
+			existing = meta.Raw["COMMENT"]
+		}
+	}
+	return appendMusicOpsSourceComment(existing, marker)
 }
 func isLossyUpgradeSource(codec string) bool {
 	switch strings.ToLower(strings.TrimSpace(codec)) {

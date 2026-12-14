@@ -792,7 +792,7 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 		Title: song.Name, Artists: song.Artists, Album: albumTitle, AlbumArtist: albumArtist,
 	}
 	if lossySource {
-		writeTags.Raw = map[string][]string{"COMMENT": {"MusicOps source=netease-lossy"}}
+		writeTags.Raw = map[string][]string{"COMMENT": commentWithMusicOpsSource(path, "MusicOps source=netease-lossy")}
 	}
 	if err := flactags.Write(path, writeTags); err != nil {
 		_ = os.Remove(path)

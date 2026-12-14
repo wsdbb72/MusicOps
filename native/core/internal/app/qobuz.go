@@ -329,7 +329,7 @@ func (a *App) stageQobuzAudio(plan SearchPlan, track qobuz.Track, fileRes qobuz.
 		Album:       track.Album,
 		AlbumArtist: albumArtist,
 		Raw: map[string][]string{
-			"COMMENT": {fmt.Sprintf("MusicOps source=qobuz format=%d", fileRes.FormatID)},
+			"COMMENT": commentWithMusicOpsSource(path, fmt.Sprintf("MusicOps source=qobuz format=%d", fileRes.FormatID)),
 		},
 	}
 	if err := flactags.Write(path, tags); err != nil {

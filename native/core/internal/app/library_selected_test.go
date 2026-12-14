@@ -77,6 +77,25 @@ func TestLossyFLACProvenanceAlsoRecognizesLegacyMarker(t *testing.T) {
 	}
 }
 
+func TestAppendMusicOpsSourceCommentPlacesMarkerAtBottom(t *testing.T) {
+	got := appendMusicOpsSourceComment(nil, "MusicOps source=netease-lossy")
+	if len(got) != 1 || got[0] != "MusicOps source=netease-lossy" {
+		t.Fatalf("empty existing = %#v", got)
+	}
+	got = appendMusicOpsSourceComment(
+		[]string{"专辑制作背景：2024 年发行\nMusicOps source=old-lossy", "附注：母带版本"},
+		"MusicOps source=qobuz format=27",
+	)
+	want := "专辑制作背景：2024 年发行\n附注：母带版本\nMusicOps source=qobuz format=27"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("got %#v, want %q", got, want)
+	}
+	lossy := appendMusicOpsSourceComment([]string{"原有简介"}, "MusicOps source=netease-lossy")
+	if !isLossyFLACProvenance(lossy[0]) {
+		t.Fatalf("appended lossy comment not recognized: %q", lossy[0])
+	}
+}
+
 func TestLossyNeteaseFLACContainerRemainsUpgradeEligible(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {

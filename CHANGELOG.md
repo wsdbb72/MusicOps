@@ -1,3 +1,7 @@
+MusicOps 1.0.81
+
+- 修复发布工作流 `desktop-release.yml` 中 `docker_latest` 任务因未直接依赖 `windows` 任务导致 `RELEASE_VERSION` 为空而无法自动推进 Docker `latest` 标签的问题。
+
 MusicOps 1.0.80
 
 - 修复流媒体入库覆盖原文件元数据标签、普通歌曲与自动维护缺封面问题：

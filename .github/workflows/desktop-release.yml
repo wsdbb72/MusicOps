@@ -418,7 +418,7 @@ jobs:
 
   docker_latest:
     name: Advance Docker latest after the complete release
-    needs: [publish, linux]
+    needs: [windows, publish, linux]
     if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/release-'))
     runs-on: ubuntu-latest
     steps:

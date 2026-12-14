@@ -198,7 +198,9 @@ func Run(ctx context.Context, cfg Config) Report {
 	}
 	r.check("manifest_hashes_match", func() error { return CheckManifest(cfg.BundleDir, cfg.ManifestRel, cfg.RequireManifest) })
 	r.check("engines_present", func() error { return CheckEngines(cfg.ServicesDir, cfg.RequireEngines) })
-	r.check("ffmpeg_present", func() error { return checkFFmpegWithOptions(cfg.ToolsDir, cfg.Timeout, cfg.RequireEngines) })
+	// Windows 安装包内置 tools/ffmpeg.exe；macOS .app 按发布说明不内置 ffmpeg，允许回退宿主机 PATH。
+	requireBundledFFmpeg := cfg.RequireEngines && runtime.GOOS == "windows"
+	r.check("ffmpeg_present", func() error { return checkFFmpegWithOptions(cfg.ToolsDir, cfg.Timeout, requireBundledFFmpeg) })
 	if !r.report.Checks["core_present_and_executable"] || !r.report.Checks["core_is_go_built"] {
 		r.finish()
 		return r.report

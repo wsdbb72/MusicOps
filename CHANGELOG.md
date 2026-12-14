@@ -1,3 +1,10 @@
+MusicOps 1.0.80
+
+- 修复流媒体入库覆盖原文件元数据标签、普通歌曲与自动维护缺封面问题：
+  - **保留既有标签并置底写入来源标记**（`library_selected.go` / `qobuz.go` / `netease.go` / `streamengine.go`）：新增 `mergedRawWithMusicOpsSource` 与 `readFLACRawTags`，在写入 `MusicOps source=...` 注释时深拷贝并保留原有的 `DATE`、`TRACKNUMBER`、`DISCNUMBER`、`GENRE`、`ISRC`、`LYRICS` 等全部 Vorbis Comment 字段，彻底避免清空原文件标签。
+  - **Qobuz 与网易云元数据补全与普通歌曲封面嵌入**（`internal/qobuz/client.go` / `qobuz.go` / `netease.go` / `netease_album.go`）：`Track` 补齐 `DiscNumber`/`ReleaseDate`/`Genre`/`CoverURL`；`neteaseSong` 补齐 `TrackNumber`/`PublishTime`；普通网易云与 Qobuz 入库时在原 FLAC 缺封面或缺曲目号/日期时自动补嵌封面并补写缺失字段。
+  - **自动维护刮削写入 FLAC 内嵌封面与外部封面回退**（`library_automation.go` / `library_ops.go`）：`writeAutomationArtworkMode` 写完 sidecar 后同步向 FLAC 嵌入 `PICTURE` 前封面并刷新发布摘要；`fetchArtworkContext` 在 LrcAPI 无结果时回退 Apple Music / Deezer 公开目录封面。
+
 MusicOps 1.0.79
 
 - 修复 3 项跨平台与并发 CI 单测回归：

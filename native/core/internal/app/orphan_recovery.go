@@ -45,7 +45,7 @@ func (a *App) recoverOrphanedTasks(currentOwner string, log StartupLogger) {
 					action = "cancel"
 					reqPrefix = "orphan-cancel-"
 				}
-				if _, err = a.tasks.Control(reqPrefix+task.ID+"-"+strconv.FormatUint(task.Fence, 10), task.ID, action, a.now().UnixNano()); err == nil {
+				if _, err = a.tasks.Control(boundedReviewRequestID(reqPrefix+task.ID+"-"+strconv.FormatUint(task.Fence, 10)), task.ID, action, a.now().UnixNano()); err == nil {
 					recovered++
 				} else if log != nil {
 					log("task_recovery", action+" "+task.ID+" failed: "+scrub(err.Error()))
@@ -53,7 +53,7 @@ func (a *App) recoverOrphanedTasks(currentOwner string, log StartupLogger) {
 				continue
 			}
 			if task.CancelRequested {
-				if _, err = a.flows.Control("orphan-cancel-"+task.ID+"-"+strconv.FormatUint(task.Fence, 10), task.WorkflowJobID, "cancel", a.now().UnixNano()); err == nil {
+				if _, err = a.flows.Control(boundedReviewRequestID("orphan-cancel-"+task.ID+"-"+strconv.FormatUint(task.Fence, 10)), task.WorkflowJobID, "cancel", a.now().UnixNano()); err == nil {
 					recovered++
 				} else if log != nil {
 					log("task_recovery", "cancel "+task.ID+" failed: "+scrub(err.Error()))
@@ -69,7 +69,7 @@ func (a *App) recoverOrphanedTasks(currentOwner string, log StartupLogger) {
 				}
 				continue
 			}
-			if _, err = a.flows.RecoverInterrupted("orphan-recover-"+task.ID+"-"+strconv.FormatUint(task.Fence, 10), task.WorkflowJobID, time.Now().UnixNano()); err == nil {
+			if _, err = a.flows.RecoverInterrupted(boundedReviewRequestID("orphan-recover-"+task.ID+"-"+strconv.FormatUint(task.Fence, 10)), task.WorkflowJobID, time.Now().UnixNano()); err == nil {
 				recovered++
 			} else if log != nil {
 				log("task_recovery", "recover "+task.ID+" failed: "+scrub(err.Error()))
@@ -108,7 +108,7 @@ func (a *App) recoverOrphanedTasks(currentOwner string, log StartupLogger) {
 				action = "cancel"
 				reqPrefix = "orphan-cancel-"
 			}
-			if _, err = a.tasks.Control(reqPrefix+task.ID+"-"+task.Owner, task.ID, action, a.now().UnixNano()); err == nil {
+			if _, err = a.tasks.Control(boundedReviewRequestID(reqPrefix+task.ID+"-"+task.Owner), task.ID, action, a.now().UnixNano()); err == nil {
 				recovered++
 			} else if log != nil {
 				log("task_recovery", action+" "+task.ID+" failed: "+scrub(err.Error()))
@@ -130,7 +130,7 @@ func (a *App) recoverOrphanedTasks(currentOwner string, log StartupLogger) {
 			}
 			continue
 		}
-		if _, err = a.flows.RecoverInterrupted("orphan-recover-"+task.ID+"-"+task.Owner, task.WorkflowJobID, time.Now().UnixNano()); err == nil {
+		if _, err = a.flows.RecoverInterrupted(boundedReviewRequestID("orphan-recover-"+task.ID+"-"+task.Owner), task.WorkflowJobID, time.Now().UnixNano()); err == nil {
 			recovered++
 		} else if log != nil {
 			log("task_recovery", "recover "+task.ID+" failed: "+scrub(err.Error()))

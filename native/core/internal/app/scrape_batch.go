@@ -422,9 +422,20 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 			// A dry run never fetches them: the point of a dry run is to see
 			// the plan without spending requests.
 			var cover []byte
-			// lyricsText is the text that actually goes into the file; it is
-			// written both as the LYRICS tag and as "<track>.lrc".
+			// lyricsText is the sidecar text; the embedded tag and the sidecar
+			// are decided independently so a missing tag never replaces a usable
+			// .lrc and a clean tag never authorizes replacing a user sidecar.
 			lyricsText := ""
+			lyricsTagWritten := false
+			lyricsSidecarWritten := false
+			addLocked := func(field string) {
+				for _, existing := range result.LockedFields {
+					if existing == field {
+						return
+					}
+				}
+				result.LockedFields = append(result.LockedFields, field)
+			}
 			if body.WithArtwork {
 				if body.DryRun {
 					result.ArtworkPlanned = true
@@ -437,30 +448,60 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 					}
 					cover = art.Cover
 					fetchedLyrics := art.Lyrics
-					if lyricsTextUsable(fetchedLyrics) && (lyricsNeedsWrite(entry.full, entry.tags.Raw["LYRICS"]) || body.Overwrite) {
-						updates["LYRICS"] = []string{fetchedLyrics}
-						lyricsText = fetchedLyrics
-						completion.Written = append(completion.Written, "lyrics")
-						// A locked lyrics field wins over the fetch, exactly as
-						// it wins over the catalogue.
-						var extra []string
-						updates, extra = a.applyFieldLocks(filepath.Dir(entry.full), updates)
-						for _, field := range extra {
-							result.LockedFields = append(result.LockedFields, field)
-							if field == "lyrics" {
-								// The tag and sidecar are one user-visible field. A
-								// lock on LYRICS must suppress both writes.
-								lyricsText = ""
-							}
+					lyricsLocked := false
+					for _, field := range a.guardFor(filepath.Dir(entry.full)).Fields {
+						if strings.EqualFold(strings.TrimSpace(field), "lyrics") {
+							lyricsLocked = true
+							break
 						}
-						if len(extra) > 0 {
-							written := completion.Written[:0]
-							for _, name := range completion.Written {
-								if name != "lyrics" {
-									written = append(written, name)
+					}
+					if lyricsLocked {
+						if lyricsTextUsable(fetchedLyrics) || embeddedLyricsUsable(entry.tags.Raw["LYRICS"]) {
+							addLocked("lyrics")
+						}
+					} else {
+						existingLyrics := firstUsableLyrics(entry.tags.Raw["LYRICS"])
+						wantTag := lyricsTextUsable(fetchedLyrics) && (body.Overwrite || !embeddedLyricsUsable(entry.tags.Raw["LYRICS"]))
+						sidecarText := ""
+						if wantTag {
+							updates["LYRICS"] = []string{fetchedLyrics}
+							completion.Written = append(completion.Written, "lyrics")
+							lyricsTagWritten = true
+							sidecarText = fetchedLyrics
+						} else if existingLyrics != "" {
+							if lyricsTextUsable(fetchedLyrics) {
+								completion.Kept = append(completion.Kept, tagConflict{Field: "lyrics", Current: "已有歌词", Catalog: "目录歌词"})
+							}
+							sidecarText = existingLyrics
+						} else if lyricsTextUsable(fetchedLyrics) {
+							sidecarText = fetchedLyrics
+						}
+						if sidecarText != "" && (body.Overwrite || !lyricsSidecarUsable(entry.full)) {
+							lyricsText = sidecarText
+						}
+						if wantTag {
+							// A locked lyrics field wins over the fetch, exactly as
+							// it wins over the catalogue.
+							var extra []string
+							updates, extra = a.applyFieldLocks(filepath.Dir(entry.full), updates)
+							for _, field := range extra {
+								addLocked(field)
+								if field == "lyrics" {
+									// The tag and sidecar are one user-visible field. A
+									// lock on LYRICS must suppress both writes.
+									lyricsTagWritten = false
+									lyricsText = ""
 								}
 							}
-							completion.Written = written
+							if len(extra) > 0 {
+								written := completion.Written[:0]
+								for _, name := range completion.Written {
+									if name != "lyrics" {
+										written = append(written, name)
+									}
+								}
+								completion.Written = written
+							}
 						}
 					}
 				}
@@ -563,6 +604,7 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 					fail("LYRICS_WRITE_FAILED", err)
 					continue
 				}
+				lyricsSidecarWritten = true
 			}
 			// Apply the cover sidecar only after every operation that can fail
 			// on the audio. Atomic sidecar writes preserve an existing jpg when
@@ -582,7 +624,7 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 				result.Cover = true
 				coverWritten++
 			}
-			if len(updates) > 0 || cover != nil {
+			if len(updates) > 0 || cover != nil || lyricsSidecarWritten {
 				if err := a.refreshPublishedDigests(entry.full); err != nil {
 					fail("RELEASE_REFRESH_FAILED", err)
 					continue
@@ -599,11 +641,15 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 				if field == "genre" {
 					genreWritten++
 				}
-				if field == "lyrics" {
-					result.Lyrics = true
-					result.LyricsSidecar = true
-					lyricsWritten++
-				}
+			}
+			if lyricsTagWritten {
+				result.Lyrics = true
+			}
+			if lyricsSidecarWritten {
+				result.LyricsSidecar = true
+			}
+			if lyricsTagWritten || lyricsSidecarWritten {
+				lyricsWritten++
 			}
 		}
 		summary = append(summary, albumRow)

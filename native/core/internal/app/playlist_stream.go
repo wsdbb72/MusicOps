@@ -116,7 +116,7 @@ func (a *App) ingestPlaylistStream(ctx context.Context, job workflow.Job, plan S
 	}
 	if scrape.lyrics != "" {
 		if !hasLyricsSidecar(placed) {
-			if err := writeLyricsSidecarNoOverwrite(placed, scrape.lyrics); err != nil {
+			if err := writeLyricsSidecar(placed, scrape.lyrics); err != nil {
 				return publishReceipt{}, fmt.Errorf("已复制音频，但歌词写入失败: %w", err)
 			}
 		}

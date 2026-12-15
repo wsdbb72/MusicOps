@@ -1,3 +1,17 @@
+MusicOps 1.0.86
+
+- **网易云音质优先真 Hi-Res 并拒绝假 Hi-Res**（`internal/app/netease.go` / `netease_quality.go`）：依次探测 `hires` → `lossless`；对高于 44.1kHz 的 FLAC 用内置 ffmpeg 解码采样并做频谱分析，识别 22.05kHz 以上无有效能量的升频/AI 扩频假 Hi-Res 并跳过，自动回退到 44.1kHz 真无损并把选源原因写入入库说明。
+- **统一 AI 翻译接口**（`ai_translate.go` / `aiclient.go`）：新增 `POST /v1/ai/translate`，复用已保存的 MusicOps AI 配置（Responses API 的地址、模型与 Vault Key），支持单条/最多 12 条批量翻译；未配置 AI 时返回 `503 AI_NOT_CONFIGURED`。
+- **代码审阅 15 条修复**：
+  - 批量刮削分离内嵌 LYRICS 标签与 sidecar 写入条件，`overwrite=false` 时不再用缺失副本覆盖已有可用歌词；双拼写 sidecar 与多值 LYRICS 任一可用即保留；零字节/占位 sidecar 走覆盖修复；元数据补齐歌词字段锁直接按专辑 guard 判定并涵盖早退分支，歌词服务返回空时仍用现有内嵌歌词补齐 `.lrc`。
+  - 自动维护：`embedded` 模式仅对 FLAC 且确认存在/成功内嵌封面后才删除同名 jpg，非 FLAC 与硬链接 FLAC 保留 sidecar；检测条件与写入器对齐，消除「干净 sidecar 无内嵌标签」与「目录有效封面 + 损坏 jpg」造成的永久回填；回滚不再重复拼接根因。
+  - 工作流 `needs_review` 索引回填增加基于 root 索引值的 CAS 条件与冲突重试，并清理已转出/已删除/值与当前不符的陈旧索引行。
+  - 去重别名恢复 `restoreAliasedRelease` 在路径变化时同步删除旧路径 release/album 二级索引。
+  - 搜索启动、暂停/取消、下载控制、歌单 supersede/enqueue、令牌核对/回退、孤儿恢复与 WAV 批处理等所有幂等请求 ID 统一经过有界生成器。
+  - 流媒体 FLAC 校验与转码统一优先解析安装包内置 `tools/ffmpeg(.exe)`，再回退 PATH；缺失时仍 fail-closed。
+  - URL clean-origin 校验补充 `ForceQuery`、裸 `?`/`#`；Navidrome 解析 Subsonic error code（40/41/42/43/44/50）与 HTTP 401/403 归类 `ErrAuthFailed`，错误密码不再误报服务不可用；通用格式未确认目录刮削透传 `overwrite`。
+- **配套 tgbot 审阅修复**（musicops-tgbot）：修复订阅失败仍登记 owner、无协议/短链网易云歌手链接规范化、目录分页异常与完整度透传、iTunes 歌手严格匹配、歌曲时长优先排序、feat/ft 词边界、歌单 DB/HTTP 过滤与禁止同名认领覆盖、QQ 短页声明数校验、flow 迟到密码 tombstone、告警冷却与 match_stage 延迟构建 client 等 15 条。
+
 MusicOps 1.0.85
 
 - **修复 #26 全部残余与回归**：

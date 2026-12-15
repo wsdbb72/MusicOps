@@ -227,7 +227,7 @@ func (a *App) transcodeBatch(w http.ResponseWriter, r *http.Request) {
 	var taskIDs []string
 	cancelQueued := func() {
 		for _, taskID := range taskIDs {
-			_, _ = a.tasks.Control("cancel-"+taskID, taskID, "cancel", a.now().UnixNano())
+			_, _ = a.tasks.Control(boundedReviewRequestID("cancel-"+taskID), taskID, "cancel", a.now().UnixNano())
 		}
 	}
 	for i, path := range paths {
@@ -351,7 +351,7 @@ func (a *App) transcodeBatchControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, id := range record.TaskIDs {
-		_, err := a.tasks.Control("wav-"+body.Action+"-"+id, id, body.Action, a.now().UnixNano())
+		_, err := a.tasks.Control(boundedReviewRequestID("wav-"+body.Action+"-"+id), id, body.Action, a.now().UnixNano())
 		if errors.Is(err, taskrepo.ErrStale) {
 			continue
 		}

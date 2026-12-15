@@ -27,13 +27,14 @@ func hasLyricsSidecar(audioPath string) bool {
 	return lyricsSidecarUsable(audioPath)
 }
 
-// lyricsSidecarExists reports whether a non-empty sidecar file exists in either
-// supported spelling, even when its content is a unusable placeholder that
-// automation is allowed to repair.
+// lyricsSidecarExists reports whether a sidecar file exists in either supported
+// spelling, regardless of size or content. Zero-byte/placeholder files still
+// occupy the target path and must be repaired with overwrite semantics instead
+// of failing a no-overwrite write.
 func lyricsSidecarExists(audioPath string) bool {
 	for _, path := range []string{lyricsSidecarPath(audioPath), audioPath + ".lrc"} {
 		info, err := os.Stat(path)
-		if err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+		if err == nil && info.Mode().IsRegular() {
 			return true
 		}
 	}

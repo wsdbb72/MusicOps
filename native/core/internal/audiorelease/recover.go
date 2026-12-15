@@ -219,6 +219,9 @@ func restoreAliasedRelease(engine *dataengine.Engine, requestID, path, expected,
 		if err := appendPathReleaseIndexIfMissing(engine, &conditions, &mutations, path, requestID); err != nil {
 			return Result{}, err
 		}
+		if err := appendDeletePathReleaseIndexIfPresent(engine, &conditions, &mutations, rec.Path, requestID); err != nil {
+			return Result{}, err
+		}
 	}
 	keys, err := albumKeysFor(engine, rec.RootID)
 	if err != nil {
@@ -240,6 +243,9 @@ func restoreAliasedRelease(engine *dataengine.Engine, requestID, path, expected,
 		mutations = append(mutations, dataengine.Mutation{Key: key, Value: encoded})
 		if pathChanged {
 			if err := appendPathAlbumIndexIfMissing(engine, &conditions, &mutations, path, requestID, key); err != nil {
+				return Result{}, err
+			}
+			if err := appendDeletePathAlbumIndexIfPresent(engine, &conditions, &mutations, rec.Path, requestID, key); err != nil {
 				return Result{}, err
 			}
 		}

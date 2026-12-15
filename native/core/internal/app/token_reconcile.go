@@ -143,7 +143,7 @@ func (a *App) requeueReconciledTokenJob(requestID, state, note string) bool {
 	// gets one bounded retry, while a NetEase playlist still prefers its
 	// source fallback so it cannot loop on the same tracker indefinitely.
 	if state == tokenledger.StateReleased && !playlistFallback && job.TokenRetryCount < tokenReviewRetryLimit {
-		request := "token-released-retry-" + requestID + "-" + strconv.FormatUint(job.Revision, 10)
+		request := boundedReviewRequestID("token-released-retry-" + requestID + "-" + strconv.FormatUint(job.Revision, 10))
 		result, retryErr := a.flows.Review(request, requestID, workflow.ReviewDecision{Action: "retry"}, a.now().UnixNano())
 		if retryErr == nil && result.Job != nil {
 			a.clearAutoReviewCooldown(requestID)
@@ -161,7 +161,7 @@ func (a *App) requeueReconciledTokenJob(requestID, state, note string) bool {
 		case tokenledger.StateExpired:
 			reason = "令牌请求超过对账时限且无法证明是否扣费；已自动改用流媒体回退，未再次发送令牌"
 		}
-		request := "token-fallback-" + requestID + "-" + strconv.FormatUint(job.Revision, 10)
+		request := boundedReviewRequestID("token-fallback-" + requestID + "-" + strconv.FormatUint(job.Revision, 10))
 		_, err = a.flows.RequeueTokenFallback(request, requestID, a.now().UnixNano(), reason)
 		if err == nil {
 			a.clearAutoReviewCooldown(requestID)
@@ -176,7 +176,7 @@ func (a *App) requeueReconciledTokenJob(requestID, state, note string) bool {
 	if state != tokenledger.StateReleased {
 		action = "skip"
 	}
-	request := "token-reconcile-" + action + "-" + requestID + "-" + strconv.FormatUint(job.Revision, 10)
+	request := boundedReviewRequestID("token-reconcile-" + action + "-" + requestID + "-" + strconv.FormatUint(job.Revision, 10))
 	result, resolveErr := a.flows.Review(request, requestID, workflow.ReviewDecision{Action: action}, a.now().UnixNano())
 	if resolveErr == nil && result.Job != nil {
 		a.clearAutoReviewCooldown(requestID)
@@ -249,13 +249,13 @@ func (a *App) retryHeldPlaylistTokens(now time.Time, sites map[string]bool) {
 				continue
 			}
 			if job.TokenRetryCount >= tokenReviewRetryLimit {
-				request := "FL-fallback-" + job.ID + "-" + strconv.FormatUint(job.Revision, 10)
+				request := boundedReviewRequestID("FL-fallback-" + job.ID + "-" + strconv.FormatUint(job.Revision, 10))
 				if _, err := a.flows.RequeueTokenFallback(request, job.ID, now.UnixNano(), "令牌核对重试已达上限；已自动改用网易云回退，未重复使用令牌"); err == nil {
 					delete(sites, plan.SelectedSite)
 				}
 				continue
 			}
-			request := "FL-retry-" + job.ID + "-" + strconv.FormatUint(job.Revision, 10)
+			request := boundedReviewRequestID("FL-retry-" + job.ID + "-" + strconv.FormatUint(job.Revision, 10))
 			if _, err := a.flows.Review(request, job.ID, workflow.ReviewDecision{Action: "retry"}, now.UnixNano()); err == nil {
 				delete(sites, plan.SelectedSite)
 			}

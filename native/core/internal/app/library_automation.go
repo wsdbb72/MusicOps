@@ -1761,15 +1761,17 @@ func maintenanceMissingArtworkWithCache(path string, tags *flactags.Tags, covers
 	if tags == nil {
 		return false
 	}
-	if lyricsNeedsWrite(path, tags.Raw["LYRICS"]) {
+	// 自动维护只负责补写 sidecar；只要可用 sidecar 已存在就不再反复标为缺失，
+	// 与 writeAutomationArtworkMode 的实际写入条件保持一致。
+	if !hasLyricsSidecar(path) {
 		return true
 	}
 	sidecar := strings.TrimSuffix(path, filepath.Ext(path)) + ".jpg"
-	if _, err := os.Stat(sidecar); err == nil {
-		return !validCoverSidecar(sidecar)
-	}
-	if covers.hasValidCover(filepath.Dir(path)) {
+	if validCoverSidecar(sidecar) || covers.hasValidCover(filepath.Dir(path)) {
 		return false
+	}
+	if _, err := os.Stat(sidecar); err == nil {
+		return true
 	}
 	if !tags.HasFrontCover {
 		return true
@@ -1994,18 +1996,32 @@ func (a *App) writeAutomationArtworkMode(ctx context.Context, path string, overw
 	}
 	mode := coverWriteMode("", settings)
 	dir := filepath.Dir(path)
+	isFLAC := strings.EqualFold(filepath.Ext(path), ".flac")
 	coverPath := strings.TrimSuffix(path, filepath.Ext(path)) + ".jpg"
 	coverValid := validCoverBytes(cover)
-	wantLyrics := !lyricsLocked && lyricsTextUsable(lyrics) && !hasLyricsSidecar(path)
-	wantCoverSidecar := coverValid && mode == "sidecar" && !validCoverSidecar(coverPath) && !folderHasValidCover(dir)
-	wantEmbed := coverValid && strings.EqualFold(filepath.Ext(path), ".flac")
-	removeCoverSidecar := false
-	if coverValid && mode == "embedded" {
-		if info, statErr := os.Stat(coverPath); statErr == nil && info.Mode().IsRegular() {
-			removeCoverSidecar = true
+	if !lyricsLocked && !lyricsTextUsable(lyrics) && !hasLyricsSidecar(path) && isFLAC {
+		// 歌词服务没返回内容但文件内嵌歌词可用时，直接用内嵌歌词补 sidecar，
+		// 避免每次自动维护都重新联网请求同样的空结果。
+		if tags, readErr := flactags.ReadMetadata(path); readErr == nil && tags != nil {
+			lyrics = firstUsableLyrics(tags.Raw["LYRICS"])
 		}
 	}
-	if !wantLyrics && !wantCoverSidecar && !wantEmbed && !removeCoverSidecar {
+	wantLyrics := !lyricsLocked && lyricsTextUsable(lyrics) && !hasLyricsSidecar(path)
+	wantCoverSidecar := false
+	if coverValid && !folderHasValidCover(dir) && (mode == "sidecar" || !isFLAC) {
+		// sidecar 模式写同名 jpg；非 FLAC 在 embedded 模式下无法内嵌，回退为 sidecar。
+		wantCoverSidecar = !validCoverSidecar(coverPath)
+	}
+	wantEmbed := coverValid && isFLAC
+	pendingCoverRemoval := false
+	if coverValid && mode == "embedded" && isFLAC {
+		if info, statErr := os.Stat(coverPath); statErr == nil && info.Mode().IsRegular() {
+			// 只有确认已存在有效内嵌封面或本次嵌入成功后才能删除 sidecar，
+			// 硬链接/元数据不可读导致内嵌被跳过时保留唯一可用的 jpg。
+			pendingCoverRemoval = true
+		}
+	}
+	if !wantLyrics && !wantCoverSidecar && !wantEmbed && !pendingCoverRemoval {
 		return false, nil
 	}
 
@@ -2013,7 +2029,7 @@ func (a *App) writeAutomationArtworkMode(ctx context.Context, path string, overw
 	if wantLyrics {
 		sidecarPaths = append(sidecarPaths, lyricsSidecarPath(path), path+".lrc")
 	}
-	if wantCoverSidecar || removeCoverSidecar {
+	if wantCoverSidecar || pendingCoverRemoval {
 		sidecarPaths = append(sidecarPaths, coverPath)
 	}
 	sidecars, snapshotErr := snapshotFiles(sidecarPaths...)
@@ -2033,10 +2049,11 @@ func (a *App) writeAutomationArtworkMode(ctx context.Context, path string, overw
 	rollback := func(cause error) (bool, error) {
 		result := cause
 		if audioChanged && backup != "" {
-			if _, restoreErr := restoreBackupOnFailure(path, backup, cause); restoreErr != nil {
-				result = errors.Join(result, restoreErr)
-			} else {
+			restored, restoreErr := restoreBackupOnFailure(path, backup, cause)
+			if restored {
 				backup = ""
+			} else if restoreErr != nil {
+				result = restoreErr
 			}
 		} else if backup != "" {
 			_ = os.Remove(backup)
@@ -2069,7 +2086,7 @@ func (a *App) writeAutomationArtworkMode(ctx context.Context, path string, overw
 		embeddedCover = changed
 		audioChanged = changed
 	}
-	if removeCoverSidecar {
+	if pendingCoverRemoval && (embeddedCover || flacHasValidFrontCover(path)) {
 		if err := os.Remove(coverPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return rollback(err)
 		}
@@ -2086,6 +2103,15 @@ func (a *App) writeAutomationArtworkMode(ctx context.Context, path string, overw
 	}
 	discardSnapshots()
 	return wrote, nil
+}
+
+// flacHasValidFrontCover 确认磁盘上的 FLAC 当前确实带有可解码的前封面。
+func flacHasValidFrontCover(path string) bool {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return validCoverBytes(flactags.FrontCover(raw))
 }
 
 // automationEmbedCover 允许回归测试注入内嵌失败；生产使用真实 FLAC 原子嵌入。

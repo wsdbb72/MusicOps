@@ -372,14 +372,73 @@ func (a *App) neteaseSearchSong(ctx context.Context, plan SearchPlan) (*neteaseS
 	return best, nil
 }
 
-// neteaseURLFor asks for one song's media URL, lossless first and the highest
-// bitrate as a fallback. Only the FLAC answer is usable here.
-func (a *App) neteaseURLFor(ctx context.Context, song *neteaseSong) (string, string, error) {
+type neteaseMediaEndpoint struct {
+	URL   string
+	Type  string
+	Level string
+	BR    int
+}
+
+// neteaseV1URLAtLevel queries exactly one quality tier. The caller decides
+// whether the returned audio is genuine Hi-Res or should fall back to 44.1k.
+func (a *App) neteaseV1URLAtLevel(ctx context.Context, song *neteaseSong, level string) (neteaseMediaEndpoint, bool, error) {
+	cookie := a.neteaseCookie()
+	ids := "[" + strconv.FormatInt(song.ID, 10) + "]"
+	values := "ids=" + url.QueryEscape(ids) + "&level=" + url.QueryEscape(level) + "&encodeType=flac"
+	body, err := a.neteaseGet(ctx, a.neteaseBase()+"/api/song/enhance/player/url/v1?"+values, cookie)
+	if err != nil {
+		return neteaseMediaEndpoint{}, false, err
+	}
+	dataRaw, contractErr := requiredNeteaseField(body, "data", "音源地址")
+	if contractErr != nil {
+		return neteaseMediaEndpoint{}, false, contractErr
+	}
+	var data []struct {
+		URL   string `json:"url"`
+		Type  string `json:"type"`
+		Code  int    `json:"code"`
+		Level string `json:"level"`
+		BR    int    `json:"br"`
+	}
+	if contractErr := json.Unmarshal(dataRaw, &data); contractErr != nil {
+		return neteaseMediaEndpoint{}, false, neteaseContractError("音源地址 data 结构异常：%v", contractErr)
+	}
+	if len(data) == 0 {
+		return neteaseMediaEndpoint{}, false, nil
+	}
+	item := data[0]
+	if item.Code != 0 && item.Code != 200 {
+		return neteaseMediaEndpoint{}, false, nil
+	}
+	if strings.TrimSpace(item.URL) == "" {
+		return neteaseMediaEndpoint{}, false, nil
+	}
+	return neteaseMediaEndpoint{
+		URL: item.URL, Type: strings.ToLower(strings.TrimSpace(item.Type)),
+		Level: strings.ToLower(strings.TrimSpace(item.Level)), BR: item.BR,
+	}, true, nil
+}
+
+func neteaseEndpointLossless(ep neteaseMediaEndpoint) (string, bool) {
+	actualType, actualLevel := ep.Type, ep.Level
+	lossless := actualType == "flac" || actualType == "alac" || actualLevel == "hires" || actualLevel == "lossless"
+	if !lossless {
+		if actualType == "" {
+			actualType = "mp3"
+		}
+		return actualType, false
+	}
+	if actualType == "" {
+		actualType = "flac"
+	}
+	return actualType, true
+}
+
+// neteaseLossyURL walks the lossy quality ladder and the legacy outer redirect.
+func (a *App) neteaseLossyURL(ctx context.Context, song *neteaseSong) (string, string, error) {
 	cookie := a.neteaseCookie()
 	ids := "[" + strconv.FormatInt(song.ID, 10) + "]"
 	attempts := []struct{ path, values string }{
-		{"/api/song/enhance/player/url/v1", "ids=" + url.QueryEscape(ids) + "&level=hires&encodeType=flac"},
-		{"/api/song/enhance/player/url/v1", "ids=" + url.QueryEscape(ids) + "&level=lossless&encodeType=flac"},
 		{"/api/song/enhance/player/url/v1", "ids=" + url.QueryEscape(ids) + "&level=exhigh&encodeType=mp3"},
 		{"/api/song/enhance/player/url/v1", "ids=" + url.QueryEscape(ids) + "&level=higher&encodeType=mp3"},
 		{"/api/song/enhance/player/url/v1", "ids=" + url.QueryEscape(ids) + "&level=standard&encodeType=mp3"},
@@ -388,9 +447,7 @@ func (a *App) neteaseURLFor(ctx context.Context, song *neteaseSong) (string, str
 	}
 	var lastErr error
 	sawResponse := false
-	bestLossyURL, bestLossyType := "", ""
-	bestLossyScore := -1
-	for attemptIndex, attempt := range attempts {
+	for _, attempt := range attempts {
 		body, err := a.neteaseGet(ctx, a.neteaseBase()+attempt.path+"?"+attempt.values, cookie)
 		if err != nil {
 			lastErr = err
@@ -425,42 +482,14 @@ func (a *App) neteaseURLFor(ctx context.Context, song *neteaseSong) (string, str
 			continue
 		}
 		actualType := strings.ToLower(strings.TrimSpace(item.Type))
-		actualLevel := strings.ToLower(strings.TrimSpace(item.Level))
-		lossless := actualType == "flac" || actualType == "alac" || actualLevel == "hires" || actualLevel == "lossless"
-		if lossless {
-			if actualType == "" {
-				actualType = "flac"
-			}
-			return item.URL, actualType, nil
+		if actualType == "" {
+			actualType = "mp3"
 		}
-		// 非会员请求无损档位时网易云可能直接返回低码率 MP3；按实际
-		// 码率/档位记录最优有损候选，继续尝试更高档位直到 exhigh 及以下。
-		score := item.BR
-		if score <= 0 {
-			score = neteaseLossyLevelScore(actualLevel)
-		}
-		if score > bestLossyScore {
-			bestLossyScore = score
-			bestLossyURL, bestLossyType = item.URL, actualType
-			if bestLossyType == "" {
-				bestLossyType = "mp3"
-			}
-		}
-		if attemptIndex >= 2 {
-			// exhigh 是最高有损档位，已到达后首个有效地址即为当前最高可用音质。
-			if actualType == "" {
-				actualType = "mp3"
-			}
-			return item.URL, actualType, nil
-		}
-	}
-	if bestLossyURL != "" {
-		return bestLossyURL, bestLossyType, nil
+		return item.URL, actualType, nil
 	}
 	if outerURL, outerErr := a.neteaseOuterMediaURL(ctx, song.ID); outerErr == nil && outerURL != "" {
 		return outerURL, "mp3", nil
 	} else if outerErr != nil {
-		// 可重试/非无结果类错误（网络、限流、认证等）不能因为前面 JSON 接口返回过空响应而被吞掉。
 		if classifyNeteaseFailure(outerErr) != downloadpolicy.ClassNoResult {
 			return "", "", outerErr
 		}
@@ -470,6 +499,48 @@ func (a *App) neteaseURLFor(ctx context.Context, song *neteaseSong) (string, str
 	}
 	if lastErr != nil && !sawResponse {
 		return "", "", lastErr
+	}
+	return "", "", errors.New("netease: 没有取到音源地址")
+}
+
+// neteaseURLFor asks for one song's media URL, lossless first and the highest
+// bitrate as a fallback. Only the FLAC answer is usable here.
+func (a *App) neteaseURLFor(ctx context.Context, song *neteaseSong) (string, string, error) {
+	bestLossyURL, bestLossyType := "", ""
+	bestLossyScore := -1
+	for _, level := range []string{"hires", "lossless"} {
+		ep, found, err := a.neteaseV1URLAtLevel(ctx, song, level)
+		if err != nil {
+			if classifyNeteaseFailure(err) != downloadpolicy.ClassNoResult {
+				return "", "", err
+			}
+			continue
+		}
+		if !found {
+			continue
+		}
+		actualType, lossless := neteaseEndpointLossless(ep)
+		if lossless {
+			return ep.URL, actualType, nil
+		}
+		score := ep.BR
+		if score <= 0 {
+			score = neteaseLossyLevelScore(ep.Level)
+		}
+		if score > bestLossyScore {
+			bestLossyScore = score
+			bestLossyURL, bestLossyType = ep.URL, actualType
+		}
+	}
+	mediaURL, mediaType, err := a.neteaseLossyURL(ctx, song)
+	if err != nil {
+		return "", "", err
+	}
+	if mediaURL != "" {
+		return mediaURL, mediaType, nil
+	}
+	if bestLossyURL != "" {
+		return bestLossyURL, bestLossyType, nil
 	}
 	return "", "", errors.New("netease: 没有取到音源地址")
 }
@@ -795,17 +866,87 @@ func (a *App) tryNeteaseStream(ctx context.Context, plan SearchPlan) (string, st
 	return a.stageNeteaseSongWithEngine(ctx, plan, song)
 }
 
-func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *neteaseSong) (string, string, string, bool) {
-	mediaURL, _, err := a.neteaseURLFor(ctx, song)
+type neteaseFetchFailure struct {
+	note  string
+	class string
+}
+
+// fetchNeteaseBestAudio prefers genuine Hi-Res (real spectrum above 22.05kHz),
+// rejects AI/upscaled Hi-Res, and falls back to 44.1kHz lossless when no
+// genuine Hi-Res is available. Only after that falls back to the lossy ladder.
+func (a *App) fetchNeteaseBestAudio(ctx context.Context, song *neteaseSong) ([]byte, string, *neteaseFetchFailure) {
+	fakeSkipped := ""
+	var pendingLossy []byte
+	for _, level := range []string{"hires", "lossless"} {
+		ep, found, err := a.neteaseV1URLAtLevel(ctx, song, level)
+		if err != nil {
+			if classifyNeteaseFailure(err) != downloadpolicy.ClassNoResult {
+				return nil, "", &neteaseFetchFailure{note: "netease 取不到音源地址（" + err.Error() + "）", class: classifyNeteaseFailure(err)}
+			}
+			continue
+		}
+		if !found {
+			continue
+		}
+		if _, lossless := neteaseEndpointLossless(ep); !lossless {
+			continue
+		}
+		body, err := a.neteaseDownload(ctx, ep.URL)
+		if err != nil {
+			return nil, "", &neteaseFetchFailure{note: "netease 没有取到音频（" + err.Error() + "）", class: classifyNeteaseFailure(err)}
+		}
+		if len(body) < 1024 || !isKnownAudio(body) {
+			return nil, "", &neteaseFetchFailure{note: "netease 返回的内容不是可识别音频", class: downloadpolicy.ClassNoResult}
+		}
+		if !isFLACBytes(body) {
+			if pendingLossy == nil {
+				pendingLossy = body
+			}
+			continue
+		}
+		fake, reason, sampleRate, bits := classifyNeteaseFLACQuality(ctx, body)
+		if fake {
+			fakeSkipped = reason
+			continue
+		}
+		qualityNote := "已取到 44.1kHz 无损音频并通过校验"
+		if sampleRate > 44100 {
+			qualityNote = fmt.Sprintf("已取到 Hi-Res 无损音频（%dHz/%dbit）并通过校验", sampleRate, bits)
+		}
+		if fakeSkipped != "" {
+			qualityNote = "已跳过" + fakeSkipped + "，回退 44.1kHz 无损音频并通过校验"
+		}
+		return body, qualityNote, nil
+	}
+	if pendingLossy != nil {
+		note := "仅提供有损音源（待转换）"
+		if fakeSkipped != "" {
+			note = "已跳过" + fakeSkipped + "，" + note
+		}
+		return pendingLossy, note, nil
+	}
+	mediaURL, _, err := a.neteaseLossyURL(ctx, song)
 	if err != nil {
-		return "", "netease 取不到音源地址（" + err.Error() + "）", classifyNeteaseFailure(err), true
+		return nil, "", &neteaseFetchFailure{note: "netease 取不到音源地址（" + err.Error() + "）", class: classifyNeteaseFailure(err)}
 	}
 	body, err := a.neteaseDownload(ctx, mediaURL)
 	if err != nil {
-		return "", "netease 没有取到音频（" + err.Error() + "）", classifyNeteaseFailure(err), true
+		return nil, "", &neteaseFetchFailure{note: "netease 没有取到音频（" + err.Error() + "）", class: classifyNeteaseFailure(err)}
 	}
 	if len(body) < 1024 || !isKnownAudio(body) {
-		return "", "netease 返回的内容不是可识别音频", downloadpolicy.ClassNoResult, true
+		return nil, "", &neteaseFetchFailure{note: "netease 返回的内容不是可识别音频", class: downloadpolicy.ClassNoResult}
+	}
+	note := "仅提供有损音源（待转换）"
+	if fakeSkipped != "" {
+		note = "已跳过" + fakeSkipped + "，" + note
+	}
+	return body, note, nil
+}
+
+func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *neteaseSong) (string, string, string, bool) {
+	body, qualityNote, failure := a.fetchNeteaseBestAudio(ctx, song)
+	if failure != nil {
+		return "", failure.note, failure.class, true
 	}
 	lossySource := !isFLACBytes(body)
 	if lossySource {
@@ -935,9 +1076,9 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 		return "", "netease 写入标签失败，文件已删除：" + err.Error(), downloadpolicy.ClassNetwork, true
 	}
 	if lossySource {
-		return path, "netease 仅提供有损音频，已转换并校验为 FLAC（来源仍有损：" + song.Name + "）", downloadpolicy.ClassDownload, true
+		return path, "netease " + qualityNote + "；已转换并校验为 FLAC（来源仍有损：" + song.Name + "）", downloadpolicy.ClassDownload, true
 	}
-	return path, "netease 已取到无损音频并通过校验（" + song.Name + "）", downloadpolicy.ClassDownload, true
+	return path, "netease " + qualityNote + "（" + song.Name + "）", downloadpolicy.ClassDownload, true
 }
 
 func playlistArtistsMatch(want, got []string) bool {

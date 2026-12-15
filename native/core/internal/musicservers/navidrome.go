@@ -33,7 +33,7 @@ func ValidateNavidromeURL(raw string) error {
 	if scheme != "http" && scheme != "https" {
 		return fmt.Errorf("musicservers: Navidrome URL must be a clean origin: %w", ErrInvalidInput)
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+	if strings.ContainsAny(raw, "?#") || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || u.RawFragment != "" || (u.Path != "" && u.Path != "/") {
 		return fmt.Errorf("musicservers: Navidrome URL must be a clean origin without credentials, query, fragment or path: %w", ErrInvalidInput)
 	}
 	host := u.Hostname()
@@ -94,11 +94,18 @@ func navidromeRequest(ctx context.Context, baseURL, username, password, path str
 		return err
 	}
 	if status != http.StatusOK {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return fmt.Errorf("musicservers: Navidrome rejected the credentials (status %d): %w: %w", status, ErrAuthFailed, ErrAccessBlocked)
+		}
 		return fmt.Errorf("musicservers: Navidrome rejected the request (status %d): %w", status, ErrAccessBlocked)
 	}
 	var payload struct {
 		Response struct {
 			Status string `json:"status"`
+			Error  *struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
 		} `json:"subsonic-response"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -107,6 +114,12 @@ func navidromeRequest(ctx context.Context, baseURL, username, password, path str
 		return fmt.Errorf("musicservers: Navidrome returned an invalid response: %w: %w", ErrAccessBlocked, ErrInvalidPayload)
 	}
 	if payload.Response.Status != "ok" {
+		if errInfo := payload.Response.Error; errInfo != nil {
+			switch errInfo.Code {
+			case 40, 41, 42, 43, 44, 50:
+				return fmt.Errorf("musicservers: Navidrome authentication failed (code %d): %w", errInfo.Code, ErrAuthFailed)
+			}
+		}
 		return fmt.Errorf("musicservers: Navidrome did not confirm success: %w", ErrAccessBlocked)
 	}
 	return nil

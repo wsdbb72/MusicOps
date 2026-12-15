@@ -330,13 +330,8 @@ func isKnownAudio(body []byte) bool {
 // shared SSD cache limit before either file is created, and ffmpeg is bounded
 // to the same maximum output size used by the rest of the download pipeline.
 func (a *App) transcodeEngineAudio(ctx context.Context, body []byte, source string, plan SearchPlan) ([]byte, error) {
-	ffmpeg := ""
-	if tools, ok := a.bundledTools(); ok {
-		ffmpeg = filepath.Join(tools, "ffmpeg.exe")
-	} else if resolved, err := exec.LookPath("ffmpeg"); err == nil {
-		ffmpeg = resolved
-	}
-	if ffmpeg == "" {
+	ffmpeg, resolveErr := resolveStreamFFmpegPath()
+	if resolveErr != nil || ffmpeg == "" {
 		return nil, errors.New("没有可用的 ffmpeg")
 	}
 	incoming := a.workPath("incoming")
@@ -819,6 +814,30 @@ var streamAudioDecoder func(data []byte) error
 // 解码器时必须 fail-closed，不能把“没有校验工具”当成校验通过。
 var streamAudioFFmpegLookPath = exec.LookPath
 
+// resolveStreamFFmpegPath 优先使用安装包内置 tools 目录的 ffmpeg，再回退 PATH；
+// 校验与转码共用同一解析逻辑，避免 Windows 安装目录未进 PATH 时误报缺 ffmpeg。
+func resolveStreamFFmpegPath() (string, error) {
+	toolsDir := ""
+	if override := strings.TrimSpace(os.Getenv("MUSICOPS_SERVICES_DIR")); override != "" {
+		toolsDir = filepath.Dir(filepath.Clean(override))
+	} else if exe, err := os.Executable(); err == nil {
+		toolsDir = filepath.Join(filepath.Dir(exe), "tools")
+	}
+	if toolsDir != "" {
+		names := []string{"ffmpeg", "ffmpeg.exe"}
+		if filepath.Separator == '\\' {
+			names = []string{"ffmpeg.exe", "ffmpeg"}
+		}
+		for _, name := range names {
+			candidate := filepath.Join(toolsDir, name)
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				return candidate, nil
+			}
+		}
+	}
+	return streamAudioFFmpegLookPath("ffmpeg")
+}
+
 func validStreamAudio(data []byte, artist, title string, wantSeconds int) error {
 	if len(data) < 1024 || !isFLACBytes(data) {
 		return errors.New("不是可校验的 FLAC")
@@ -886,7 +905,7 @@ func verifyFLACAudioFramesPresent(data []byte) error {
 }
 
 func verifyFLACFramesWithFFmpeg(data []byte) error {
-	ffmpegPath, err := streamAudioFFmpegLookPath("ffmpeg")
+	ffmpegPath, err := resolveStreamFFmpegPath()
 	if err != nil {
 		return errors.New("找不到 ffmpeg，无法执行 FLAC 全帧解码校验，拒绝在未校验的情况下入库")
 	}

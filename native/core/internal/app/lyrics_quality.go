@@ -39,17 +39,22 @@ func lyricsTextUsable(text string) bool {
 }
 
 // embeddedLyricsUsable 判断内嵌歌词标签是否已有可用的非占位内容。
+// 多值 LYRICS 标签需逐个检查，任一可用即视为可用，避免把有效歌词误判为缺失而覆盖。
 func embeddedLyricsUsable(embedded []string) bool {
-	for _, value := range embedded {
+	return firstUsableLyrics(embedded) != ""
+}
+
+// firstUsableLyrics 返回第一个不含屏蔽词占位符的非空歌词值。
+func firstUsableLyrics(values []string) string {
+	for _, value := range values {
 		if strings.TrimSpace(value) == "" {
 			continue
 		}
-		if !lyricsTextUsable(value) {
-			return false
+		if lyricsTextUsable(value) {
+			return value
 		}
-		return true
 	}
-	return false
+	return ""
 }
 
 // lyricsNeedsWrite treats an embedded or sidecar placeholder as absent. The
@@ -66,30 +71,35 @@ func lyricsNeedsWrite(audioPath string, embedded []string) bool {
 	return !lyricsSidecarUsable(audioPath)
 }
 
-// lyricsSidecarUsable reads only the standard sidecar first, then the legacy
-// spelling. A censored sidecar is treated as missing so maintenance can repair
-// it instead of preserving the placeholder forever.
+// lyricsSidecarUsable reads both the standard and the legacy spelling. A
+// placeholder/zero-byte/corrupt spelling must not hide a usable sibling file:
+// any usable sidecar counts as the user's own lyrics, while files that are all
+// missing or unusable remain repair candidates.
 func lyricsSidecarUsable(audioPath string) bool {
-	usable := false
 	for _, path := range []string{lyricsSidecarPath(audioPath), audioPath + ".lrc"} {
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
-			continue
+		if lyricsSidecarFileUsable(path) {
+			return true
 		}
-		if info.Size() > 4<<20 {
-			// An oversized sidecar is still the user's own lyrics file. It is
-			// not parsed here (cost), but it must not be reported as missing:
-			// doing so would let a scrape silently replace it.
-			usable = true
-			continue
-		}
-		body, err := os.ReadFile(path)
-		if err != nil || !lyricsTextUsable(string(body)) {
-			return false
-		}
-		usable = true
 	}
-	return usable
+	return false
+}
+
+func lyricsSidecarFileUsable(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+		return false
+	}
+	if info.Size() > 4<<20 {
+		// An oversized sidecar is still the user's own lyrics file. It is not
+		// parsed here (cost), but it must not be reported as missing: doing so
+		// would let a scrape silently replace it.
+		return true
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return lyricsTextUsable(string(body))
 }
 
 // cleanFetchedLyrics accepts the configured LrcApi result only when it has no

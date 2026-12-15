@@ -1199,10 +1199,111 @@ func (r *Repository) ensureReviewIndex() error {
 	}
 	var after []byte
 	for {
-		var writes []dataengine.Mutation
+		var next []byte
+		committed := false
+		for attempt := 0; attempt < 8 && !committed; attempt++ {
+			var conditions []dataengine.Condition
+			var writes []dataengine.Mutation
+			err := r.engine.View(func(v *dataengine.View) error {
+				page, err := v.Scan([]byte("workflow-root/"), after, 200)
+				if err != nil {
+					return err
+				}
+				for _, item := range page.Items {
+					var job Job
+					if json.Unmarshal(item.Value, &job) != nil || !validJob(job) {
+						return ErrIntegrity
+					}
+					if job.Stage != "needs_review" {
+						continue
+					}
+					reviewKey := reviewIndex(job.RootID, job.ID)
+					current, found, readErr := v.Get(reviewKey)
+					if readErr != nil {
+						return readErr
+					}
+					if found && string(current) == string(item.Value) {
+						continue
+					}
+					// 用本次扫描到的 root 索引值作为 CAS 条件：并发转出/修改 job 时
+					// 写入失败并重读重试，避免把陈旧状态写回/复活 review 索引。
+					conditions = append(conditions, dataengine.Condition{Key: append([]byte(nil), item.Key...), Value: append([]byte(nil), item.Value...)})
+					writes = append(writes, dataengine.Mutation{Key: reviewKey, Value: append([]byte(nil), item.Value...)})
+				}
+				next = append([]byte(nil), page.Next...)
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			if len(writes) == 0 {
+				committed = true
+				break
+			}
+			ok, err := r.engine.CompareAndSwap(conditions, writes)
+			if err != nil {
+				return err
+			}
+			if ok {
+				committed = true
+			}
+		}
+		if !committed {
+			return ErrConflict
+		}
+		if len(next) == 0 {
+			break
+		}
+		after = next
+	}
+	for attempt := 0; attempt < 8; attempt++ {
+		err := r.pruneStaleReviewIndex()
+		if err == nil {
+			break
+		}
+		if err != ErrConflict || attempt == 7 {
+			return err
+		}
+	}
+	ok, err := r.engine.CompareAndSwap(
+		[]dataengine.Condition{{Key: reviewIndexReadyKey, Absent: true}},
+		[]dataengine.Mutation{{Key: reviewIndexReadyKey, Value: []byte(reviewIndexVersion)}},
+	)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		var value string
+		if readErr := r.engine.View(func(v *dataengine.View) error {
+			raw, found, getErr := v.Get(reviewIndexReadyKey)
+			if getErr != nil {
+				return getErr
+			}
+			if found {
+				value = string(raw)
+			}
+			return nil
+		}); readErr != nil {
+			return readErr
+		}
+		if value != reviewIndexVersion {
+			return ErrConflict
+		}
+	}
+	return nil
+}
+
+// pruneStaleReviewIndex removes review index rows whose job/root is missing,
+// no longer needs_review, or has a different stored value. Each delete is
+// conditioned on the exact row value so concurrent index updates survive.
+func (r *Repository) pruneStaleReviewIndex() error {
+	var after []byte
+	for {
+		var conditions []dataengine.Condition
+		var mutations []dataengine.Mutation
 		var next []byte
 		err := r.engine.View(func(v *dataengine.View) error {
-			page, err := v.Scan([]byte("workflow-root/"), after, 200)
+			page, err := v.Scan([]byte("workflow-review/"), after, 200)
 			if err != nil {
 				return err
 			}
@@ -1211,9 +1312,23 @@ func (r *Repository) ensureReviewIndex() error {
 				if json.Unmarshal(item.Value, &job) != nil || !validJob(job) {
 					return ErrIntegrity
 				}
-				if job.Stage == "needs_review" {
-					writes = append(writes, dataengine.Mutation{Key: reviewIndex(job.RootID, job.ID), Value: item.Value})
+				rootRaw, rootFound, readErr := v.Get(rootIndex(job.RootID, job.ID))
+				if readErr != nil {
+					return readErr
 				}
+				jobRaw, jobFound, readErr := v.Get(jobKey(job.ID))
+				if readErr != nil {
+					return readErr
+				}
+				valid := rootFound && jobFound && job.Stage == "needs_review" &&
+					string(rootRaw) == string(item.Value) && string(jobRaw) == string(item.Value)
+				if valid {
+					continue
+				}
+				key := append([]byte(nil), item.Key...)
+				value := append([]byte(nil), item.Value...)
+				conditions = append(conditions, dataengine.Condition{Key: key, Value: value})
+				mutations = append(mutations, dataengine.Mutation{Key: key, Delete: true})
 			}
 			next = append([]byte(nil), page.Next...)
 			return nil
@@ -1221,9 +1336,13 @@ func (r *Repository) ensureReviewIndex() error {
 		if err != nil {
 			return err
 		}
-		if len(writes) > 0 {
-			if _, err := r.engine.CompareAndSwap(nil, writes); err != nil {
-				return err
+		if len(mutations) > 0 {
+			ok, casErr := r.engine.CompareAndSwap(conditions, mutations)
+			if casErr != nil {
+				return casErr
+			}
+			if !ok {
+				return ErrConflict
 			}
 		}
 		if len(next) == 0 {
@@ -1231,11 +1350,7 @@ func (r *Repository) ensureReviewIndex() error {
 		}
 		after = next
 	}
-	_, err := r.engine.CompareAndSwap(
-		[]dataengine.Condition{{Key: reviewIndexReadyKey, Absent: true}},
-		[]dataengine.Mutation{{Key: reviewIndexReadyKey, Value: []byte(reviewIndexVersion)}},
-	)
-	return err
+	return nil
 }
 
 // ListReview reads only the needs_review secondary index instead of scanning

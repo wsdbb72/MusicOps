@@ -2123,7 +2123,7 @@ func (a *App) supersedePlaylistFamily(root string) error {
 		if !playlistJobNeedsSupersede(job) {
 			continue
 		}
-		requestID := "supersede-" + job.ID + "-" + strconv.FormatUint(job.Revision, 10)
+		requestID := boundedReviewRequestID("supersede-" + job.ID + "-" + strconv.FormatUint(job.Revision, 10))
 		if _, err := a.flows.Control(requestID, job.ID, "cancel", a.now().UnixNano()); err != nil && !errors.Is(err, workflow.ErrStale) {
 			return err
 		}
@@ -2239,7 +2239,7 @@ func (a *App) startPlaylistAlbumJobWithStatus(ctx context.Context, client *music
 	if evidence.ID == "" {
 		evidence = playlistRowEvidence(jobID, playlistJobID, row)
 	}
-	if _, err := a.flows.Start("start-"+jobID, workflow.Start{
+	if _, err := a.flows.Start(boundedReviewRequestID("start-"+jobID), workflow.Start{
 		JobID: jobID, BatchID: playlistJobID, Scene: "expand", Stage: "identifying", Label: label,
 		Priority: 10, Payload: raw, Evidence: []workflow.EvidenceInput{evidence}, NowNS: a.now().UnixNano(),
 	}); err != nil {
@@ -2539,7 +2539,7 @@ func (a *App) enqueuePlaylist(w http.ResponseWriter, r *http.Request) {
 	}
 	// Retiring the list job is cosmetic: if it fails (already terminal),
 	// the track jobs still started, so the response stays a success.
-	_, _ = a.flows.Control("pl-enqueue-"+body.JobID, body.JobID, "cancel", a.now().UnixNano())
+	_, _ = a.flows.Control(boundedReviewRequestID("pl-enqueue-"+body.JobID), body.JobID, "cancel", a.now().UnixNano())
 	librarySkipped := len(report.Skipped) - len(report.Duplicates)
 	if librarySkipped < 0 {
 		librarySkipped = 0

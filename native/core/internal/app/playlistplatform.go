@@ -505,7 +505,7 @@ func (a *App) startPlaylistJob(slug string, remote remotePlaylist, mode string) 
 		}
 		ids = append(ids, "track-"+strconv.Itoa(i+1))
 	}
-	if _, err := a.flows.Start("start-"+jobID, workflow.Start{
+	if _, err := a.flows.Start(boundedReviewRequestID("start-"+jobID), workflow.Start{
 		JobID: jobID, BatchID: jobID, Scene: "playlist", Stage: "identifying", Label: remote.Name,
 		Priority: 10, SourceTrackIDs: ids, MatchedCount: uint64(len(ids)), Payload: raw, NowNS: a.now().UnixNano(),
 	}); err != nil {

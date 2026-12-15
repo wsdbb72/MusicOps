@@ -74,8 +74,17 @@ func TestMaskedSidecarOrEmbeddedLyricsAreRepairCandidates(t *testing.T) {
 	if err := os.WriteFile(audio+".lrc", []byte("[00:01]legacy f***ing masked"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if lyricsNeedsWrite(audio, []string{"[00:01]clean lyric"}) {
+		t.Fatal("a usable standard sidecar must not be overridden because of a masked legacy sibling")
+	}
+	if !lyricsSidecarUsable(audio) {
+		t.Fatal("usable standard sidecar was hidden by a masked legacy sibling")
+	}
+	if err := os.Remove(lyricsSidecarPath(audio)); err != nil {
+		t.Fatal(err)
+	}
 	if !lyricsNeedsWrite(audio, []string{"[00:01]clean lyric"}) {
-		t.Fatal("a masked legacy sidecar was hidden by a clean standard sidecar")
+		t.Fatal("a masked-only legacy sidecar was not a repair candidate")
 	}
 	if err := writeLyricsSidecar(audio, "[00:01]clean lyric"); err != nil {
 		t.Fatal(err)

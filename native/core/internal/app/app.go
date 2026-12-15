@@ -294,7 +294,7 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 				// The process is gone and the user already requested cancellation.
 				// There is no executor left to acknowledge it, so commit the final
 				// cancelled edge instead of leaving recovery_required forever.
-				_, _ = app.flows.Control("cancel-interrupted-"+token.ID+"-"+token.Owner, task.WorkflowJobID, "cancel", nowNS)
+				_, _ = app.flows.Control(boundedReviewRequestID("cancel-interrupted-"+token.ID+"-"+token.Owner), task.WorkflowJobID, "cancel", nowNS)
 			}
 			return nil
 		},

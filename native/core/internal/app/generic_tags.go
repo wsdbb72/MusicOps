@@ -410,7 +410,7 @@ func (a *App) scrapeGenericFiles(ctx context.Context, paths []string, client *mu
 				result := results[info.Path]
 				result.Status, result.Code, result.Note = "failed", "CATALOG_UNCONFIRMED", "目录没有确认这张专辑"
 				if withArtwork && !dryRun {
-					lyrics, cover, artErr := a.writeScrapeArtworkSidecars(info.Path, artworkByPath[info.Path], false)
+					lyrics, cover, artErr := a.writeScrapeArtworkSidecars(info.Path, artworkByPath[info.Path], overwrite)
 					if artErr != nil {
 						result.Code = "ARTWORK_UNAVAILABLE"
 						result.Note += "；歌词或封面读取失败：" + scrub(artErr.Error())

@@ -209,6 +209,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/settings/ai", a.aiSettingsHandler)
 	mux.HandleFunc("POST /v1/settings/ai", a.saveAI)
 	mux.HandleFunc("POST /v1/settings/ai/test", a.testAI)
+	mux.HandleFunc("POST /v1/ai/translate", a.translateAIHandler)
 	mux.HandleFunc("GET /v1/settings/qbittorrent", a.qbtSettingsHandler)
 	mux.HandleFunc("POST /v1/settings/qbittorrent", a.saveQBittorrent)
 	mux.HandleFunc("POST /v1/settings/qbittorrent/test", a.testQBittorrent)
@@ -1387,7 +1388,7 @@ func (a *App) startSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_, err = a.flows.Start("start-"+body.JobID, workflow.Start{
+	_, err = a.flows.Start(boundedReviewRequestID("start-"+body.JobID), workflow.Start{
 		JobID: body.JobID, BatchID: body.BatchID, Scene: body.Scene, Stage: "identifying", Label: body.ExpectedTitle,
 		SourceTrackIDs: body.SourceTrackIDs, MatchedCount: matched, Payload: raw, Evidence: []workflow.EvidenceInput{plan.evidence()},
 		NowNS: time.Now().UnixNano(),
@@ -1469,7 +1470,7 @@ func (a *App) controlJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	requestID := "control-" + id + "-" + body.Action + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	requestID := boundedReviewRequestID("control-" + id + "-" + body.Action + "-" + strconv.FormatInt(time.Now().UnixNano(), 10))
 	result, err := a.flows.Control(requestID, id, body.Action, time.Now().UnixNano())
 	if err != nil {
 		status, code := http.StatusInternalServerError, "JOBS_UNAVAILABLE"

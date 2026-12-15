@@ -790,7 +790,7 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 	if len(label) > 500 {
 		label = label[:500]
 	}
-	_, err = a.flows.Start("start-"+jobID, workflow.Start{
+	_, err = a.flows.Start(boundedReviewRequestID("start-"+jobID), workflow.Start{
 		JobID: jobID, BatchID: jobID, Scene: "playlist", Stage: "identifying", Label: label,
 		Priority: 10, SourceTrackIDs: ids, MatchedCount: uint64(len(ids)), Payload: raw,
 		NowNS: a.now().UnixNano(),

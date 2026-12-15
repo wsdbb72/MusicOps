@@ -102,7 +102,7 @@ func New(baseURL, model, apiKey string) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("aiclient: invalid base URL: %w", err)
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Hostname() == "" {
+	if u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || u.RawFragment != "" || u.Hostname() == "" || strings.ContainsAny(base, "?#") {
 		return nil, errors.New("aiclient: base URL must be clean (no username, password, query or fragment, with a host)")
 	}
 	if strings.TrimSpace(model) == "" {
@@ -182,6 +182,20 @@ func (c *Client) Complete(ctx context.Context, prompt []byte) ([]byte, error) {
 // analyze({'connection_test': True}, '这是连接测试。仅返回连接成功，不搜索，不调用工具。').
 // It succeeds only on a 200 response with status completed and non-empty
 // output_text; failures return the corresponding Err* error.
+// CompleteText sends a plain-text system/user instruction through the same
+// configured Responses endpoint and returns the raw text output. It is used by
+// MusicOps-hosted translation calls so they share the configured AI provider,
+// credentials and limits instead of a separate ad-hoc API key.
+func (c *Client) CompleteText(ctx context.Context, system, user string) (string, error) {
+	if strings.TrimSpace(system) == "" {
+		system = "你是 MusicOps 的文字处理助手。"
+	}
+	return c.call(ctx, []inputMessage{
+		{Role: "system", Content: system},
+		{Role: "user", Content: user},
+	}, false)
+}
+
 func (c *Client) TestConnection(ctx context.Context) error {
 	user, err := json.Marshal(map[string]any{
 		"context":      map[string]any{"connection_test": true},
@@ -507,7 +521,7 @@ func (c *Client) call(ctx context.Context, input []inputMessage, structured bool
 func (c *Client) endpoint() (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
 	u, err := url.Parse(base)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || u.RawFragment != "" || strings.ContainsAny(base, "?#") {
 		return "", fmt.Errorf("%w: base URL must be a clean HTTPS URL", ErrInsecureBaseURL)
 	}
 	if strings.HasSuffix(base, "/responses") {

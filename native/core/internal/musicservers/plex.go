@@ -43,7 +43,7 @@ func ValidatePlexURL(raw string) error {
 	if scheme != "http" && scheme != "https" {
 		return fmt.Errorf("musicservers: Plex URL must be a clean HTTP(S) service address: %w", ErrInvalidInput)
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if strings.ContainsAny(raw, "?#") || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || u.RawFragment != "" {
 		return fmt.Errorf("musicservers: Plex URL must not contain credentials, a query or a fragment: %w", ErrInvalidInput)
 	}
 	host := u.Hostname()

@@ -349,7 +349,7 @@ func (a *App) controlDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	nowNS := time.Now().UnixNano()
 	control := func(action string) error {
-		_, err := a.flows.Control("download-control-"+id+"-"+action+"-"+strconv.FormatInt(nowNS, 10), id, action, nowNS)
+		_, err := a.flows.Control(boundedReviewRequestID("download-control-"+id+"-"+action+"-"+strconv.FormatInt(nowNS, 10)), id, action, nowNS)
 		if err != nil {
 			if errors.Is(err, workflow.ErrStale) {
 				return nil // the job already moved on; the client action still applies
@@ -1852,7 +1852,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		}
 		wroteLyrics := false
 		if scrape != nil && scrape.lyrics != "" && !hasLyricsSidecar(publishedPath) {
-			if err := writeLyricsSidecarNoOverwrite(publishedPath, scrape.lyrics); err != nil {
+			if err := writeLyricsSidecar(publishedPath, scrape.lyrics); err != nil {
 				cleanupIncoming(copiedName, convertedName, incomingName)
 				rollbackReceipts()
 				return nil, downloadError("SCRAPE_FAILED", "歌词侧车写入失败")

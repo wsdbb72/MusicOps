@@ -574,28 +574,50 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 	// the sidecar, so replacing it while the overwrite flag is off would
 	// silently swap out the user's own file. Embedded tag and sidecar are
 	// tracked separately so a missing tag never authorizes replacing a usable
-	// sidecar.
+	// sidecar, and a field lock is checked directly from the guard so it also
+	// protects the sidecar when the embedded tag is already usable.
+	lyricsFieldLocked := false
+	for _, field := range a.guardFor(filepath.Dir(path)).Fields {
+		if strings.EqualFold(strings.TrimSpace(field), "lyrics") {
+			lyricsFieldLocked = true
+			break
+		}
+	}
+	existingLyrics := firstUsableLyrics(current.Raw["LYRICS"])
 	wantLyricsTag, wantLyricsSidecar := false, false
-	if lyrics != "" {
-		wantLyricsTag = body.Overwrite || !embeddedLyricsUsable(current.Raw["LYRICS"])
-		wantLyricsSidecar = body.Overwrite || !hasLyricsSidecar(path)
-		if wantLyricsTag {
+	lyricsSidecarText := ""
+	if lyricsTextUsable(lyrics) && !lyricsFieldLocked {
+		if body.Overwrite || !embeddedLyricsUsable(current.Raw["LYRICS"]) {
+			wantLyricsTag = true
 			updates["LYRICS"] = []string{lyrics}
 			completion.Written = append(completion.Written, "lyrics")
 		} else {
 			completion.Kept = append(completion.Kept, tagConflict{Field: "lyrics", Current: "已有歌词", Catalog: "目录歌词"})
 		}
 	}
+	if !lyricsFieldLocked {
+		switch {
+		case wantLyricsTag:
+			lyricsSidecarText = lyrics
+		case existingLyrics != "":
+			lyricsSidecarText = existingLyrics
+		case lyricsTextUsable(lyrics):
+			lyricsSidecarText = lyrics
+		}
+		if lyricsSidecarText != "" && (body.Overwrite || !hasLyricsSidecar(path)) {
+			wantLyricsSidecar = true
+		}
+	}
 	// A locked field is the user's own decision: it wins over both the
 	// catalog and the overwrite flag, and is reported instead of applied.
 	updates, lockedFields := a.applyFieldLocks(filepath.Dir(path), updates)
-	lyricsFieldLocked := false
 	if len(lockedFields) > 0 {
 		locked := map[string]bool{}
 		for _, field := range lockedFields {
 			locked[field] = true
 			if strings.EqualFold(field, "lyrics") {
 				lyricsFieldLocked = true
+				wantLyricsTag = false
 			}
 		}
 		written := completion.Written[:0]
@@ -607,7 +629,21 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 		completion.Written = written
 	}
 	if lyricsFieldLocked {
+		wantLyricsTag = false
 		wantLyricsSidecar = false
+		lyricsSidecarText = ""
+		if lyricsTextUsable(lyrics) || existingLyrics != "" {
+			found := false
+			for _, field := range lockedFields {
+				if strings.EqualFold(strings.TrimSpace(field), "lyrics") {
+					found = true
+					break
+				}
+			}
+			if !found {
+				lockedFields = append(lockedFields, "lyrics")
+			}
+		}
 	}
 	// Nothing to write and no cover to add: leave the audio byte-identical.
 	// A track that already carries lyrics in its tag but has no sidecar still
@@ -615,8 +651,8 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 	if len(updates) == 0 && cover == nil {
 		note := "标签已经和目录一致，没有改动文件。"
 		sidecarWritten := false
-		if existing := firstTagValue(current.Raw, "LYRICS"); lyricsTextUsable(existing) && !hasLyricsSidecar(path) {
-			if writeLyricsSidecarNoOverwrite(path, existing) == nil {
+		if wantLyricsSidecar && lyricsSidecarText != "" {
+			if writeLyricsSidecar(path, lyricsSidecarText) == nil {
 				sidecarWritten = true
 				note += "已按标签内容补写同名 lrc（Roon / Plex / Navidrome 读文件）。"
 			}
@@ -700,23 +736,8 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 	// 只有覆盖请求或占位/损坏 sidecar 的修复路径才替换它。
 	lyricsSidecarWritten := false
 	if wantLyricsSidecar {
-		sidecarLyrics := lyrics
-		if !wantLyricsTag {
-			for _, value := range current.Raw["LYRICS"] {
-				if strings.TrimSpace(value) != "" && lyricsTextUsable(value) {
-					sidecarLyrics = value
-					break
-				}
-			}
-		}
-		var writeErr error
-		if body.Overwrite || lyricsSidecarExists(path) {
-			writeErr = writeLyricsSidecar(path, sidecarLyrics)
-		} else {
-			writeErr = writeLyricsSidecarNoOverwrite(path, sidecarLyrics)
-		}
-		if writeErr != nil {
-			restored, resultErr := rollback(writeErr)
+		if err := writeLyricsSidecar(path, lyricsSidecarText); err != nil {
+			restored, resultErr := rollback(err)
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "code": "LYRICS_WRITE_FAILED", "written": false, "restored": restored, "error": resultErr.Error()})
 			return
 		}

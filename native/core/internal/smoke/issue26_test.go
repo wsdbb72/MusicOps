@@ -2,6 +2,7 @@ package smoke
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,7 +51,19 @@ func TestIssue26_R4_TranscodeReceiptMustMatchOutputFileHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrong := strings.Repeat("0", 64)
-	receipt := `{"ok":true,"receipts":[{"request_id":"smoke-tc-1","sha256":"` + wrong + `","pcm_sha256":"` + wrong + `","output":"` + out + `"}]}`
+	receiptBytes, err := json.Marshal(map[string]any{
+		"ok": true,
+		"receipts": []any{map[string]any{
+			"request_id": "smoke-tc-1",
+			"sha256":     wrong,
+			"pcm_sha256": wrong,
+			"output":     out,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := string(receiptBytes)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodPost {

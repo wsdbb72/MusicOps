@@ -128,7 +128,7 @@ func (a *App) writeScrapeArtworkSidecars(path string, data scrapeArtworkData, ov
 	wantLyrics := !lyricsLocked && lyricsTextUsable(data.Lyrics) && (overwrite || !hasLyricsSidecar(path))
 	wantCover := validCoverBytes(data.Cover)
 	if wantCover {
-		wantCover = overwrite || !validCoverSidecar(coverPath)
+		wantCover = overwrite || (!validCoverSidecar(coverPath) && !folderHasValidCover(filepath.Dir(path)))
 	}
 	if !wantLyrics && !wantCover {
 		return false, false, nil

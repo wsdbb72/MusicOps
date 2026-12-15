@@ -40,7 +40,7 @@ func isGarbageTagValue(field, value string) bool {
 			break
 		}
 	}
-	if allQOrSpace && qCount >= 2 {
+	if allQOrSpace && (qCount >= 2 || (qCount >= 1 && (strings.EqualFold(field, "ARTIST") || strings.EqualFold(field, "ALBUMARTIST")))) {
 		return true
 	}
 	if !strings.EqualFold(field, "TITLE") {

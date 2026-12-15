@@ -1,3 +1,9 @@
+MusicOps 1.0.84
+
+- **自动维护与刮削识别目录级封面**（`internal/app/library_automation.go` / `scrape_batch.go`）：新增 `automationCoverCache` 与 `folderHasValidCover`，识别目录级 `cover/folder/front.(jpg|jpeg|png)` 封面（与 Navidrome / Plex / Roon 的目录封面规则一致）。已有目录封面的专辑不再被判为缺封面并在自动维护中重复刮削，刮削写 sidecar 时也不再覆盖/重复写入已有目录封面的曲目。
+- **标签清洗拦截问号占位歌手**（`internal/app/tag_hygiene.go`）：`ARTIST` / `ALBUMARTIST` 仅由单个或多个问号（含全角 `？`）或空白组成时一律视为垃圾值拦截，避免历史乱码被写入；保留合法歌曲名/专辑名中的单问号（如 `?`、`？`）。
+- **回归测试**（`internal/app/metadata_safety_test.go`）：覆盖目录级 `Cover.jpg` 识别与单问号歌手垃圾值判定。
+
 MusicOps 1.0.83
 
 - **版本对齐全面加固（应用内入库与歌单匹配）**：

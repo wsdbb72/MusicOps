@@ -840,6 +840,59 @@ type libraryAutomationScanInput struct {
 	key      string
 	cached   cachedLibraryScan
 	hasCache bool
+	covers   *automationCoverCache
+}
+
+type automationCoverCache struct {
+	mu   sync.RWMutex
+	dirs map[string]bool
+}
+
+func newAutomationCoverCache() *automationCoverCache {
+	return &automationCoverCache{dirs: map[string]bool{}}
+}
+
+func (c *automationCoverCache) hasValidCover(dir string) bool {
+	if c == nil {
+		return folderHasValidCover(dir)
+	}
+	c.mu.RLock()
+	value, ok := c.dirs[dir]
+	c.mu.RUnlock()
+	if ok {
+		return value
+	}
+	value = folderHasValidCover(dir)
+	c.mu.Lock()
+	c.dirs[dir] = value
+	c.mu.Unlock()
+	return value
+}
+
+// folderHasValidCover 识别目录级封面（cover/folder/front.*），与 Navidrome /
+// Plex / Roon 的目录封面优先级一致；命中时无需把已有封面的每个曲目当作缺封面。
+func folderHasValidCover(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(entry.Name()))
+		if ext != ".jpg" && ext != ".jpeg" && ext != ".png" {
+			continue
+		}
+		base := strings.ToLower(strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())))
+		if base != "cover" && base != "folder" && base != "front" {
+			continue
+		}
+		if validCoverSidecar(filepath.Join(dir, entry.Name())) {
+			return true
+		}
+	}
+	return false
 }
 
 type libraryAutomationScanResult struct {
@@ -894,7 +947,7 @@ func scanAutomationFile(ctx context.Context, input libraryAutomationScanInput) l
 			// instead of failing every automation pass.
 			if genericInfo, probeErr := probeGenericAudio(ctx, input.path); probeErr == nil && genericInfo.Codec != "" {
 				entry.NeedsCatalog = true
-				entry.NeedsArtwork = maintenanceMissingSidecars(input.path)
+				entry.NeedsArtwork = maintenanceMissingSidecarsWithCache(input.path, input.covers)
 				entry.Codec = "flac-lossy"
 				if isLossyUpgradeSource(genericInfo.Codec) {
 					entry.Codec = genericInfo.Codec
@@ -921,7 +974,7 @@ func scanAutomationFile(ctx context.Context, input libraryAutomationScanInput) l
 			}
 		} else {
 			entry.NeedsCatalog = maintenanceNeedsCatalogTags(tags)
-			entry.NeedsArtwork = maintenanceMissingArtwork(input.path, tags)
+			entry.NeedsArtwork = maintenanceMissingArtworkWithCache(input.path, tags, input.covers)
 			entry.Codec = "flac"
 			if isLossyFLACProvenance(firstTagValue(tags.Raw, "COMMENT")) {
 				entry.Codec = "flac-lossy"
@@ -942,7 +995,7 @@ func scanAutomationFile(ctx context.Context, input libraryAutomationScanInput) l
 			return result
 		}
 		entry.NeedsCatalog = maintenanceNeedsGenericTags(genericInfo)
-		entry.NeedsArtwork = maintenanceMissingSidecars(input.path)
+		entry.NeedsArtwork = maintenanceMissingSidecarsWithCache(input.path, input.covers)
 		entry.Codec = genericInfo.Codec
 		entry.Duration = genericInfo.Duration
 		entry.Artist = genericInfo.Artist
@@ -978,10 +1031,11 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 		nextCache.Files[key] = entry
 	}
 	inputs := make([]libraryAutomationScanInput, 0, len(paths))
+	covers := newAutomationCoverCache()
 	for _, path := range paths {
 		key := automationCacheKey(root, path)
 		entry, ok := cache.Files[key]
-		inputs = append(inputs, libraryAutomationScanInput{path: path, key: key, cached: entry, hasCache: ok})
+		inputs = append(inputs, libraryAutomationScanInput{path: path, key: key, cached: entry, hasCache: ok, covers: covers})
 	}
 	state.update(func(report *libraryAutomationReport) {
 		report.ScanTotal = len(inputs)
@@ -1685,14 +1739,25 @@ func maintenanceNeedsCatalogTags(tags *flactags.Tags) bool {
 }
 
 func maintenanceMissingSidecars(path string) bool {
+	return maintenanceMissingSidecarsWithCache(path, nil)
+}
+
+func maintenanceMissingSidecarsWithCache(path string, covers *automationCoverCache) bool {
 	if !hasLyricsSidecar(path) {
 		return true
 	}
 	cover := strings.TrimSuffix(path, filepath.Ext(path)) + ".jpg"
-	return !validCoverSidecar(cover)
+	if validCoverSidecar(cover) {
+		return false
+	}
+	return !covers.hasValidCover(filepath.Dir(path))
 }
 
 func maintenanceMissingArtwork(path string, tags *flactags.Tags) bool {
+	return maintenanceMissingArtworkWithCache(path, tags, nil)
+}
+
+func maintenanceMissingArtworkWithCache(path string, tags *flactags.Tags, covers *automationCoverCache) bool {
 	if tags == nil {
 		return false
 	}
@@ -1702,6 +1767,9 @@ func maintenanceMissingArtwork(path string, tags *flactags.Tags) bool {
 	sidecar := strings.TrimSuffix(path, filepath.Ext(path)) + ".jpg"
 	if _, err := os.Stat(sidecar); err == nil {
 		return !validCoverSidecar(sidecar)
+	}
+	if covers.hasValidCover(filepath.Dir(path)) {
+		return false
 	}
 	if !tags.HasFrontCover {
 		return true

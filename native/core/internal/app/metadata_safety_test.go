@@ -171,3 +171,41 @@ func TestCompleteMetadataCoverOnlySidecarModeRefusesHardlink(t *testing.T) {
 		t.Fatal("hard link was split", err)
 	}
 }
+
+func TestAutomationRecognizesFolderLevelCover(t *testing.T) {
+	application := newApp(t)
+	_, full := writeScrapeFLAC(t, application, "folder-cover.flac", 2, flactags.Tags{
+		Title: "Song", Artists: []string{"Artist"}, AlbumArtist: "Artist", Album: "Album", TrackNumber: 1,
+		Date: "2026", Genre: "Pop",
+	})
+	if err := writeLyricsSidecar(full, "[00:01.00]lyrics"); err != nil {
+		t.Fatal(err)
+	}
+	if !maintenanceMissingSidecars(full) {
+		t.Fatal("missing cover should be detected before folder cover exists")
+	}
+	cover := filepath.Join(filepath.Dir(full), "Cover.jpg")
+	if err := os.WriteFile(cover, jpegBody(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if maintenanceMissingSidecars(full) {
+		t.Fatal("valid folder-level Cover.jpg was treated as missing")
+	}
+	if maintenanceMissingArtwork(full, &flactags.Tags{HasFrontCover: false, Raw: map[string][]string{"LYRICS": {"[00:01.00]lyrics"}}}) {
+		t.Fatal("expected folder cover to satisfy artwork check when embedded lyrics present")
+	}
+}
+
+func TestSingleQuestionMarkArtistIsGarbage(t *testing.T) {
+	for _, value := range []string{"?", "？", "???"} {
+		if !isGarbageTagValue("ARTIST", value) || !isGarbageTagValue("ALBUMARTIST", value) {
+			t.Fatalf("artist garbage %q not detected", value)
+		}
+	}
+	if isGarbageTagValue("TITLE", "?") {
+		t.Fatal("legitimate single-question song title must stay allowed")
+	}
+	if isGarbageTagValue("ALBUM", "?") || isGarbageTagValue("ALBUM", "？") {
+		t.Fatal("legitimate question-mark album titles must stay allowed")
+	}
+}

@@ -1,3 +1,22 @@
+MusicOps 1.0.83
+
+- **版本对齐全面加固（应用内入库与歌单匹配）**：
+  - 新增统一版本限定词包 `internal/songversion`，按词边界识别 `live / remix / acoustic / instrumental / 伴奏 / karaoke / cover / demo / sped up / slowed / 0.8x / tv / anime / 语言版` 等，并严格双向比对；修复 `Alive/Demons/Discover` 子串误判与 `0.8x`、`TV Size`、`acoustic`、`伴奏` 等漏判。
+  - NetEase 检索遇到持久化 `NeteaseSongID` 不再退而命中其它版本；专辑补全使用 `NeteaseAlbumID` 精确锚点并仅保留目标曲目；辅助流标题+时长恢复补充歌手校验与 10 秒时长收敛；音源 URL 按 hires→lossless→exhigh 逐级挑选无损，使用魔数识别真 FLAC。
+  - Qobuz 排名移除丢弃 `Version` 的裸标题降级；直连下载在指定歌手/标题时不再返回首个任意结果；整专升级校验覆盖所有本地曲目。
+  - 单曲/补专任务记录 `PlaylistTrack` 与期望时长，下载包只入库与目标曲目版本/歌手/时长一致的文件，并在中途失败时完整回滚。
+  - `reviewmatch` 与 `searchdecision` 的版本/版次冲突判定复用统一版本词规则。
+- **订阅与歌单同步修复**：
+  - 取消每次核对 100 个专辑组硬截断，支持庞大歌单完整排队；修复分页 20 页上限（QQ/酷狗/Apple Music/YouTube）与网易云歌手曲目分页。
+  - 网易云歌单详情按 `trackIds` 原顺序保留重复曲目、灰歌不误判截断、失败分批保留前缀；歌曲详情 100 首/批、200 批、节流与 429/5xx 重试；响应上限 8MB。
+  - 非网易云多曲订阅专辑具备已确认身份，不再卡死 `needs_review`；`needs_review` 任务同目标复用不反复取消；任务 key 纳入 `NeteaseAlbumID`；专辑标签后缀匹配修复 `Hits` 误命中 `Greatest Hits`；订阅进度写回不再覆盖用户并发修改；歌词在库检查并发提升至 4。
+  - 远端歌单截断时把远端新增曲目合并进本地完整名单，而非丢弃。
+- **元数据、封面与自动维护**：
+  - 修复自动维护新检查点/崩溃恢复后永不调度的问题；自动封面刷新遵守字段锁且不覆盖有效歌词/封面；刮削批量响应字段兼容修正，失败项才释放冷却。
+  - 非 UTF-8 标签的 FLAC 不再被误判为 `flac-lossy`；多艺人/群星专辑按 `ALBUMARTIST` 正确分组刮削；通用格式标签写入接受标准 ffmpeg 键名并增加硬链接保护；重复文件恢复校验 CAS 结果并记录回滚错误；外部封面回退不再因时长未知全部落空。
+- **稳定性与安全**：
+  - 日志脱敏补充 `Bearer` 令牌与 `token/access_token/refresh_token/client_secret` 等字段；主服务与数据服务优雅关闭增加 30 秒超时；Navidrome/Plex 响应体读取增加上限；LRC 解析兼容 UTF-8 BOM 与 UTF-16 LE/BE。
+
 MusicOps 1.0.82
 
 - 防止非合辑单曲入库继承上游 `Various Artists` 或 `COMPILATION=1` 标签（`library_selected.go` / `qobuz.go` / `netease.go` / `streamengine.go`）：新增 `sanitizeNonCompilationAlbumArtist`，当非合辑专辑/单曲已明确具备具体艺人时，阻止上游合辑标签覆盖并清理误带的 `COMPILATION=1`。

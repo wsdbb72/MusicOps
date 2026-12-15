@@ -39,44 +39,62 @@ func (a *App) fetchNeteaseSubscriptionArtist(ctx context.Context, id string) (re
 	if canonical, err := neteaseSubscriptionArtistID(id); err != nil || canonical != id {
 		return remotePlaylist{}, errors.New("网易云歌手 ID 无效")
 	}
-	params := url.Values{"id": {id}, "work_type": {"1"}, "order": {"time"}, "offset": {"0"}, "limit": {"100"}}
-	raw, err := a.neteaseGet(ctx, a.neteaseBase()+"/api/v1/artist/songs?"+params.Encode(), a.neteaseCookie())
-	if err != nil {
-		return remotePlaylist{}, err
-	}
-	var response struct {
-		Code  int
-		Songs []any
-	}
-	if err := json.Unmarshal(raw, &response); err != nil || response.Code != 200 {
-		return remotePlaylist{}, errors.New("无法读取网易云歌手曲目")
-	}
+	const pageSize = 100
+	const maxPages = 200
 	feed := remotePlaylist{Platform: "netease", ID: id}
 	seen := map[int64]bool{}
-	for _, item := range response.Songs {
-		row, _ := item.(map[string]any)
-		credits, _ := row["ar"].([]any)
-		if len(credits) == 0 {
-			credits, _ = row["artists"].([]any)
+	offset := 0
+	for page := 0; page < maxPages; page++ {
+		params := url.Values{"id": {id}, "work_type": {"1"}, "order": {"time"}, "offset": {strconv.Itoa(offset)}, "limit": {strconv.Itoa(pageSize)}}
+		raw, err := a.neteaseGet(ctx, a.neteaseBase()+"/api/v1/artist/songs?"+params.Encode(), a.neteaseCookie())
+		if err != nil {
+			return remotePlaylist{}, err
 		}
-		var artist string
-		for _, item := range credits {
-			credit, _ := item.(map[string]any)
-			if sameRemoteID(credit["id"], id) {
-				artist = textField(credit["name"])
-				break
+		var response struct {
+			Code  int
+			Songs []any
+			More  bool
+			Total int
+		}
+		if err := json.Unmarshal(raw, &response); err != nil || response.Code != 200 {
+			return remotePlaylist{}, errors.New("无法读取网易云歌手曲目")
+		}
+		if len(response.Songs) == 0 {
+			break
+		}
+		for _, item := range response.Songs {
+			row, _ := item.(map[string]any)
+			credits, _ := row["ar"].([]any)
+			if len(credits) == 0 {
+				credits, _ = row["artists"].([]any)
 			}
+			var artist string
+			for _, item := range credits {
+				credit, _ := item.(map[string]any)
+				if sameRemoteID(credit["id"], id) {
+					artist = textField(credit["name"])
+					break
+				}
+			}
+			if artist == "" {
+				continue
+			}
+			tracks := neteaseArtists([]any{item})
+			if len(tracks) != 1 || tracks[0].NeteaseSongID <= 0 || seen[tracks[0].NeteaseSongID] {
+				continue
+			}
+			feed.Name = artist
+			seen[tracks[0].NeteaseSongID] = true
+			feed.Tracks = append(feed.Tracks, tracks[0])
 		}
-		if artist == "" {
-			continue
+		offset += len(response.Songs)
+		more := response.More || (response.Total > 0 && offset < response.Total)
+		if !more {
+			break
 		}
-		tracks := neteaseArtists([]any{item})
-		if len(tracks) != 1 || tracks[0].NeteaseSongID <= 0 || seen[tracks[0].NeteaseSongID] {
-			continue
+		if page == maxPages-1 {
+			feed.Truncated = true
 		}
-		feed.Name = artist
-		seen[tracks[0].NeteaseSongID] = true
-		feed.Tracks = append(feed.Tracks, tracks[0])
 	}
 	if len(feed.Tracks) == 0 {
 		return remotePlaylist{}, errors.New("网易云未返回该歌手的可核实曲目")

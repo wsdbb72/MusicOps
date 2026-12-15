@@ -69,6 +69,11 @@ func (a *App) recoverNeteaseByTitleDuration(ctx context.Context, plan SearchPlan
 			if !neteaseAlternateTitleMatches(anchor.Name, card.Name) {
 				continue
 			}
+			artistFlexible := neteasePlaylistArtistsAreGeneric(anchor.Artists) ||
+				neteasePlaylistArtistsAreGeneric(splitPlaylistArtists(plan.ExpectedArtist))
+			if !artistFlexible && !neteaseAlternateArtistsMatch(anchor.Artists, splitPlaylistArtists(card.Artist)) {
+				continue
+			}
 			delta := int64(1 << 62)
 			if card.Duration > 0 {
 				delta = int64(card.Duration)*1000 - int64(anchor.DurationMS)

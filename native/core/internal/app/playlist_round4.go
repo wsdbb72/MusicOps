@@ -42,22 +42,57 @@ func (a *App) fetchNetease(ctx context.Context, spec remotePlatform, origin, id,
 	if decoded.Code != nil && *decoded.Code != 200 {
 		return remotePlaylist{}, errors.New("网易云音乐歌单未公开或需要登录")
 	}
-	tracks := neteaseArtists(decoded.Playlist.Tracks)
+	tracks := []playlistTrack{}
 	ids := neteaseIDs(decoded.Playlist.TrackIDs)
+	rawTracks := neteaseArtists(decoded.Playlist.Tracks)
 	truncated := false
-	if len(ids) > len(tracks) {
-		missing := missingNeteaseTrackIDs(ids, decoded.Playlist.Tracks, tracks)
-		if len(missing) > 0 {
-			more, short, err := a.neteaseSongDetails(ctx, spec, origin, missing, cookie, bearer)
-			if err != nil {
-				return remotePlaylist{}, err
+	if len(ids) == 0 {
+		tracks = rawTracks
+	} else {
+		byID := make(map[int]playlistTrack, len(ids))
+		for _, track := range rawTracks {
+			if id := int(track.NeteaseSongID); id > 0 {
+				if _, ok := byID[id]; !ok {
+					byID[id] = track
+				}
 			}
-			tracks = append(tracks, more...)
-			truncated = short
 		}
-	}
-	if len(tracks) == 0 {
-		return remotePlaylist{}, errors.New("网易云音乐歌单没有可读曲目")
+		missing := missingNeteaseTrackIDs(ids, decoded.Playlist.Tracks, rawTracks)
+		if len(missing) > 0 {
+			more, short, detailErr := a.neteaseSongDetails(ctx, spec, origin, missing, cookie, bearer)
+			for _, track := range more {
+				if id := int(track.NeteaseSongID); id > 0 {
+					if _, ok := byID[id]; !ok {
+						byID[id] = track
+					}
+				}
+			}
+			if detailErr != nil {
+				// 单批失败时保留已取到的前缀（含详情里已返回的曲目），
+				// 标记不完整供订阅稍后重试，而不是整份丢弃。
+				if len(byID) == 0 {
+					return remotePlaylist{}, detailErr
+				}
+				truncated = true
+			} else {
+				truncated = short
+			}
+		}
+		// 按原始 trackIds 顺序回填，保留重复曲目位置；详情未返回的灰歌/不可用曲目
+		// 直接跳过，但不因此标记整份歌单为截断。
+		inIDs := make(map[int]bool, len(ids))
+		for _, id := range ids {
+			inIDs[id] = true
+			if track, ok := byID[id]; ok {
+				tracks = append(tracks, track)
+			}
+		}
+		for _, track := range rawTracks {
+			id := int(track.NeteaseSongID)
+			if id == 0 || !inIDs[id] {
+				tracks = append(tracks, track)
+			}
+		}
 	}
 	name := decoded.Playlist.Name
 	if name == "" {
@@ -139,16 +174,31 @@ func wideID(raw any) int {
 	return 0
 }
 
+const (
+	playlistResponseLimit         = 8 << 20
+	playlistSongDetailBatch       = 100
+	playlistSongDetailMaxBatches  = 200
+	playlistSongDetailThrottle    = 15 * time.Millisecond
+	playlistSongDetailBackoffBase = 100 * time.Millisecond
+	playlistMaxPages              = 200
+)
+
 func (a *App) neteaseSongDetails(ctx context.Context, spec remotePlatform, origin string, ids []int, cookie, bearer string) ([]playlistTrack, bool, error) {
 	// 100 ids per /api/v3/song/detail call is what the endpoint accepts in
-	// practice; 60 batches covers 6000 tracks, which is above the largest
-	// playlist NetEase serves (a detail response only carries the first few
-	// track objects, so the rest must come from here).
-	const batch = 100
-	const maxBatches = 60
+	// practice; 200 batches covers 20000 tracks, above any playlist NetEase
+	// serves. Hitting the cap is the only page-level truncation sign here:
+	// individual missing songs are usually grey/unavailable, not a truncated list.
 	var tracks []playlistTrack
-	for start, n := 0, 0; start < len(ids) && n < maxBatches; start, n = start+batch, n+1 {
-		end := start + batch
+	for start, batchIndex := 0, 0; start < len(ids); start, batchIndex = start+playlistSongDetailBatch, batchIndex+1 {
+		if batchIndex >= playlistSongDetailMaxBatches {
+			return tracks, true, nil
+		}
+		if batchIndex > 0 {
+			if err := playlistSleep(ctx, playlistSongDetailThrottle); err != nil {
+				return tracks, true, err
+			}
+		}
+		end := start + playlistSongDetailBatch
 		if end > len(ids) {
 			end = len(ids)
 		}
@@ -158,34 +208,77 @@ func (a *App) neteaseSongDetails(ctx context.Context, spec remotePlatform, origi
 		}
 		encoded, err := json.Marshal(query)
 		if err != nil {
-			return nil, false, err
+			return tracks, true, err
 		}
 		endpoint := origin + "/api/v3/song/detail?c=" + url.QueryEscape(string(encoded))
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return nil, false, errors.New("网易云音乐地址无效")
-		}
-		body, err := a.playlistDo(request, spec.Name, cookie, bearer)
-		if err != nil {
-			return nil, false, err
-		}
-		var decoded struct {
-			Code  *int  `json:"code"`
-			Songs []any `json:"songs"`
-		}
-		if json.Unmarshal(body, &decoded) != nil {
-			return nil, false, errors.New("网易云音乐歌曲详情无法解析")
-		}
-		if decoded.Code != nil && *decoded.Code != 200 {
-			return nil, false, errors.New("网易云音乐歌曲详情未公开")
-		}
-		part := neteaseArtists(decoded.Songs)
-		if len(part) == 0 {
+		var part []playlistTrack
+		var detailErr error
+		for attempt := 0; attempt < 3; attempt++ {
+			request, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+			if reqErr != nil {
+				return tracks, true, errors.New("网易云音乐地址无效")
+			}
+			body, _, err := a.playlistDoResponse(request, spec.Name, cookie, bearer)
+			if err != nil {
+				statusErr, ok := err.(*playlistHTTPStatusError)
+				if !ok || (statusErr.status != http.StatusTooManyRequests && statusErr.status < 500) {
+					detailErr = err
+					break
+				}
+				if attempt == 2 || ctx.Err() != nil {
+					detailErr = err
+					break
+				}
+				if err := playlistSleep(ctx, playlistSongDetailBackoffBase<<attempt); err != nil {
+					return tracks, true, err
+				}
+				continue
+			}
+			var decoded struct {
+				Code  *int  `json:"code"`
+				Songs []any `json:"songs"`
+			}
+			if json.Unmarshal(body, &decoded) != nil {
+				detailErr = errors.New("网易云音乐歌曲详情无法解析")
+				break
+			}
+			if decoded.Code != nil && *decoded.Code != 200 {
+				if (*decoded.Code == http.StatusTooManyRequests || *decoded.Code >= 500) && attempt < 2 && ctx.Err() == nil {
+					if err := playlistSleep(ctx, playlistSongDetailBackoffBase<<attempt); err != nil {
+						return tracks, true, err
+					}
+					continue
+				}
+				if *decoded.Code == http.StatusTooManyRequests || *decoded.Code >= 500 {
+					detailErr = &playlistHTTPStatusError{name: spec.Name, status: *decoded.Code}
+				} else {
+					detailErr = errors.New("网易云音乐歌曲详情未公开")
+				}
+				break
+			}
+			part = neteaseArtists(decoded.Songs)
 			break
+		}
+		if detailErr != nil {
+			return tracks, true, detailErr
 		}
 		tracks = append(tracks, part...)
 	}
-	return tracks, len(tracks) < len(ids), nil
+	return tracks, false, nil
+}
+
+func playlistSleep(ctx context.Context, duration time.Duration) error {
+	if duration <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // fetchKugouList reads collection_ and gcid_ playlists. A share page that only
@@ -233,7 +326,8 @@ func (a *App) kugouCollectionPages(ctx context.Context, origin, id string) ([]pl
 	var tracks []playlistTrack
 	name := "酷狗音乐"
 	total := 0
-	for page := 1; page <= 20; page++ {
+	truncated := false
+	for page := 1; page <= playlistMaxPages; page++ {
 		endpoint, err := kugouCollectionURL(kugouCollectionOrigin(origin), id, page)
 		if err != nil {
 			return nil, "", false, err
@@ -259,8 +353,11 @@ func (a *App) kugouCollectionPages(ctx context.Context, origin, id string) ([]pl
 		if total > 0 && len(tracks) >= total {
 			return tracks, name, false, nil
 		}
+		if page == playlistMaxPages {
+			truncated = true
+		}
 	}
-	return tracks, name, total > len(tracks), nil
+	return tracks, name, truncated || total > len(tracks), nil
 }
 
 func kugouCollectionURL(origin, id string, page int) (string, error) {
@@ -519,7 +616,21 @@ func scriptJSON(text, id string) []byte {
 	return embeddedJSON(rest[gt+1:], "")
 }
 
+type playlistHTTPStatusError struct {
+	name   string
+	status int
+}
+
+func (e *playlistHTTPStatusError) Error() string {
+	return e.name + " 没有返回歌单"
+}
+
 func (a *App) playlistDo(request *http.Request, name, cookie, bearer string) ([]byte, error) {
+	body, _, err := a.playlistDoResponse(request, name, cookie, bearer)
+	return body, err
+}
+
+func (a *App) playlistDoResponse(request *http.Request, name, cookie, bearer string) ([]byte, int, error) {
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "MusicOps")
 	if cookie != "" {
@@ -533,17 +644,20 @@ func (a *App) playlistDo(request *http.Request, name, cookie, bearer string) ([]
 	}}
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, errors.New(name + " 没有连上")
+		return nil, 0, errors.New(name + " 没有连上")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, errors.New(name + " 没有返回歌单")
+		return nil, response.StatusCode, &playlistHTTPStatusError{name: name, status: response.StatusCode}
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+	body, err := io.ReadAll(io.LimitReader(response.Body, playlistResponseLimit+1))
 	if err != nil {
-		return nil, errors.New(name + " 响应不完整")
+		return nil, response.StatusCode, errors.New(name + " 响应不完整")
 	}
-	return body, nil
+	if len(body) > playlistResponseLimit {
+		return nil, response.StatusCode, errors.New(name + " 响应超过 8MB 上限")
+	}
+	return body, response.StatusCode, nil
 }
 
 func (a *App) fetchPaged(ctx context.Context, spec remotePlatform, platform, origin, id, header, bearer string) (remotePlaylist, error) {
@@ -553,7 +667,7 @@ func (a *App) fetchPaged(ctx context.Context, spec remotePlatform, platform, ori
 	truncated := false
 	pageToken := ""
 	seenTokens := map[string]bool{}
-	for page := 0; page < 20; page++ {
+	for page := 0; page < playlistMaxPages; page++ {
 		payload, err := a.readPlaylistPageWithToken(ctx, spec, origin, id, page, pageToken, header, bearer)
 		if err != nil {
 			return remotePlaylist{}, err
@@ -592,7 +706,7 @@ func (a *App) fetchPaged(ctx context.Context, spec remotePlatform, platform, ori
 			}
 			seenTokens[nextPath] = true
 			pageToken = nextPath
-			truncated = page == 19
+			truncated = page == playlistMaxPages-1
 			continue
 		}
 		if platform == "youtube" {
@@ -607,14 +721,14 @@ func (a *App) fetchPaged(ctx context.Context, spec remotePlatform, platform, ori
 			}
 			seenTokens[nextToken] = true
 			pageToken = nextToken
-			truncated = page == 19
+			truncated = page == playlistMaxPages-1
 			continue
 		}
 		if total <= len(tracks) {
 			truncated = false
 			break
 		}
-		truncated = page == 19
+		truncated = page == playlistMaxPages-1
 	}
 	if len(tracks) == 0 {
 		return remotePlaylist{}, errors.New(spec.Name + " 歌单没有可读曲目")

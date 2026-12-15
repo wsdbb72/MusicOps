@@ -161,13 +161,15 @@ func libraryAutomationNextRun(now time.Time, checkpoint libraryAutomationSchedul
 		return time.Unix(0, checkpoint.RetryAfterNS)
 	}
 	if checkpoint.LastAttemptNS > checkpoint.LastFinishedNS {
-		// The prior process stopped before recording a terminal result.
-		return now.Add(libraryAutomationInitialDelay)
+		// 上次进程在记录终态前中断：以持久化的开始时间作固定锚点，
+		// 避免每次 tick 用 now 重新计算而把运行时间永久推后。
+		return time.Unix(0, checkpoint.LastAttemptNS).Add(libraryAutomationInitialDelay)
 	}
 	if checkpoint.LastFinishedNS > 0 {
 		return time.Unix(0, checkpoint.LastFinishedNS).Add(interval)
 	}
-	return now.Add(libraryAutomationInitialDelay)
+	// 全新检查点使用固定锚点（立即到期），不再随 tick 的 now 漂移。
+	return time.Unix(0, 0)
 }
 
 func libraryAutomationReindexDue(now time.Time, checkpoint libraryAutomationSchedule, root string) bool {

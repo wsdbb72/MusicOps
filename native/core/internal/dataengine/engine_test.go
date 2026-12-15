@@ -194,6 +194,65 @@ func TestRejectForeignDirectoryAndExclusiveOpen(t *testing.T) {
 	}
 }
 
+func TestOpenCleansStaleOwnTempFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "stale-temp")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	temp := filepath.Join(dir, ".musicops-engine-123456.tmp")
+	if err := os.WriteFile(temp, []byte(`{"application":"MusicOps"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	e, err := Open(dir)
+	if err != nil {
+		t.Fatalf("stale own temp file blocked open: %v", err)
+	}
+	defer e.Close()
+	if _, err := os.Stat(temp); !os.IsNotExist(err) {
+		t.Fatalf("stale temp file was not cleaned: %v", err)
+	}
+	if err := e.Health(); err != nil {
+		t.Fatal(err)
+	}
+
+	ownedDir := filepath.Join(t.TempDir(), "owned-temp")
+	first, err := Open(ownedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(ownedDir, ".musicops-engine-crash.tmp")
+	if err := os.WriteFile(stale, []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ownedDir)
+	if err != nil {
+		t.Fatalf("stale temp next to owner blocked open: %v", err)
+	}
+	defer reopened.Close()
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale temp next to owner was not cleaned: %v", err)
+	}
+
+	foreignDir := t.TempDir()
+	foreignTemp := filepath.Join(foreignDir, ".musicops-engine-x.tmp")
+	userFile := filepath.Join(foreignDir, "user-file")
+	if err := os.WriteFile(foreignTemp, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userFile, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(foreignDir); !errors.Is(err, ErrForeignDirectory) {
+		t.Fatal(err)
+	}
+	if value, _ := os.ReadFile(userFile); string(value) != "keep" {
+		t.Fatal("foreign data modified")
+	}
+}
+
 func TestCrashRecoveryFromSyncedWAL(t *testing.T) {
 	if dir := os.Getenv("MUSICOPS_CRASH_TEST_DIR"); dir != "" {
 		e, err := Open(dir)

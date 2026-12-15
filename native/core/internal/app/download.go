@@ -99,20 +99,23 @@ var downloadArchiveSettleTimeout = 30 * time.Second
 // It is the download task's payload, so it is stored in Pebble: it must
 // never contain credentials.
 type downloadPlan struct {
-	RootJobID      string               `json:"root_job_id"`
-	JobID          string               `json:"job_id"`
-	Site           string               `json:"site"`
-	ResourceID     string               `json:"resource_id"`
-	InfoHash       string               `json:"infohash"`
-	ExpectedTitle  string               `json:"expected_title"`
-	ExpectedArtist string               `json:"expected_artist,omitempty"`
-	FreeConfirmed  bool                 `json:"free_confirmed"`
-	UpgradeTracks  []localWorkflowTrack `json:"upgrade_tracks,omitempty"`
-	PlaylistBatch  bool                 `json:"playlist_batch,omitempty"`
-	FreeMethod     string               `json:"free_method"`
-	SavePath       string               `json:"save_path,omitempty"`
-	Category       string               `json:"category,omitempty"`
-	Tags           string               `json:"tags,omitempty"`
+	RootJobID        string               `json:"root_job_id"`
+	JobID            string               `json:"job_id"`
+	Site             string               `json:"site"`
+	ResourceID       string               `json:"resource_id"`
+	InfoHash         string               `json:"infohash"`
+	ExpectedTitle    string               `json:"expected_title"`
+	ExpectedArtist   string               `json:"expected_artist,omitempty"`
+	FreeConfirmed    bool                 `json:"free_confirmed"`
+	UpgradeTracks    []localWorkflowTrack `json:"upgrade_tracks,omitempty"`
+	PlaylistBatch    bool                 `json:"playlist_batch,omitempty"`
+	PlaylistTrack    string               `json:"playlist_track,omitempty"`
+	ExpectedDuration int                  `json:"expected_duration,omitempty"`
+	TrackOnly        bool                 `json:"track_only,omitempty"`
+	FreeMethod       string               `json:"free_method"`
+	SavePath         string               `json:"save_path,omitempty"`
+	Category         string               `json:"category,omitempty"`
+	Tags             string               `json:"tags,omitempty"`
 }
 
 // qbittorrentCredentials is the in-memory-only qBittorrent login for one
@@ -702,10 +705,16 @@ func (a *App) buildDownloadPlan(job workflow.Job, savePath, category, tags strin
 		}
 		upgrade = plan.LibraryTracks
 	}
+	trackOnly := plan.NeteaseTrackOnly
+	if strings.TrimSpace(plan.PlaylistTrack) != "" &&
+		normalizeKey(plan.ExpectedTitle) == normalizeKey(plan.PlaylistTrack) {
+		trackOnly = true
+	}
 	return downloadPlan{
 		UpgradeTracks: upgrade,
 		RootJobID:     job.RootID, JobID: job.ID, Site: receipt.Site, ResourceID: receipt.ResourceID,
 		InfoHash: receipt.InfoHash, ExpectedTitle: plan.ExpectedTitle, ExpectedArtist: plan.ExpectedArtist,
+		PlaylistTrack: plan.PlaylistTrack, ExpectedDuration: plan.ExpectedDuration, TrackOnly: trackOnly,
 		FreeConfirmed: true, FreeMethod: freeMethod, PlaylistBatch: strings.HasPrefix(job.BatchID, "pl-") || len(plan.LibraryTracks) > 0,
 		SavePath: savePath, Category: category, Tags: tags,
 	}, nil
@@ -1595,6 +1604,50 @@ func selectUpgradeTracks(plan downloadPlan, meta qbittorrent.Metainfo, seedDir s
 	return selected, nil
 }
 
+// ingestFileMatchesTrackOnly 防止单曲任务命中整张专辑 torrent 时把整包所有曲目
+// 都当作目标歌曲入库。标题版本词与时长都必须与请求一致。
+func ingestFileMatchesTrackOnly(plan downloadPlan, source, torrentPath string) bool {
+	target := strings.TrimSpace(firstNonEmpty(plan.PlaylistTrack, plan.ExpectedTitle))
+	if target == "" {
+		return true
+	}
+	title := ""
+	var artists []string
+	duration := 0.0
+	if strings.EqualFold(filepath.Ext(torrentPath), ".flac") {
+		if tags, err := readFLACTagsPrefix(source); err == nil && tags != nil {
+			title = strings.TrimSpace(tags.Title)
+			artists = tags.Artists
+			if len(artists) == 0 && strings.TrimSpace(tags.Artist) != "" {
+				artists = []string{tags.Artist}
+			}
+			if tags.StreamInfo.SampleRate > 0 && tags.StreamInfo.TotalSamples > 0 {
+				duration = float64(tags.StreamInfo.TotalSamples) / float64(tags.StreamInfo.SampleRate)
+			}
+		}
+	}
+	if title == "" {
+		_, _, title = trackPathOf(torrentPath)
+	}
+	if title == "" || !neteaseAlternateTitleMatches(target, title) {
+		return false
+	}
+	if strings.TrimSpace(plan.ExpectedArtist) != "" && len(artists) > 0 &&
+		!playlistArtistTagMatches(plan.ExpectedArtist, artists) {
+		return false
+	}
+	if plan.ExpectedDuration > 0 && duration > 0 {
+		delta := duration - float64(plan.ExpectedDuration)
+		if delta < 0 {
+			delta = -delta
+		}
+		if delta > 5.0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution, plan downloadPlan, meta qbittorrent.Metainfo, seedDir string) ([]publishReceipt, error) {
 	incoming, library := a.workPath("incoming"), a.libraryDir()
 	if err := os.MkdirAll(incoming, 0o700); err != nil || os.MkdirAll(library, 0o700) != nil {
@@ -1678,6 +1731,16 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		if len(plan.UpgradeTracks) > 0 && !upgradeFiles[f.Path] {
 			continue
 		}
+		if plan.TrackOnly {
+			sourceForMatch, matchErr := archiveJoin(seedDir, f.Path)
+			if matchErr != nil {
+				rollbackReceipts()
+				return nil, downloadError("INGEST_FAILED", "种子文件路径越界："+f.Path)
+			}
+			if !ingestFileMatchesTrackOnly(plan, sourceForMatch, f.Path) {
+				continue
+			}
+		}
 		track++
 		position := track
 		if trackNumbers != nil {
@@ -1690,6 +1753,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		trackArtist, trackAlbum := artist, album
 		source, err := archiveJoin(seedDir, f.Path)
 		if err != nil {
+			rollbackReceipts()
 			return nil, downloadError("INGEST_FAILED", "种子文件路径越界："+f.Path)
 		}
 		if plan.PlaylistBatch && ext == ".flac" {
@@ -1712,6 +1776,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 			}
 		}
 		if err := a.copyIncoming(source, filepath.Join(incoming, incomingName)); err != nil {
+			rollbackReceipts()
 			if df, ok := err.(*downloadFailure); ok {
 				return nil, df
 			}
@@ -1721,6 +1786,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 			compared, convErr := a.compareIncomingIdentity(incoming, incomingName)
 			if convErr != nil {
 				cleanupIncoming(copiedName)
+				rollbackReceipts()
 				return nil, downloadError("INGEST_FAILED", "WAV 还没有无损转成 FLAC："+filepath.Base(f.Path))
 			}
 			convertedName = compared.PublishedName
@@ -1746,6 +1812,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 			incomingName, title, scrape, err = a.scrapePlaylistIncoming(ctx, incoming, incomingName, trackArtist, publishedAlbumArtist, publishedAlbum, title, position)
 			if err != nil {
 				cleanupIncoming(copiedName, convertedName, incomingName)
+				rollbackReceipts()
 				return nil, downloadError("SCRAPE_FAILED", "刮削未写完："+filepath.Base(f.Path))
 			}
 		}
@@ -1762,6 +1829,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		})
 		if err != nil {
 			cleanupIncoming(copiedName, convertedName, incomingName)
+			rollbackReceipts()
 			class := "INGEST_FAILED"
 			switch {
 			case errors.Is(err, audiorelease.ErrMissing):
@@ -1779,12 +1847,14 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		publishedPath, pathFound, pathErr := audiorelease.PathFor(a.engine, result.RequestID)
 		if pathErr != nil || !pathFound {
 			cleanupIncoming(copiedName, convertedName, incomingName)
+			rollbackReceipts()
 			return nil, downloadError("INGEST_FAILED", "已发布音频，但无法确认最终入库路径")
 		}
 		wroteLyrics := false
 		if scrape != nil && scrape.lyrics != "" && !hasLyricsSidecar(publishedPath) {
 			if err := writeLyricsSidecarNoOverwrite(publishedPath, scrape.lyrics); err != nil {
 				cleanupIncoming(copiedName, convertedName, incomingName)
+				rollbackReceipts()
 				return nil, downloadError("SCRAPE_FAILED", "歌词侧车写入失败")
 			}
 			wroteLyrics = true

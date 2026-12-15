@@ -10,8 +10,21 @@ import (
 
 func TestLibraryAutomationScheduleSurvivesRestartAndFailureRetry(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	if got := libraryAutomationNextRun(now, libraryAutomationSchedule{}, 6*time.Hour); !got.Equal(now.Add(libraryAutomationInitialDelay)) {
-		t.Fatalf("initial next run=%s", got)
+	fresh := libraryAutomationNextRun(now, libraryAutomationSchedule{}, 6*time.Hour)
+	if now.Before(fresh) {
+		t.Fatalf("initial next run drifted into the future: %s", fresh)
+	}
+	// 连续两次 tick 时新装检查点都应保持到期，不会被 each-tick 的 now 推后。
+	started := 0
+	for tick := 0; tick < 2; tick++ {
+		tickNow := now.Add(time.Duration(tick) * 30 * time.Second)
+		if tickNow.Before(libraryAutomationNextRun(tickNow, libraryAutomationSchedule{}, 6*time.Hour)) {
+			continue
+		}
+		started++
+	}
+	if started != 2 {
+		t.Fatalf("fresh checkpoint did not start on consecutive ticks: %d", started)
 	}
 	recent := libraryAutomationSchedule{LastAttemptNS: now.Add(-2 * time.Hour).UnixNano(), LastFinishedNS: now.Add(-time.Hour).UnixNano()}
 	if got := libraryAutomationNextRun(now, recent, 6*time.Hour); !got.Equal(now.Add(5 * time.Hour)) {
@@ -19,12 +32,24 @@ func TestLibraryAutomationScheduleSurvivesRestartAndFailureRetry(t *testing.T) {
 	}
 	interrupted := libraryAutomationSchedule{LastAttemptNS: now.Add(-2 * time.Hour).UnixNano(), LastFinishedNS: now.Add(-time.Hour).UnixNano()}
 	interrupted.LastAttemptNS = now.Add(-time.Minute).UnixNano()
-	if got := libraryAutomationNextRun(now, libraryAutomationSchedule{LastAttemptNS: now.Add(-2 * time.Hour).UnixNano(), LastFinishedNS: now.Add(-time.Hour).UnixNano()}, 6*time.Hour); !got.Equal(now.Add(5 * time.Hour)) {
-		t.Fatalf("unexpected persisted run=%s", got)
-	}
 	interrupted.LastFinishedNS = now.Add(-2 * time.Hour).UnixNano()
-	if got := libraryAutomationNextRun(now, interrupted, 6*time.Hour); !got.Equal(now.Add(libraryAutomationInitialDelay)) {
-		t.Fatalf("interrupted next run=%s", got)
+	wantInterrupted := time.Unix(0, interrupted.LastAttemptNS).Add(libraryAutomationInitialDelay)
+	firstTick := libraryAutomationNextRun(now, interrupted, 6*time.Hour)
+	secondTick := libraryAutomationNextRun(now.Add(30*time.Second), interrupted, 6*time.Hour)
+	if !firstTick.Equal(wantInterrupted) || !secondTick.Equal(wantInterrupted) {
+		t.Fatalf("interrupted next run drifted: first=%s second=%s want=%s", firstTick, secondTick, wantInterrupted)
+	}
+	// 固定锚点到期后应允许调度器真正启动下一轮。
+	startedAfterDelay := false
+	for tick := 0; tick < 12; tick++ {
+		tickNow := now.Add(time.Duration(tick) * 30 * time.Second)
+		if !tickNow.Before(libraryAutomationNextRun(tickNow, interrupted, 6*time.Hour)) {
+			startedAfterDelay = true
+			break
+		}
+	}
+	if !startedAfterDelay {
+		t.Fatal("interrupted checkpoint never became due across scheduler ticks")
 	}
 	retry := libraryAutomationSchedule{LastFinishedNS: now.UnixNano(), RetryAfterNS: now.Add(libraryAutomationFailureRetry).UnixNano()}
 	if got := libraryAutomationNextRun(now, retry, 6*time.Hour); !got.Equal(time.Unix(0, retry.RetryAfterNS)) {

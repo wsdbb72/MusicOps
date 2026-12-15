@@ -622,7 +622,7 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	settings, _ := a.loadLyricsSettings()
 	mode := coverWriteMode(body.CoverMode, settings)
-	if len(updates) > 0 || cover != nil && mode == "embedded" {
+	if len(updates) > 0 || cover != nil {
 		if err := checkNotHardlinked(path); err != nil {
 			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "HARDLINK_EDIT_FORBIDDEN", "written": false, "error": err.Error()})
 			return
@@ -1400,7 +1400,9 @@ func (a *App) fallbackExternalCoverBytes(ctx context.Context, artist, title stri
 	if strings.TrimSpace(title) == "" || len(artists) == 0 {
 		return nil
 	}
-	song := &neteaseSong{Name: strings.TrimSpace(title), Artists: artists}
+	// DurationMS 有意留空（未知）：downloadBestCover 只在双方时长均已知时按时长过滤，
+	// 标题与艺人仍保持严格匹配。填入 0 代表未知时长，不因 DurationMS<=0 拒绝回退。
+	song := &neteaseSong{Name: strings.TrimSpace(title), Artists: artists, DurationMS: 0}
 	fallbackCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	if cover, err := a.appleOriginalCoverBytes(fallbackCtx, song); err == nil && imageBytes(cover) {

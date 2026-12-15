@@ -81,7 +81,12 @@ func serve() {
 			err = nil
 		}
 	case <-ctx.Done():
-		err = server.Shutdown(context.Background())
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err = server.Shutdown(shutdownCtx)
+		cancel()
+		if err != nil {
+			_ = server.Close()
+		}
 		serveErr := <-finished
 		if err == nil && serveErr != http.ErrServerClosed {
 			err = serveErr

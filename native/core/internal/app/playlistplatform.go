@@ -93,6 +93,7 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 	remoteTrackCount := len(remote.Tracks)
 	canonical := remote
 	canonicalReused := false
+	mergedFromRemote := 0
 	slug := ""
 	if body.Save || body.Subscribe || body.Enqueue {
 		slug = playlistSlug(body.Platform + "-" + body.PlaylistID)
@@ -101,14 +102,23 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 	// can still drive the same ingestion task from that list: blocking behind
 	// a permanently truncated public response is less useful than preserving
 	// the canonical rows we already have and retrying the remote refresh later.
+	// 远端截断时合并其新增曲目到本地完整名单，而不是直接丢弃远端新增。
 	if !complete && slug != "" {
 		tracks, savedName, readErr := a.readSavedPlaylist(slug)
 		if readErr == nil && len(tracks) > 0 && len(tracks) > remoteTrackCount {
-			canonical.Tracks = tracks
+			merged, added := mergeSubscriptionTracks(tracks, remote.Tracks, false)
+			canonical.Tracks = merged
 			if savedName != "" {
 				canonical.Name = savedName
 			}
 			canonicalReused = true
+			mergedFromRemote = added
+			if added > 0 && (body.Save || body.Subscribe || body.Enqueue) {
+				if err = a.writeSavedPlaylist(slug, canonical.Name, merged); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "PLAYLIST_UNAVAILABLE", "downloaded": false})
+					return
+				}
+			}
 		}
 	}
 	if complete && (body.Save || body.Subscribe || body.Enqueue) {
@@ -137,6 +147,9 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 	}
 	if canonicalReused {
 		note = "远端只返回 " + strconv.Itoa(remoteTrackCount) + " 首可能不完整的名单；已复用本地完整的 " + strconv.Itoa(len(canonical.Tracks)) + " 首名单。"
+		if mergedFromRemote > 0 {
+			note = "远端只返回 " + strconv.Itoa(remoteTrackCount) + " 首可能不完整的名单；已合并新增 " + strconv.Itoa(mergedFromRemote) + " 首至本地名单（共 " + strconv.Itoa(len(canonical.Tracks)) + " 首）。"
+		}
 		if jobID != "" {
 			note += "已创建歌单入库任务（" + jobID + "）。"
 		}

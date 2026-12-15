@@ -711,9 +711,9 @@ func TestCachedArtworkRequestsPeriodicRefresh(t *testing.T) {
 	}
 }
 
-func TestPeriodicArtworkRefreshOverwritesValidSidecar(t *testing.T) {
+func TestPeriodicArtworkRefreshKeepsExistingUserSidecars(t *testing.T) {
 	application := newApp(t)
-	server, _ := lrcAPIFake(t, "[00:01.00]refreshed lyrics", append(jpegBody(), []byte("\\nrefreshed")...), "", "")
+	server, _ := lrcAPIFake(t, "[00:01.00]refreshed lyrics", jpegBody(), "", "")
 	saveLyricsService(t, application, server.URL, "", "")
 	_, full := writeScrapeFLAC(t, application, "refresh-cover.flac", 2, flactags.Tags{
 		Title: "Song", Artists: []string{"Artist"}, AlbumArtist: "Artist", Album: "Album", TrackNumber: 1,
@@ -723,14 +723,64 @@ func TestPeriodicArtworkRefreshOverwritesValidSidecar(t *testing.T) {
 	if err := os.WriteFile(cover, jpegBody(), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	raw, _ := os.ReadFile(full)
+	embedded, err := flactags.EmbedFrontCover(raw, jpegBody())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, embedded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lyricsPath := filepath.Join(filepath.Dir(full), "refresh-cover.lrc")
+	userLyrics := []byte("[00:01.00]user lyrics\n")
+	if err := os.WriteFile(lyricsPath, userLyrics, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	before, _ := os.ReadFile(cover)
+	wrote, err := application.writeAutomationArtworkMode(context.Background(), full, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wrote {
+		t.Fatal("automation refresh overwrote valid user sidecars")
+	}
+	after, _ := os.ReadFile(cover)
+	if !bytes.Equal(before, after) {
+		t.Fatal("valid cover was replaced during periodic identity refresh")
+	}
+	if got, _ := os.ReadFile(lyricsPath); !bytes.Equal(got, userLyrics) {
+		t.Fatalf("user lyrics were replaced: %q", got)
+	}
+}
+
+func TestAutomationArtworkRepairsBrokenCoverAndHonorsLyricsLock(t *testing.T) {
+	application := newApp(t)
+	server, _ := lrcAPIFake(t, "[00:01.00]auto lyrics", jpegBody(), "", "")
+	saveLyricsService(t, application, server.URL, "", "")
+	_, full := writeScrapeFLAC(t, application, "repair-cover.flac", 2, flactags.Tags{
+		Title: "Song", Artists: []string{"Artist"}, AlbumArtist: "Artist", Album: "Album", TrackNumber: 1,
+		Date: "2026", Genre: "Pop",
+	})
+	cover := strings.TrimSuffix(full, filepath.Ext(full)) + ".jpg"
+	if err := os.WriteFile(cover, []byte("broken cover"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(full)
+	if _, err := application.updateGuards(func(doc *guardDocument) error {
+		doc.Albums[guardKey(dir)] = albumGuard{Dir: dir, Fields: []string{"lyrics"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	wrote, err := application.writeAutomationArtworkMode(context.Background(), full, true)
 	if err != nil || !wrote {
 		t.Fatalf("wrote=%v err=%v", wrote, err)
 	}
-	after, _ := os.ReadFile(cover)
-	if bytes.Equal(before, after) {
-		t.Fatal("valid cover was not replaced during periodic identity refresh")
+	if !validCoverSidecar(cover) {
+		t.Fatal("broken cover sidecar was not repaired")
+	}
+	if hasLyricsSidecar(full) {
+		t.Fatal("lyrics field lock did not suppress automatic lyrics sidecar")
 	}
 }
 

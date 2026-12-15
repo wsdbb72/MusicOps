@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -1198,7 +1199,12 @@ func (a *App) duplicateMerge(w http.ResponseWriter, r *http.Request) {
 			if len(unrestored) > 0 {
 				receipt.Moved = unrestored
 				if raw, encodeErr := json.Marshal(receipt); encodeErr == nil {
-					_, _ = a.engine.CompareAndSwap([]dataengine.Condition{{Key: mergeReceiptKey(mergeID), Absent: true}}, []dataengine.Mutation{{Key: mergeReceiptKey(mergeID), Value: raw}})
+					ok, casErr := a.engine.CompareAndSwap([]dataengine.Condition{{Key: mergeReceiptKey(mergeID), Absent: true}}, []dataengine.Mutation{{Key: mergeReceiptKey(mergeID), Value: raw}})
+					if casErr != nil || !ok {
+						log.Printf("duplicate merge rollback receipt write failed merge_id=%s ok=%v err=%v", mergeID, ok, casErr)
+					}
+				} else {
+					log.Printf("duplicate merge rollback receipt encode failed merge_id=%s err=%v", mergeID, encodeErr)
 				}
 			}
 			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "MERGE_CONFLICT", "error": err.Error()})
@@ -1212,7 +1218,9 @@ func (a *App) duplicateMerge(w http.ResponseWriter, r *http.Request) {
 	}
 	encoded, err := json.Marshal(receipt)
 	if err != nil {
-		_ = rollbackMergeMoves(receipt.Moved)
+		if rollbackErr := rollbackMergeMoves(receipt.Moved); rollbackErr != nil {
+			log.Printf("duplicate merge rollback after receipt encode failure failed merge_id=%s err=%v", mergeID, rollbackErr)
+		}
 		cleanupMergeQuarantine(receipt.Moved, quarantineRoot)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE"})
 		return
@@ -1221,7 +1229,9 @@ func (a *App) duplicateMerge(w http.ResponseWriter, r *http.Request) {
 	mutations := append([]dataengine.Mutation{{Key: mergeReceiptKey(mergeID), Value: encoded}}, aliasMutations...)
 	ok, err := a.engine.CompareAndSwap(conditions, mutations)
 	if err != nil {
-		_ = rollbackMergeMoves(receipt.Moved)
+		if rollbackErr := rollbackMergeMoves(receipt.Moved); rollbackErr != nil {
+			log.Printf("duplicate merge rollback after receipt CAS error failed merge_id=%s err=%v", mergeID, rollbackErr)
+		}
 		cleanupMergeQuarantine(receipt.Moved, quarantineRoot)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE"})
 		return
@@ -1231,7 +1241,9 @@ func (a *App) duplicateMerge(w http.ResponseWriter, r *http.Request) {
 		// moving files a second time.
 		existing, found, err := a.readMergeReceipt(mergeID)
 		if err != nil || !found || existing.Restored {
-			_ = rollbackMergeMoves(receipt.Moved)
+			if rollbackErr := rollbackMergeMoves(receipt.Moved); rollbackErr != nil {
+				log.Printf("duplicate merge rollback after receipt conflict failed merge_id=%s err=%v", mergeID, rollbackErr)
+			}
 			cleanupMergeQuarantine(receipt.Moved, quarantineRoot)
 			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "MERGE_CONFLICT"})
 			return
@@ -1746,6 +1758,11 @@ func (a *App) readMergeReceipt(id string) (mergeReceipt, bool, error) {
 	return receipt, found, err
 }
 
+// mergeReceiptCompareAndSwap 是测试接缝，便于验证回执 CAS 冲突不会伪装成成功。
+var mergeReceiptCompareAndSwap = func(engine *dataengine.Engine, conditions []dataengine.Condition, mutations []dataengine.Mutation) (bool, error) {
+	return engine.CompareAndSwap(conditions, mutations)
+}
+
 func (a *App) duplicateRestore(w http.ResponseWriter, r *http.Request) {
 	a.duplicateMu.Lock()
 	defer a.duplicateMu.Unlock()
@@ -1835,11 +1852,19 @@ func (a *App) duplicateRestore(w http.ResponseWriter, r *http.Request) {
 		}
 		return err
 	})
-	if _, err := a.engine.CompareAndSwap(
+	ok, err := mergeReceiptCompareAndSwap(
+		a.engine,
 		[]dataengine.Condition{{Key: mergeReceiptKey(receipt.MergeID), Value: current}},
 		[]dataengine.Mutation{{Key: mergeReceiptKey(receipt.MergeID), Value: encoded}},
-	); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": "files restored but the receipt could not be updated: " + err.Error()})
+	)
+	if err != nil || !ok {
+		message := "files restored but the receipt could not be updated"
+		if err != nil {
+			message += ": " + err.Error()
+		} else {
+			message += ": receipt changed concurrently"
+		}
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": message})
 		return
 	}
 	a.invalidatePlaylistLibraryCache()

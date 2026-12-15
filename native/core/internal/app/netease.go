@@ -293,9 +293,13 @@ func (a *App) neteaseSearchSong(ctx context.Context, plan SearchPlan) (*neteaseS
 	wantParts := splitPlaylistArtists(plan.ExpectedArtist)
 	best := (*neteaseSong)(nil)
 	var durable *neteaseSong
+	preferred := make([]*neteaseSong, 0, 2)
 	ambiguous := false
 	for _, item := range songs {
 		if item.ID <= 0 || strings.TrimSpace(item.Name) == "" {
+			continue
+		}
+		if plan.NeteaseSongID > 0 && item.ID != plan.NeteaseSongID {
 			continue
 		}
 		if wantTitle != "" && foldTagText(item.Name) != wantTitle {
@@ -329,13 +333,38 @@ func (a *App) neteaseSearchSong(ctx context.Context, plan SearchPlan) (*neteaseS
 			best = candidate
 		}
 		if plan.PlaylistTrack == "" {
-			break
+			preferred = append(preferred, candidate)
 		}
 	}
 	if durable != nil {
 		// A durable id from the playlist is stronger evidence than duplicate
 		// album labels, which NetEase often shares across reissues.
 		return durable, nil
+	}
+	if plan.NeteaseSongID > 0 {
+		// The requested recording id is not in this result set; never replace
+		// it with another same-title version.
+		return nil, nil
+	}
+	if plan.PlaylistTrack == "" && len(preferred) > 0 {
+		chosen := preferred[0]
+		if plan.ExpectedDuration > 0 {
+			target := plan.ExpectedDuration * 1000
+			distance := func(song *neteaseSong) int {
+				delta := song.DurationMS - target
+				if delta < 0 {
+					return -delta
+				}
+				return delta
+			}
+			bestDistance := distance(chosen)
+			for _, candidate := range preferred[1:] {
+				if d := distance(candidate); d < bestDistance {
+					chosen, bestDistance = candidate, d
+				}
+			}
+		}
+		return chosen, nil
 	}
 	if ambiguous {
 		return nil, errors.New("网易云返回多个同名录音，无法唯一确认发行版")
@@ -349,8 +378,8 @@ func (a *App) neteaseURLFor(ctx context.Context, song *neteaseSong) (string, str
 	cookie := a.neteaseCookie()
 	ids := "[" + strconv.FormatInt(song.ID, 10) + "]"
 	attempts := []struct{ path, values string }{
-		{"/api/song/enhance/player/url/v1", "ids=" + url.QueryEscape(ids) + "&level=lossless&encodeType=flac"},
 		{"/api/song/enhance/player/url/v1", "ids=" + url.QueryEscape(ids) + "&level=hires&encodeType=flac"},
+		{"/api/song/enhance/player/url/v1", "ids=" + url.QueryEscape(ids) + "&level=lossless&encodeType=flac"},
 		{"/api/song/enhance/player/url/v1", "ids=" + url.QueryEscape(ids) + "&level=exhigh&encodeType=mp3"},
 		{"/api/song/enhance/player/url/v1", "ids=" + url.QueryEscape(ids) + "&level=higher&encodeType=mp3"},
 		{"/api/song/enhance/player/url/v1", "ids=" + url.QueryEscape(ids) + "&level=standard&encodeType=mp3"},
@@ -359,7 +388,9 @@ func (a *App) neteaseURLFor(ctx context.Context, song *neteaseSong) (string, str
 	}
 	var lastErr error
 	sawResponse := false
-	for _, attempt := range attempts {
+	bestLossyURL, bestLossyType := "", ""
+	bestLossyScore := -1
+	for attemptIndex, attempt := range attempts {
 		body, err := a.neteaseGet(ctx, a.neteaseBase()+attempt.path+"?"+attempt.values, cookie)
 		if err != nil {
 			lastErr = err
@@ -378,6 +409,7 @@ func (a *App) neteaseURLFor(ctx context.Context, song *neteaseSong) (string, str
 			Type  string `json:"type"`
 			Code  int    `json:"code"`
 			Level string `json:"level"`
+			BR    int    `json:"br"`
 		}
 		if contractErr := json.Unmarshal(dataRaw, &data); contractErr != nil {
 			return "", "", neteaseContractError("音源地址 data 结构异常：%v", contractErr)
@@ -392,7 +424,38 @@ func (a *App) neteaseURLFor(ctx context.Context, song *neteaseSong) (string, str
 		if strings.TrimSpace(item.URL) == "" {
 			continue
 		}
-		return item.URL, strings.ToLower(item.Type), nil
+		actualType := strings.ToLower(strings.TrimSpace(item.Type))
+		actualLevel := strings.ToLower(strings.TrimSpace(item.Level))
+		lossless := actualType == "flac" || actualType == "alac" || actualLevel == "hires" || actualLevel == "lossless"
+		if lossless {
+			if actualType == "" {
+				actualType = "flac"
+			}
+			return item.URL, actualType, nil
+		}
+		// 非会员请求无损档位时网易云可能直接返回低码率 MP3；按实际
+		// 码率/档位记录最优有损候选，继续尝试更高档位直到 exhigh 及以下。
+		score := item.BR
+		if score <= 0 {
+			score = neteaseLossyLevelScore(actualLevel)
+		}
+		if score > bestLossyScore {
+			bestLossyScore = score
+			bestLossyURL, bestLossyType = item.URL, actualType
+			if bestLossyType == "" {
+				bestLossyType = "mp3"
+			}
+		}
+		if attemptIndex >= 2 {
+			// exhigh 是最高有损档位，已到达后首个有效地址即为当前最高可用音质。
+			if actualType == "" {
+				actualType = "mp3"
+			}
+			return item.URL, actualType, nil
+		}
+	}
+	if bestLossyURL != "" {
+		return bestLossyURL, bestLossyType, nil
 	}
 	if outerURL, outerErr := a.neteaseOuterMediaURL(ctx, song.ID); outerErr == nil && outerURL != "" {
 		return outerURL, "mp3", nil
@@ -409,6 +472,37 @@ func (a *App) neteaseURLFor(ctx context.Context, song *neteaseSong) (string, str
 		return "", "", lastErr
 	}
 	return "", "", errors.New("netease: 没有取到音源地址")
+}
+
+func neteaseLossyLevelScore(level string) int {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "exhigh", "high":
+		return 320000
+	case "higher", "medium":
+		return 192000
+	case "standard", "low":
+		return 128000
+	default:
+		return 0
+	}
+}
+
+// isFLACBytes 判断音频字节是否为 FLAC，兼容标准 fLaC 头与常见 ID3v2 前缀。
+func isFLACBytes(body []byte) bool {
+	if len(body) >= 4 && string(body[:4]) == "fLaC" {
+		return true
+	}
+	if len(body) >= 10 && string(body[:3]) == "ID3" {
+		size := int(body[6]&0x7f)<<21 | int(body[7]&0x7f)<<14 | int(body[8]&0x7f)<<7 | int(body[9]&0x7f)
+		offset := 10 + size
+		if body[5]&0x10 != 0 {
+			offset += 10
+		}
+		if offset+4 <= len(body) && string(body[offset:offset+4]) == "fLaC" {
+			return true
+		}
+	}
+	return false
 }
 
 // neteaseOuterMediaURL is the official legacy playback redirect used by the
@@ -713,7 +807,7 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 	if len(body) < 1024 || !isKnownAudio(body) {
 		return "", "netease 返回的内容不是可识别音频", downloadpolicy.ClassNoResult, true
 	}
-	lossySource := !strings.HasPrefix(string(body[:4]), "fLaC")
+	lossySource := !isFLACBytes(body)
 	if lossySource {
 		// NetEase is the last-resort source for NetEase playlists. Accounts
 		// without lossless access receive a decodable MP3. Convert that source
@@ -873,7 +967,7 @@ func neteaseDurationAccepted(drift int64, catalogVerified bool) bool {
 		drift = -drift
 	}
 	if catalogVerified {
-		return drift <= 30000
+		return drift <= 10000
 	}
 	return drift <= 1500
 }

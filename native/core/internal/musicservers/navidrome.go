@@ -89,7 +89,7 @@ func navidromeRequest(ctx context.Context, baseURL, username, password, path str
 	query.Set("c", "MusicOps")
 	query.Set("f", "json")
 	endpoint := strings.TrimRight(baseURL, "/") + path + "?" + query.Encode()
-	body, status, err := httpGetWithTimeout(ctx, endpoint, nil, 0, timeout)
+	body, status, err := httpGetWithTimeout(ctx, endpoint, nil, 4<<20, timeout)
 	if err != nil {
 		return err
 	}

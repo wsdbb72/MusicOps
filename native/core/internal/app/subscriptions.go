@@ -22,7 +22,6 @@ import (
 const (
 	playlistSubscriptionMissingCooldown = 6 * time.Hour
 	playlistSubscriptionIncompleteRetry = 30 * time.Minute
-	playlistSubscriptionAlbumBatch      = 100
 	artistSubscriptionBaseline          = "baseline"
 )
 
@@ -512,9 +511,8 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 		queuedKeys[key] = true
 		groupKey, groupLabel := subscriptionTrackGroup(track)
 		if _, ok := groups[groupKey]; !ok {
-			if len(order) >= playlistSubscriptionAlbumBatch {
-				continue
-			}
+			// 不再按固定组数硬截断：大歌单必须完整排队，否则未入队曲目会在
+			// NextCheck 被推后一整个周期后才再次有机会入队。
 			order = append(order, groupKey)
 			groupLabels[groupKey] = groupLabel
 		}
@@ -539,6 +537,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 		}
 		jobID, reusable, err := a.resolveSubscriptionAlbumJobIDWithCache(playlistID, groupKey, reusableCache)
 		if err != nil {
+			sort.Strings(row.Seen)
 			row.LastResult = "排队未完成：" + err.Error()
 			_ = a.updateStoredSubscription(row)
 			return nil, err
@@ -547,6 +546,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 			continue
 		}
 		if err := a.queueSubscriptionAlbum(jobID, playlistID, album, members, completeAlbum); err != nil {
+			sort.Strings(row.Seen)
 			row.LastResult = "排队未完成：" + err.Error()
 			_ = a.updateStoredSubscription(row)
 			return nil, err
@@ -574,11 +574,10 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 				delete(row.AlbumRetry, key)
 			}
 		}
-		sort.Strings(row.Seen)
+	}
+	sort.Strings(row.Seen)
+	if queuedTracks > 0 {
 		row.LastResult = fmt.Sprintf("已排队：新增且未入库 %d 首，已见但仍未入库 %d 首，涉及补专的在库曲目 %d 首；尚未下载", newTracks, missingTracks, albumCompletionTracks)
-		if err := a.updateStoredSubscription(row); err != nil {
-			return nil, err
-		}
 	}
 	row.LastChecked = a.now().UTC().Format(time.RFC3339)
 	row.NextCheck = a.now().Add(time.Duration(row.IntervalHours) * time.Hour).UTC().Format(time.RFC3339)
@@ -632,7 +631,7 @@ func (a *App) loadSubscriptionReusableIndex(cache *subscriptionReusableCache) er
 			return listErr
 		}
 		for _, candidate := range page.Jobs {
-			if candidate.CancelRequested || !playlistJobReusable(candidate.Stage) {
+			if candidate.CancelRequested || !playlistJobTargetReusable(candidate.Stage) {
 				continue
 			}
 			if idx := strings.Index(candidate.ID, "-r-"); idx > 0 {
@@ -664,7 +663,7 @@ func (a *App) resolveSubscriptionAlbumJobIDWithCache(playlistID, groupKey string
 	if existing == nil {
 		return baseJobID, false, nil
 	}
-	if !existing.CancelRequested && playlistJobReusable(existing.Stage) {
+	if !existing.CancelRequested && playlistJobTargetReusable(existing.Stage) {
 		return baseJobID, true, nil
 	}
 	if cache != nil {
@@ -710,7 +709,9 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 	}
 	artist := ""
 	if len(tracks) == 1 {
-		artist = tracks[0].Artist
+		artist = strings.TrimSpace(tracks[0].Artist)
+	} else {
+		artist = sharedSubscriptionArtist(tracks)
 	}
 	plan := SearchPlan{
 		RootJobID: jobID, Scene: "playlist", Query: album, ExpectedTitle: album, ExpectedArtist: artist,
@@ -756,6 +757,20 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 			}
 		}
 	}
+	// 非网易云多曲订阅专辑没有平台 ID 时，若不带任何已确认身份证据，
+	// identify 阶段会因缺少单曲证据停在 needs_review/metadata，永远无法进入
+	// 专辑检索。这里用专辑行本身作为已确认证据，保留专辑检索路径。
+	if len(tracks) > 1 && !plan.Identity.IdentityConfirmed {
+		identityPayload, _ := json.Marshal(map[string]any{
+			"source": "playlist", "artist": artist, "album": album,
+			"tracks": tracks, "track_count": len(tracks),
+		})
+		plan.Identity = Identity{
+			ID: evidenceID(jobID, 0, "playlist-identity"), Kind: "api", Source: "playlist",
+			SubjectID:         fmt.Sprintf("playlist:album:%s:%s:%d", textnorm.Fold(artist), textnorm.Fold(album), len(tracks)),
+			TracklistVerified: true, IdentityConfirmed: true, Payload: string(identityPayload),
+		}
+	}
 	raw, err := json.Marshal(plan)
 	if err != nil {
 		return err
@@ -799,12 +814,40 @@ func (a *App) updateStoredSubscription(row playlistSubscription) error {
 	return a.rewriteSubscription(row.PlaylistID, func(rows []playlistSubscription) ([]playlistSubscription, error) {
 		for i := range rows {
 			if rows[i].PlaylistID == row.PlaylistID {
-				rows[i] = row
+				// 检查可能耗时较长；写回检查进度时保留期间用户修改的配置/暂停状态。
+				latest := rows[i]
+				merged := row
+				merged.Name = latest.Name
+				merged.IntervalHours = latest.IntervalHours
+				merged.IncludeExisting = latest.IncludeExisting
+				merged.Paused = latest.Paused
+				merged.Platform = latest.Platform
+				merged.RemoteID = latest.RemoteID
+				merged.ArtistID = latest.ArtistID
+				rows[i] = merged
 				return rows, nil
 			}
 		}
 		return nil, errSubscriptionNotFound
 	})
+}
+
+func sharedSubscriptionArtist(tracks []playlistTrack) string {
+	artist := ""
+	for _, track := range tracks {
+		value := strings.TrimSpace(track.Artist)
+		if value == "" {
+			return ""
+		}
+		if artist == "" {
+			artist = value
+			continue
+		}
+		if !strings.EqualFold(artist, value) {
+			return ""
+		}
+	}
+	return artist
 }
 
 func (a *App) upsertStoredSubscription(row playlistSubscription) error {

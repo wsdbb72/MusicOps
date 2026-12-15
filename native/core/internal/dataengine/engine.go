@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/cockroachdb/pebble/v2"
@@ -64,9 +65,34 @@ func Open(directory string) (*Engine, error) {
 		return nil, err
 	}
 	if len(entries) != 0 {
-		data, err := os.ReadFile(filepath.Join(directory, ownerFile))
-		if err != nil || !bytes.Equal(data, []byte(owner)) {
-			return nil, ErrForeignDirectory
+		kept := make([]os.DirEntry, 0, len(entries))
+		temps := make([]os.DirEntry, 0)
+		for _, entry := range entries {
+			if isOwnEngineTemp(entry) {
+				temps = append(temps, entry)
+				continue
+			}
+			kept = append(kept, entry)
+		}
+		if len(kept) != 0 {
+			data, err := os.ReadFile(filepath.Join(directory, ownerFile))
+			if err != nil || !bytes.Equal(data, []byte(owner)) {
+				return nil, ErrForeignDirectory
+			}
+			for _, entry := range temps {
+				_ = os.Remove(filepath.Join(directory, entry.Name()))
+			}
+		} else {
+			// 首次写 owner 时进程崩溃可能只留下自身前缀的临时文件；清理后按空目录初始化，
+			// 不能把自身残留当成外来目录而永久拒绝打开。
+			for _, entry := range temps {
+				if err := os.Remove(filepath.Join(directory, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return nil, err
+				}
+			}
+			if err := writeOwner(directory); err != nil {
+				return nil, err
+			}
 		}
 	} else {
 		if err := os.MkdirAll(directory, 0700); err != nil {
@@ -103,6 +129,14 @@ func Open(directory string) (*Engine, error) {
 	return engine, nil
 }
 
+func isOwnEngineTemp(entry os.DirEntry) bool {
+	if entry == nil || !entry.Type().IsRegular() {
+		return false
+	}
+	name := entry.Name()
+	return strings.HasPrefix(name, ".musicops-engine-") && strings.HasSuffix(name, ".tmp")
+}
+
 func writeOwner(directory string) error {
 	// 通过同目录临时文件 + Sync + Rename 原子落盘 owner 标记，避免首次打开中断留下半截文件导致永久 ErrForeignDirectory。
 	file, err := os.CreateTemp(directory, ".musicops-engine-*.tmp")
@@ -131,6 +165,11 @@ func writeOwner(directory string) error {
 		return err
 	}
 	cleanup = false
+	// 目录项本身也需要落盘，否则掉电后仍可能只看到临时文件或看不到 owner。
+	if dir, openErr := os.Open(directory); openErr == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
 	return nil
 }
 

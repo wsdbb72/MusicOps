@@ -305,3 +305,24 @@ func TestStageQobuzAudioPreventsCompilationVariousArtistsOverwrite(t *testing.T)
 		t.Fatalf("compilation tags should be preserved, got aa=%q raw=%+v", tagsComp.AlbumArtist, tagsComp.Raw)
 	}
 }
+
+func TestRankQobuzTracksRejectsVersionDrift(t *testing.T) {
+	plan := SearchPlan{ExpectedTitle: "Album", ExpectedArtist: "Artist", PlaylistTrack: "Song", ExpectedDuration: 200}
+	ranked := rankQobuzTracks(plan, []qobuz.Track{
+		{ID: "live", Title: "Song", Version: "Live", Artist: "Artist", Album: "Album", Duration: 200, Streamable: true},
+		{ID: "remix", Title: "Song", Version: "Remix", Artist: "Artist", Album: "Album", Duration: 200, Streamable: true},
+		{ID: "studio", Title: "Song", Version: "", Artist: "Artist", Album: "Album", Duration: 200, Streamable: true},
+	})
+	if len(ranked) != 1 || ranked[0].ID != "studio" {
+		t.Fatalf("ranked = %+v, want only studio version", ranked)
+	}
+	// Requesting Live must match Live, not a bare/remixed track.
+	livePlan := SearchPlan{ExpectedTitle: "Album", ExpectedArtist: "Artist", PlaylistTrack: "Song (Live)", ExpectedDuration: 200}
+	liveRanked := rankQobuzTracks(livePlan, []qobuz.Track{
+		{ID: "studio", Title: "Song", Version: "", Artist: "Artist", Album: "Album", Duration: 200, Streamable: true},
+		{ID: "live", Title: "Song", Version: "Live", Artist: "Artist", Album: "Album", Duration: 200, Streamable: true},
+	})
+	if len(liveRanked) != 1 || liveRanked[0].ID != "live" {
+		t.Fatalf("liveRanked = %+v, want only live version", liveRanked)
+	}
+}

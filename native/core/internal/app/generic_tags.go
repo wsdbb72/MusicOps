@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -224,12 +225,54 @@ func lockGenericTagPath(path string) func() {
 	}
 }
 
+// genericFFmpegMetadataKey 把内部规范字段名映射为 FFmpeg 跨容器通用键，
+// 避免 ID3v2 / MP4 写入 albumartist、tracknumber、discnumber 等非标准键而丢失。
+func genericFFmpegMetadataKey(field string) string {
+	switch strings.ToUpper(strings.TrimSpace(field)) {
+	case "ALBUMARTIST", "ALBUM_ARTIST", "ALBUM ARTIST":
+		return "album_artist"
+	case "TRACKNUMBER", "TRACK":
+		return "track"
+	case "DISCNUMBER", "DISC":
+		return "disc"
+	case "DATE", "YEAR":
+		return "date"
+	default:
+		return strings.ToLower(strings.TrimSpace(field))
+	}
+}
+
+func genericFFmpegMetadataArgs(path, tempPath string, updates map[string][]string) []string {
+	args := []string{"-hide_banner", "-loglevel", "error", "-y", "-i", path, "-map", "0:a:0", "-map", "0:v?", "-map_metadata", "0", "-c", "copy"}
+	fields := make([]string, 0, len(updates))
+	for field := range updates {
+		fields = append(fields, field)
+	}
+	sort.Strings(fields)
+	for _, field := range fields {
+		values := updates[field]
+		if len(values) == 0 {
+			continue
+		}
+		key := genericFFmpegMetadataKey(field)
+		value := strings.Join(values, " / ")
+		args = append(args, "-metadata", key+"="+value)
+	}
+	if strings.EqualFold(filepath.Ext(path), ".mp3") {
+		args = append(args, "-id3v2_version", "3", "-write_id3v1", "1")
+	}
+	return append(args, tempPath)
+}
+
 func writeGenericTags(ctx context.Context, path string, updates map[string][]string) ([]string, error) {
 	if len(updates) == 0 {
 		return nil, nil
 	}
 	unlock := lockGenericTagPath(path)
 	defer unlock()
+	if err := checkNotHardlinked(path); err != nil {
+		return nil, err
+	}
 	beforeHash, err := genericAudioHash(ctx, path)
 	if err != nil {
 		return nil, err
@@ -245,19 +288,7 @@ func writeGenericTags(ctx context.Context, path string, updates map[string][]str
 		return nil, err
 	}
 	defer os.Remove(tempPath)
-	args := []string{"-hide_banner", "-loglevel", "error", "-y", "-i", path, "-map", "0:a:0", "-map", "0:v?", "-map_metadata", "0", "-c", "copy"}
-	for field, values := range updates {
-		if len(values) == 0 {
-			continue
-		}
-		key := strings.ToLower(field)
-		value := strings.Join(values, " / ")
-		args = append(args, "-metadata", key+"="+value)
-	}
-	if strings.EqualFold(ext, ".mp3") {
-		args = append(args, "-id3v2_version", "3", "-write_id3v1", "1")
-	}
-	args = append(args, tempPath)
+	args := genericFFmpegMetadataArgs(path, tempPath, updates)
 	ffmpegCtx, cancel := withDefaultFFmpegDeadline(ctx, defaultGenericFFmpegTimeout)
 	defer cancel()
 	output, err := hideChildWindow(exec.CommandContext(ffmpegCtx, "ffmpeg", args...)).CombinedOutput()
@@ -346,10 +377,14 @@ func (a *App) scrapeGenericFiles(ctx context.Context, paths []string, client *mu
 			results[path].Status, results[path].Code, results[path].Note = "skipped", "NO_TAGS", "缺艺人、专辑或曲名，且路径不足以推断"
 			continue
 		}
-		key := artistnorm.Key(info.Artist) + "\x00" + foldTagText(info.Album)
+		keyArtist := strings.TrimSpace(info.AlbumArtist)
+		if keyArtist == "" {
+			keyArtist = info.Artist
+		}
+		key := artistnorm.Key(keyArtist) + "\x00" + foldTagText(info.Album)
 		group := byAlbum[key]
 		if group == nil {
-			group = &genericScrapeGroup{artist: info.Artist, album: info.Album}
+			group = &genericScrapeGroup{artist: keyArtist, album: info.Album}
 			byAlbum[key] = group
 			groups = append(groups, group)
 		}

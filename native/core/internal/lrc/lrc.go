@@ -25,6 +25,8 @@
 package lrc
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -33,6 +35,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 // Line is one timed lyric line.
@@ -79,12 +82,32 @@ var offsetRe = regexp.MustCompile(`^(?i:offset):\s*([+-]?\d+)\s*$`)
 // Parse parses LRC text. It returns an error when the input contains no
 // valid timed line.
 func Parse(text string) (*Lyrics, error) {
+	text = strings.TrimPrefix(text, "\ufeff")
 	return parse(text)
 }
 
 // ParseBytes parses LRC text from bytes.
+// 兼容 UTF-8 BOM 与带 BOM 的 UTF-16 LE/BE（不少中文歌词站导出的 LRC 格式）。
 func ParseBytes(b []byte) (*Lyrics, error) {
-	return parse(string(b))
+	if bytes.HasPrefix(b, []byte{0xEF, 0xBB, 0xBF}) {
+		b = b[3:]
+	}
+	if len(b) >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF)) {
+		var order binary.ByteOrder = binary.LittleEndian
+		if b[0] == 0xFE {
+			order = binary.BigEndian
+		}
+		body := b[2:]
+		if len(body)%2 != 0 {
+			body = body[:len(body)-1]
+		}
+		units := make([]uint16, 0, len(body)/2)
+		for i := 0; i+1 < len(body); i += 2 {
+			units = append(units, order.Uint16(body[i:i+2]))
+		}
+		b = []byte(string(utf16.Decode(units)))
+	}
+	return parse(strings.TrimPrefix(string(b), "\ufeff"))
 }
 
 func parse(text string) (*Lyrics, error) {

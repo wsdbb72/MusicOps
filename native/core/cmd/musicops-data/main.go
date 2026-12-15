@@ -88,13 +88,17 @@ func run(engine *dataengine.Engine, token, backups string, parentPipe bool) erro
 	case <-ctx.Done():
 		// Drain accepted writes before closing the database. Do not interrupt a
 		// synced write and then claim that it was never committed.
-		if err := server.Shutdown(context.Background()); err != nil {
-			return err
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := server.Shutdown(shutdownCtx)
+		cancel()
+		if err != nil {
+			// 超过优雅关闭时限则强制断开剩余连接，避免退出流程无限挂起。
+			_ = server.Close()
 		}
-		err := <-finished
-		if err == http.ErrServerClosed {
+		serveErr := <-finished
+		if serveErr == http.ErrServerClosed {
 			return nil
 		}
-		return err
+		return serveErr
 	}
 }

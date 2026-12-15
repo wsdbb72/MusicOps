@@ -113,7 +113,7 @@ func PlexScan(ctx context.Context, baseURL, token, sectionID string) error {
 		return fmt.Errorf("musicservers: Plex section %q is not an accessible music library: %w", sectionID, ErrInvalidInput)
 	}
 	endpoint := strings.TrimRight(baseURL, "/") + "/library/sections/" + sectionID + "/refresh"
-	_, status, err := httpGet(ctx, endpoint, plexHeaders(token), 0)
+	_, status, err := httpGet(ctx, endpoint, plexHeaders(token), 1<<20)
 	if err != nil {
 		return err
 	}

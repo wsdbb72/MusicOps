@@ -14,6 +14,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/downloadpolicy"
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
+	"github.com/wsdbb72/MusicOps/native/core/internal/songversion"
 )
 
 const (
@@ -353,17 +354,9 @@ func stripNeteaseTitleQualifiers(title string) string {
 }
 
 func neteaseTitleVersionTokens(title string) map[string]struct{} {
-	normalized := foldTagText(title)
 	tokens := map[string]struct{}{}
-	for _, token := range []string{
-		"remix", "mix", "instrumental", "karaoke", "off vocal", "伴奏", "纯音乐",
-		"acoustic", "live", "现场", "cover", "翻唱", "demo", "sped", "slowed",
-		"nightcore", "extended", "radio edit", "radio version", "edit", "version",
-		"remaster", "完整版", "铃声",
-	} {
-		if strings.Contains(normalized, token) {
-			tokens[token] = struct{}{}
-		}
+	for _, token := range songversion.Tokens(foldTagText(title)) {
+		tokens[token] = struct{}{}
 	}
 	return tokens
 }

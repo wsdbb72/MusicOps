@@ -729,7 +729,7 @@ const (
 	// Presence checks may need to inspect thousands of files on a slow library
 	// disk. Immutable catalogue maps and the single-flight file verification
 	// cache are shared; only each worker's tag memo remains independent.
-	playlistPresenceWorkers       = 1
+	playlistPresenceWorkers       = 4
 	playlistPresenceFlushBatch    = 200
 	playlistPresencePause         = 2 * time.Millisecond
 	playlistSnapshotRepairLimit   = 4
@@ -1516,10 +1516,17 @@ func playlistAlbumTagMatches(expected, actual string) bool {
 	if got == want {
 		return true
 	}
-	// Some tools prepend the release artist to the album tag while the
-	// playlist carries only the release title. Artist evidence is checked
-	// separately, so a complete word-boundary suffix is safe here.
-	return strings.HasSuffix(got, " "+want)
+	// 有些工具会在专辑标签前拼上发行艺人，但直接按词后缀匹配会让
+	// "Hits" 误命中 "Greatest Hits"。只有实际标签明确以分隔符拼接时才接受后缀。
+	raw := strings.TrimSpace(actual)
+	for _, sep := range []string{" - ", " – ", " — ", " － ", " / "} {
+		if idx := strings.LastIndex(raw, sep); idx > 0 {
+			if playlistMatchKey(raw[idx+len(sep):]) == want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func playlistArtistFallbackMatches(expected, pathArtist string) bool {
@@ -2090,6 +2097,15 @@ func playlistJobReusable(stage string) bool {
 	}
 }
 
+// playlistJobTargetReusable 用于按目标 digest 定位到的既有任务：目标未变时
+// needs_review 是等待人工核对的有效任务，复用而不是反复取消重建。
+func playlistJobTargetReusable(stage string) bool {
+	if stage == "needs_review" {
+		return true
+	}
+	return playlistJobReusable(stage)
+}
+
 func playlistJobNeedsSupersede(job workflow.Job) bool {
 	return !job.CancelRequested && (job.Stage == "needs_review" || liveWorkflowStage(job.Stage))
 }
@@ -2164,6 +2180,10 @@ func (a *App) startPlaylistAlbumJobWithStatus(ctx context.Context, client *music
 		keyTitle = ""
 	}
 	parts := []string{playlistJobID, artistnorm.Key(artist), normalizeKey(album), normalizeKey(keyTitle)}
+	// 同名不同网易云专辑必须生成不同 jobKey，否则会复用另一张专辑的任务。
+	if row.NeteaseAlbumID > 0 {
+		parts = append(parts, "netease-album:"+strconv.FormatInt(row.NeteaseAlbumID, 10))
+	}
 	if neteaseOnly {
 		parts = append(parts, "netease-only")
 	}
@@ -2176,7 +2196,7 @@ func (a *App) startPlaylistAlbumJobWithStatus(ctx context.Context, client *music
 		return "", false, err
 	}
 	if existing != nil {
-		if !existing.CancelRequested && playlistJobReusable(existing.Stage) {
+		if !existing.CancelRequested && playlistJobTargetReusable(existing.Stage) {
 			return baseJobID, true, nil
 		}
 		if err := a.supersedePlaylistFamily(baseJobID); err != nil {

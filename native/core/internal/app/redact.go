@@ -11,17 +11,21 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
 )
 
-var secretValue = regexp.MustCompile(`(?i)(authkey|torrent_pass|cookie|password|usetoken)=[^&\s"']*`)
+var secretValue = regexp.MustCompile(`(?i)(authkey|torrent_pass|cookie|password|usetoken|access_token|refresh_token|id_token|api_token|token|client_secret|secret|passkey)=[^&\s"']*`)
+var bearerToken = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]+`)
 
 func scrub(value string) string {
-	return secretValue.ReplaceAllString(value, "$1=redacted")
+	value = secretValue.ReplaceAllString(value, "$1=redacted")
+	return bearerToken.ReplaceAllString(value, "$1redacted")
 }
 
 var sensitiveKeys = map[string]bool{
 	"cookie": true, "cookies": true, "password": true, "passwd": true,
 	"authkey": true, "torrent_pass": true, "passkey": true, "secret": true,
 	"api_key": true, "apikey": true, "authorization": true, "session": true,
-	"credential": true, "credentials": true,
+	"credential": true, "credentials": true, "token": true, "access_token": true,
+	"refresh_token": true, "id_token": true, "api_token": true, "client_secret": true,
+	"set-cookie": true,
 }
 
 // publicTasks is the log view. Stored messages stay intact; the response
@@ -99,32 +103,32 @@ func redactJSON(value any) any {
 }
 
 type jobView struct {
-	ExecutionState   string          `json:"execution_state,omitempty"`
-	TaskProgress     float64         `json:"task_progress,omitempty"`
-	TaskPhase        string          `json:"task_phase,omitempty"`
-	TaskMessage      string          `json:"task_message,omitempty"`
-	AIReviewEligible bool            `json:"ai_review_eligible,omitempty"`
+	ExecutionState    string          `json:"execution_state,omitempty"`
+	TaskProgress      float64         `json:"task_progress,omitempty"`
+	TaskPhase         string          `json:"task_phase,omitempty"`
+	TaskMessage       string          `json:"task_message,omitempty"`
+	AIReviewEligible  bool            `json:"ai_review_eligible,omitempty"`
 	ReviewJobIDs      []string        `json:"review_job_ids,omitempty"`
 	NeedsReviewJobIDs []string        `json:"needs_review_job_ids,omitempty"`
-	ID               string          `json:"job_id"`
-	RootID           string          `json:"root_id,omitempty"`
-	ParentID         string          `json:"parent_job_id,omitempty"`
-	Scene            string          `json:"scene"`
-	Stage            string          `json:"stage"`
-	Progress         string          `json:"progress"`
-	Headline         string          `json:"headline"`
-	Label            string          `json:"label,omitempty"`
-	Message          string          `json:"message,omitempty"`
-	ReviewKind       string          `json:"review_kind,omitempty"`
-	ErrorClass       string          `json:"error_class,omitempty"`
-	Paused           bool            `json:"paused,omitempty"`
-	CancelRequested  bool            `json:"cancel_requested,omitempty"`
-	Downloaded       bool            `json:"downloaded,omitempty"`
-	LibraryPublished bool            `json:"library_published,omitempty"`
-	Result           *jobResultView  `json:"result,omitempty"`
-	UpdatedNS        int64           `json:"updated_ns"`
-	RetryAfterNS     int64           `json:"retry_after_ns,omitempty"`
-	RootStatus       *rootStatusView `json:"root_status,omitempty"`
+	ID                string          `json:"job_id"`
+	RootID            string          `json:"root_id,omitempty"`
+	ParentID          string          `json:"parent_job_id,omitempty"`
+	Scene             string          `json:"scene"`
+	Stage             string          `json:"stage"`
+	Progress          string          `json:"progress"`
+	Headline          string          `json:"headline"`
+	Label             string          `json:"label,omitempty"`
+	Message           string          `json:"message,omitempty"`
+	ReviewKind        string          `json:"review_kind,omitempty"`
+	ErrorClass        string          `json:"error_class,omitempty"`
+	Paused            bool            `json:"paused,omitempty"`
+	CancelRequested   bool            `json:"cancel_requested,omitempty"`
+	Downloaded        bool            `json:"downloaded,omitempty"`
+	LibraryPublished  bool            `json:"library_published,omitempty"`
+	Result            *jobResultView  `json:"result,omitempty"`
+	UpdatedNS         int64           `json:"updated_ns"`
+	RetryAfterNS      int64           `json:"retry_after_ns,omitempty"`
+	RootStatus        *rootStatusView `json:"root_status,omitempty"`
 }
 
 // rootStatusView is the aggregate state of a root and every durable child.

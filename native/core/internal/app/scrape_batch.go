@@ -117,7 +117,15 @@ func (a *App) writeScrapeArtworkSidecars(path string, data scrapeArtworkData, ov
 		return false, false, data.Err
 	}
 	coverPath := strings.TrimSuffix(path, filepath.Ext(path)) + ".jpg"
-	wantLyrics := lyricsTextUsable(data.Lyrics) && (overwrite || !hasLyricsSidecar(path))
+	guard := a.guardFor(filepath.Dir(path))
+	lyricsLocked := false
+	for _, field := range guard.Fields {
+		if strings.EqualFold(strings.TrimSpace(field), "lyrics") {
+			lyricsLocked = true
+			break
+		}
+	}
+	wantLyrics := !lyricsLocked && lyricsTextUsable(data.Lyrics) && (overwrite || !hasLyricsSidecar(path))
 	wantCover := validCoverBytes(data.Cover)
 	if wantCover {
 		wantCover = overwrite || !validCoverSidecar(coverPath)
@@ -291,10 +299,14 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 			result.Status, result.Code, result.Note = "skipped", "NO_TAGS", "缺艺人、专辑或曲名，且路径不足以推断"
 			continue
 		}
-		key := artistnorm.Key(artist) + "\x00" + foldTagText(album)
+		keyArtist := strings.TrimSpace(tags.AlbumArtist)
+		if keyArtist == "" {
+			keyArtist = artist
+		}
+		key := artistnorm.Key(keyArtist) + "\x00" + foldTagText(album)
 		group := index[key]
 		if group == nil {
-			group = &scrapeAlbumGroup{artist: artist, album: album}
+			group = &scrapeAlbumGroup{artist: keyArtist, album: album}
 			index[key] = group
 			groups = append(groups, group)
 		}
@@ -470,7 +482,9 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 			// One backup covers both writes: tags first, then the embedded
 			// cover, so a failed cover leaves the original file in place.
 			backup := ""
-			if len(updates) > 0 || cover != nil && coverMode == "embedded" {
+			// 无论封面最终是否写 sidecar，内嵌封面都会改写音频容器，
+			// 因此任何会触碰音频内容的路径都必须先检查硬链接。
+			if len(updates) > 0 || cover != nil {
 				if err := checkNotHardlinked(entry.full); err != nil {
 					result.Status, result.Code, result.Note = "failed", "HARDLINK_EDIT_FORBIDDEN", "硬链接文件不能原地写标签或内嵌内容"
 					continue

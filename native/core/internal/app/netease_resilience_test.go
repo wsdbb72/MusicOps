@@ -22,8 +22,8 @@ func TestVerifiedNeteaseDurationToleratesListingDriftButRejectsPreview(t *testin
 	}{
 		{name: "small drift from verified catalog id", drift: 4500, verified: true, want: true},
 		{name: "small drift from fuzzy search is not enough", drift: 4500, verified: false, want: false},
-		{name: "thirty second preview boundary", drift: 30000, verified: true, want: true},
-		{name: "preview rejected", drift: 30001, verified: true, want: false},
+		{name: "ten second drift boundary from verified catalog id", drift: 10000, verified: true, want: true},
+		{name: "preview rejected", drift: 10001, verified: true, want: false},
 		{name: "negative drift uses magnitude", drift: -7000, verified: true, want: true},
 	}
 	for _, test := range tests {
@@ -83,7 +83,7 @@ func TestNeteaseMediaQualityLadderFallsBackPastUnavailableLossless(t *testing.T)
 	if err != nil || got == "" || kind != "mp3" {
 		t.Fatalf("url=%q type=%q levels=%v err=%v", got, kind, levels, err)
 	}
-	if len(levels) != 3 || levels[0] != "lossless" || levels[1] != "hires" || levels[2] != "exhigh" {
+	if len(levels) != 3 || levels[0] != "hires" || levels[1] != "lossless" || levels[2] != "exhigh" {
 		t.Fatalf("quality ladder unexpectedly stopped: %v", levels)
 	}
 }

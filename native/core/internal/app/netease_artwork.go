@@ -110,38 +110,54 @@ func metadataJSON(ctx context.Context, endpoint string, target any) error {
 	return json.Unmarshal(body, target)
 }
 
-func downloadBestCover(ctx context.Context, song *neteaseSong, candidates []externalCoverCandidate) ([]byte, error) {
+// matchExternalCoverCandidates 保持标题与艺人严格匹配；仅当双方时长都已知时才按时长过滤。
+// 未知时长（<=0）不再被当作不匹配拒绝，避免跨平台封面回退永远为空。
+func matchExternalCoverCandidates(song *neteaseSong, candidates []externalCoverCandidate) []externalCoverCandidate {
+	if song == nil {
+		return nil
+	}
 	type scored struct {
-		candidate externalCoverCandidate
-		delta     int64
-		artist    bool
+		candidate     externalCoverCandidate
+		delta         int64
+		durationKnown bool
 	}
 	matches := make([]scored, 0, len(candidates))
 	for _, candidate := range candidates {
 		if candidate.URL == "" || !coverTitleEquivalent(song.Name, candidate.Title) {
 			continue
 		}
+		if !playlistArtistsOverlap(song.Artists, splitPlaylistArtists(candidate.Artist)) {
+			continue
+		}
 		delta := int64(1 << 60)
-		if song.DurationMS > 0 && candidate.DurationMS > 0 {
+		durationKnown := song.DurationMS > 0 && candidate.DurationMS > 0
+		if durationKnown {
 			delta = candidate.DurationMS - int64(song.DurationMS)
 			if delta < 0 {
 				delta = -delta
 			}
+			if delta > 5000 {
+				continue
+			}
 		}
-		artist := playlistArtistsOverlap(song.Artists, splitPlaylistArtists(candidate.Artist))
-		if !artist || delta > 5000 {
-			continue
-		}
-		matches = append(matches, scored{candidate: candidate, delta: delta, artist: artist})
+		matches = append(matches, scored{candidate: candidate, delta: delta, durationKnown: durationKnown})
 	}
 	sort.SliceStable(matches, func(i, j int) bool {
-		if matches[i].artist != matches[j].artist {
-			return matches[i].artist
+		if matches[i].durationKnown != matches[j].durationKnown {
+			return matches[i].durationKnown
 		}
 		return matches[i].delta < matches[j].delta
 	})
+	out := make([]externalCoverCandidate, 0, len(matches))
 	for _, match := range matches {
-		cover, err := downloadExternalCover(ctx, match.candidate.URL)
+		out = append(out, match.candidate)
+	}
+	return out
+}
+
+func downloadBestCover(ctx context.Context, song *neteaseSong, candidates []externalCoverCandidate) ([]byte, error) {
+	for _, candidate := range matchExternalCoverCandidates(song, candidates) {
+		cover, err := downloadExternalCover(ctx, candidate.URL)
 		if err == nil {
 			return cover, nil
 		}

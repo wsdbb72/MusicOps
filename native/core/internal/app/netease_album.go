@@ -93,8 +93,22 @@ func decodeNeteaseAlbum(raw []byte, anchor *neteaseSong) ([]neteaseSong, error) 
 		}
 		out = append(out, neteaseSong{ID: row.ID, Name: row.Name, Artists: credited, Album: data.Album.Name, AlbumID: data.Album.ID, DurationMS: duration, TrackNumber: row.No, PublishTime: data.Album.PublishTime, CoverURL: data.Album.PicURL, CatalogVerified: true})
 	}
-	if !found {
+	if !found && anchor.ID > 0 {
 		return nil, errors.New("网易云专辑清单没有包含匹配的目标曲目")
+	}
+	if anchor.ID == 0 {
+		if len(out) == 0 {
+			return nil, errors.New("网易云专辑清单为空")
+		}
+		if strings.TrimSpace(anchor.Name) == "" {
+			anchor.Name = out[0].Name
+		}
+		if len(anchor.Artists) == 0 {
+			anchor.Artists = append([]string(nil), out[0].Artists...)
+		}
+		if anchor.DurationMS == 0 {
+			anchor.DurationMS = out[0].DurationMS
+		}
 	}
 	return out, nil
 }
@@ -466,6 +480,11 @@ func (a *App) acquireNeteaseAlbum(ctx context.Context, execution *scheduler.Exec
 	var err error
 	if plan.NeteaseSongID > 0 {
 		anchor = &neteaseSong{ID: plan.NeteaseSongID, AlbumID: plan.NeteaseAlbumID, Name: plan.PlaylistTrack, Album: plan.ExpectedTitle, Artists: splitPlaylistArtists(plan.ExpectedArtist), CatalogVerified: true}
+	} else if plan.NeteaseAlbumID > 0 && strings.TrimSpace(plan.ExpectedTitle) != "" {
+		// Album-only NetEase jobs (multi-track subscriptions) carry the album id
+		// but no song id; use the album id directly instead of searching the
+		// album title as if it were a song.
+		anchor = &neteaseSong{ID: 0, AlbumID: plan.NeteaseAlbumID, Name: plan.PlaylistTrack, Album: plan.ExpectedTitle, Artists: splitPlaylistArtists(plan.ExpectedArtist)}
 	} else {
 		anchor, err = a.neteaseSearchSong(ctx, plan)
 	}
@@ -518,8 +537,13 @@ func (a *App) acquireNeteaseAlbum(ctx context.Context, execution *scheduler.Exec
 			return scheduler.Outcome{}, err
 		}
 		song := &tracks[index]
-		if plan.NeteaseTrackOnly && song.ID != anchor.ID {
-			continue
+		if plan.NeteaseTrackOnly {
+			if anchor.ID > 0 && song.ID != anchor.ID {
+				continue
+			}
+			if anchor.ID == 0 && strings.TrimSpace(plan.PlaylistTrack) != "" && normalizeKey(song.Name) != normalizeKey(plan.PlaylistTrack) {
+				continue
+			}
 		}
 		if err := execution.Checkpoint(ctx, "netease_album", float64(processed)*100/float64(len(order)), song.Name); err != nil {
 			return scheduler.Outcome{}, err

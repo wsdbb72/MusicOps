@@ -111,3 +111,39 @@ func TestNeteaseAlternateRateLimitRemainsRetryable(t *testing.T) {
 		t.Fatalf("handled=%v path=%q class=%q note=%q", handled, path, class, note)
 	}
 }
+
+func TestNeteaseSearchWithDurableIDRejectsOtherVersion(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	saveNeteaseTestCookie(t, application)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":200,"result":{"songs":[{"id":999,"name":"Song","duration":200000,"album":{"id":9,"name":"Album"},"artists":[{"name":"Artist"}]}]}}`))
+	}))
+	defer server.Close()
+	application.neteaseBases = map[string]string{"api": server.URL}
+	song, err := application.neteaseSearchSong(context.Background(), SearchPlan{
+		ExpectedTitle: "Album", ExpectedArtist: "Artist", PlaylistTrack: "Song", NeteaseSongID: 123,
+	})
+	if err != nil || song != nil {
+		t.Fatalf("a different song id must not replace the durable id: song=%+v err=%v", song, err)
+	}
+}
+
+func TestNeteaseSearchWithoutPlaylistTrackRanksByExpectedDuration(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	saveNeteaseTestCookie(t, application)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":200,"result":{"songs":[{"id":1,"name":"Song","duration":200000,"album":{"id":9,"name":"Album"},"artists":[{"name":"Artist"}]},{"id":2,"name":"Song","duration":250000,"album":{"id":9,"name":"Album"},"artists":[{"name":"Artist"}]}]}}`))
+	}))
+	defer server.Close()
+	application.neteaseBases = map[string]string{"api": server.URL}
+	song, err := application.neteaseSearchSong(context.Background(), SearchPlan{
+		ExpectedTitle: "Song", ExpectedArtist: "Artist", ExpectedDuration: 250,
+	})
+	if err != nil || song == nil || song.ID != 2 {
+		t.Fatalf("expected duration-ranked match id=2, got song=%+v err=%v", song, err)
+	}
+}

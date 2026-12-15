@@ -185,7 +185,8 @@ func (a *App) qobuzDirectDownloadHandler(w http.ResponseWriter, r *http.Request)
 		var picked *qobuz.Track
 		if len(ranked) > 0 {
 			picked = &ranked[0]
-		} else {
+		} else if params.Artist == "" && params.Title == "" {
+			// 仅泛化关键词查询才退回首个可用结果；显式指定歌手/标题时必须命中核实后的候选。
 			for i := range tracks {
 				if tracks[i].Streamable && strings.TrimSpace(tracks[i].ID) != "" {
 					picked = &tracks[i]

@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
+	"github.com/wsdbb72/MusicOps/native/core/internal/songversion"
 )
 
 // TrackerSites is the only legal search set. Order here is the canonical
@@ -594,7 +595,30 @@ func titlesConflict(observed, expected string) bool {
 			return true
 		}
 	}
+	// 双向比对统一的版本限定词（acoustic/伴奏/cover/sped up/0.8x 等），
+	// 避免期望为 Live/伴奏 时误命中录音室版。remaster 与其他位置一致不参与区分。
+	observedTokens := versionTokenSet(observed)
+	expectedTokens := versionTokenSet(expected)
+	if len(observedTokens) != len(expectedTokens) {
+		return true
+	}
+	for token := range observedTokens {
+		if !expectedTokens[token] {
+			return true
+		}
+	}
 	return false
+}
+
+func versionTokenSet(title string) map[string]bool {
+	set := map[string]bool{}
+	for _, token := range songversion.Tokens(title) {
+		if token == "remaster" {
+			continue
+		}
+		set[token] = true
+	}
+	return set
 }
 
 func knownScene(scene string) bool {

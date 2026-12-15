@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
+	"github.com/wsdbb72/MusicOps/native/core/internal/songversion"
 	"github.com/wsdbb72/MusicOps/native/core/internal/textnorm"
 )
 
@@ -199,11 +200,26 @@ func creditAliasMatches(expected, observed string) bool {
 
 func editionKey(title, edition string) string {
 	text := fold(title + " " + edition)
+	seen := map[string]bool{}
 	var names []string
+	add := func(name string) {
+		if name != "" && !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
 	for _, item := range editionPatterns {
 		if item.expr.MatchString(text) {
-			names = append(names, item.name)
+			add(item.name)
 		}
+	}
+	// 统一复用 songversion 的词边界版本词规则（acoustic/伴奏/cover/sped up/0.8x 等），
+	// 但 remaster 历史语义是与录音室版等价，因此不参与 review 区分。
+	for _, token := range songversion.Tokens(text) {
+		if token == "remaster" {
+			continue
+		}
+		add(token)
 	}
 	sort.Strings(names)
 	return strings.Join(names, "+")

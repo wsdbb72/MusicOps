@@ -893,11 +893,15 @@ func scanAutomationFile(ctx context.Context, input libraryAutomationScanInput) l
 			// a .flac extension so they enter the lossless upgrade pool cleanly
 			// instead of failing every automation pass.
 			if genericInfo, probeErr := probeGenericAudio(ctx, input.path); probeErr == nil && genericInfo.Codec != "" {
-				entry.NeedsCatalog = maintenanceNeedsGenericTags(genericInfo)
+				entry.NeedsCatalog = true
 				entry.NeedsArtwork = maintenanceMissingSidecars(input.path)
 				entry.Codec = "flac-lossy"
 				if isLossyUpgradeSource(genericInfo.Codec) {
 					entry.Codec = genericInfo.Codec
+				} else if strings.EqualFold(genericInfo.Codec, "flac") {
+					// 仅为标签非 UTF-8 导致 strict FLAC 解析失败时，音频本体仍是
+					// 无损 FLAC，不能降级标记为 flac-lossy。
+					entry.Codec = "flac"
 				}
 				entry.Duration = genericInfo.Duration
 				entry.Artist = genericInfo.Artist
@@ -1622,7 +1626,11 @@ func (a *App) runScrapeBatch(ctx context.Context, paths []string, withArtwork bo
 		Failed        int `json:"failed"`
 		LyricsWritten int `json:"lyrics_written"`
 		CoverWritten  int `json:"cover_written"`
-		Items         []struct {
+		Files         []struct {
+			Path   string `json:"path"`
+			Status string `json:"status"`
+		} `json:"files"`
+		Items []struct {
 			Path string `json:"path"`
 			OK   bool   `json:"ok"`
 		} `json:"items"`
@@ -1631,14 +1639,30 @@ func (a *App) runScrapeBatch(ctx context.Context, paths []string, withArtwork bo
 		return automationScrapeCounts{}, err
 	}
 	failedPaths := []string{}
+	seenFailed := map[string]bool{}
+	addFailed := func(path string) {
+		path = strings.TrimSpace(path)
+		if path == "" || seenFailed[path] {
+			return
+		}
+		seenFailed[path] = true
+		failedPaths = append(failedPaths, path)
+	}
+	for _, file := range decoded.Files {
+		if strings.EqualFold(strings.TrimSpace(file.Status), "failed") {
+			addFailed(file.Path)
+		}
+	}
 	for _, item := range decoded.Items {
-		if !item.OK && strings.TrimSpace(item.Path) != "" {
-			failedPaths = append(failedPaths, item.Path)
+		if !item.OK {
+			addFailed(item.Path)
 		}
 	}
 	if decoded.Failed > 0 && len(failedPaths) == 0 {
 		// 若响应未逐条列出失败路径，保守释放整批占位以免失败文件被 24 小时静默跳过。
-		failedPaths = append(failedPaths, paths...)
+		for _, path := range paths {
+			addFailed(path)
+		}
 	}
 	return automationScrapeCounts{
 		Written: decoded.Written, Failed: decoded.Failed,
@@ -1876,17 +1900,31 @@ func (a *App) writeAutomationArtworkMode(ctx context.Context, path string, overw
 	if err != nil {
 		return false, err
 	}
+	guard := a.guardFor(filepath.Dir(path))
+	lyricsLocked := false
+	for _, field := range guard.Fields {
+		if strings.EqualFold(strings.TrimSpace(field), "lyrics") {
+			lyricsLocked = true
+			break
+		}
+	}
 	request, cancel := context.WithTimeout(ctx, 20*time.Second)
 	lyrics, cover, fetchErr := a.fetchArtworkContext(request, "", "", artist, album, title)
 	cancel()
 	if fetchErr != nil {
 		return false, fetchErr
 	}
-	wroteLyrics, wroteCover, writeErr := a.writeScrapeArtworkSidecars(path, scrapeArtworkData{Lyrics: lyrics, Cover: cover}, overwrite)
+	if lyricsLocked {
+		lyrics = ""
+	}
+	// 自动维护只补缺或修复损坏的歌词封面；周期刷新不能覆盖用户已有的可用文件。
+	// overwrite 仍保留在签名中以兼容调用方，但自动路径不再无条件替换有效内容。
+	_ = overwrite
+	wroteLyrics, wroteCover, writeErr := a.writeScrapeArtworkSidecars(path, scrapeArtworkData{Lyrics: lyrics, Cover: cover}, false)
 	if writeErr != nil {
 		return false, writeErr
 	}
-	embeddedCover, embedErr := a.embedAutomationFLACCover(path, cover, overwrite)
+	embeddedCover, embedErr := a.embedAutomationFLACCover(path, cover, false)
 	if embedErr != nil {
 		return wroteLyrics || wroteCover, embedErr
 	}
@@ -1904,12 +1942,13 @@ func (a *App) embedAutomationFLACCover(path string, cover []byte, overwrite bool
 	if err != nil || tags == nil {
 		return false, nil
 	}
-	if tags.HasFrontCover && !overwrite {
-		return false, nil
-	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return false, err
+	}
+	// 只补缺或修复无法解码的坏封面；已有可用封面不因周期刷新被替换。
+	if existing := flactags.FrontCover(raw); validCoverBytes(existing) {
+		return false, nil
 	}
 	embedded, err := flactags.EmbedFrontCover(raw, cover)
 	if err != nil {

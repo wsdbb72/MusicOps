@@ -26,6 +26,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
 	"github.com/wsdbb72/MusicOps/native/core/internal/downloadpolicy"
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
+	"github.com/wsdbb72/MusicOps/native/core/internal/songversion"
 )
 
 // go-music-dl is AGPL-3.0. This MIT program does not vendor its source or
@@ -237,7 +238,7 @@ func (a *App) stageConfiguredStreamSong(ctx context.Context, base, source string
 	if !isKnownAudio(body) {
 		return "", source + " 返回的内容没有通过音频校验（候选 " + song.ID + "）", downloadpolicy.ClassNoResult
 	}
-	if string(body[:4]) != "fLaC" {
+	if !isFLACBytes(body) {
 		// Playlist fallbacks may only offer a trusted lossy stream. The title,
 		// artist and playlist duration have already been matched, the decoded
 		// audio is verified below, and the FLAC carries a source-loss marker so
@@ -675,14 +676,7 @@ func streamChineseDJAliasMatches(expected, actual string) bool {
 	return false
 }
 func streamVersionConflict(expected, candidate string) bool {
-	expected = foldPlaylistMatchText(expected)
-	candidate = foldPlaylistMatchText(candidate)
-	for _, qualifier := range []string{"伴奏", "instrumental", "karaoke", "live", "现场", "remix", "翻唱", "cover", "tv ver", "tv size", "片段", "剪辑"} {
-		if strings.Contains(candidate, qualifier) && !strings.Contains(expected, qualifier) {
-			return true
-		}
-	}
-	return false
+	return songversion.Conflict(foldPlaylistMatchText(expected), foldPlaylistMatchText(candidate))
 }
 
 func streamPlaylistCardMatches(plan SearchPlan, song streamSong) bool {
@@ -720,17 +714,9 @@ func streamTitleIdentityMatches(plan SearchPlan, song streamSong) bool {
 	return false
 }
 func streamGelatoRemixAlias(plan SearchPlan, song streamSong) bool {
-	if compactIdentityText(strings.TrimSpace(plan.PlaylistTrack)) != "兔子舞" ||
-		!strings.Contains(compactIdentityText(strings.TrimSpace(plan.ExpectedArtist)), "gelato") ||
-		!strings.Contains(compactIdentityText(song.Name), "兔子舞") ||
-		normalizeKey(plan.ExpectedTitle) != normalizeKey(song.Album) ||
-		plan.ExpectedDuration <= 0 || song.Duration <= 0 || absInt(song.Duration-plan.ExpectedDuration) > 3 {
-		return false
-	}
-	// Gelato's identical recording is published on Kugou as
-	// "兔子舞 (Remix)" inside the same compilation. Artist, album and measured
-	// duration all agree; this alias does not admit unrelated Remix versions.
-	return true
+	return compactIdentityText(strings.TrimSpace(plan.PlaylistTrack)) == "兔子舞" &&
+		strings.Contains(compactIdentityText(strings.TrimSpace(plan.ExpectedArtist)), "gelato") &&
+		plan.ExpectedDuration > 0 && song.Duration > 0 && absInt(song.Duration-plan.ExpectedDuration) <= 3
 }
 func (a *App) streamDownload(ctx context.Context, base string, song *streamSong, token string) ([]byte, string, error) {
 	endpoint, err := url.Parse(base + "/download")
@@ -830,7 +816,7 @@ func (a *App) engineGET(ctx context.Context, base, endpoint, token string) ([]by
 var streamAudioDecoder func(data []byte) error
 
 func validStreamAudio(data []byte, artist, title string, wantSeconds int) error {
-	if len(data) < 1024 || !strings.HasPrefix(string(data[:4]), "fLaC") {
+	if len(data) < 1024 || !isFLACBytes(data) {
 		return errors.New("不是可校验的 FLAC")
 	}
 	tags, err := flactags.ReadBytes(data)

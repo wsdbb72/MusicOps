@@ -106,11 +106,6 @@ func rankQobuzTracks(plan SearchPlan, tracks []qobuz.Track) []qobuz.Track {
 			Duration: tr.Duration,
 		}
 		score, ok := streamCandidateScore(plan, card)
-		if !ok && tr.Version != "" {
-			// Also check bare Title if Version qualifier was harmless.
-			card.Name = tr.Title
-			score, ok = streamCandidateScore(plan, card)
-		}
 		if !ok {
 			continue
 		}
@@ -133,11 +128,23 @@ func rankQobuzTracks(plan SearchPlan, tracks []qobuz.Track) []qobuz.Track {
 	return out
 }
 
-func qobuzUpgradeAdmits(plan SearchPlan, fileRes qobuz.FileURLResult) bool {
-	if plan.Scene != "upgrade" || len(plan.LibraryTracks) == 0 {
-		return true
+func localFLACMarkedLossy(path string) bool {
+	if path == "" {
+		return false
 	}
-	local := plan.LibraryTracks[0]
+	tags, err := flactags.ReadMetadata(path)
+	if err != nil || tags == nil {
+		return false
+	}
+	for _, c := range tags.Raw["COMMENT"] {
+		if strings.Contains(strings.ToLower(c), "lossy") {
+			return true
+		}
+	}
+	return false
+}
+
+func qobuzTrackUpgradeAdmits(local localWorkflowTrack, fileRes qobuz.FileURLResult) bool {
 	codec := strings.ToLower(strings.TrimSpace(local.Codec))
 	if codec == "" {
 		codec = strings.ToLower(strings.TrimPrefix(filepath.Ext(local.Path), "."))
@@ -149,23 +156,32 @@ func qobuzUpgradeAdmits(plan SearchPlan, fileRes qobuz.FileURLResult) bool {
 	// If the local file is already FLAC, upgrade only when it was transcoded
 	// from a lossy source (marked in COMMENT) or when Qobuz delivers strictly
 	// higher bit depth (e.g. 24-bit Hi-Res over a 16-bit local FLAC).
+	if local.Path != "" && localFLACMarkedLossy(local.Path) {
+		return true
+	}
 	localBits := 0
 	if local.Path != "" {
 		if tags, err := readFLACTagsPrefix(local.Path); err == nil && tags != nil {
 			localBits = int(tags.StreamInfo.BitsPerSample)
-		}
-		if tags, err := flactags.ReadMetadata(local.Path); err == nil && tags != nil {
-			for _, c := range tags.Raw["COMMENT"] {
-				if strings.Contains(strings.ToLower(c), "lossy") {
-					return true
-				}
-			}
 		}
 	}
 	if localBits > 0 {
 		return fileRes.BitDepth > localBits
 	}
 	return fileRes.BitDepth >= 24
+}
+
+func qobuzUpgradeAdmits(plan SearchPlan, fileRes qobuz.FileURLResult) bool {
+	if plan.Scene != "upgrade" || len(plan.LibraryTracks) == 0 {
+		return true
+	}
+	// 专辑升级要求每首本地曲目都满足升级条件，避免用同规格/低规格整专替换。
+	for _, local := range plan.LibraryTracks {
+		if !qobuzTrackUpgradeAdmits(local, fileRes) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *App) qobuzUpgradeAdmitsWithSettings(plan SearchPlan, fileRes qobuz.FileURLResult) bool {
@@ -175,23 +191,18 @@ func (a *App) qobuzUpgradeAdmitsWithSettings(plan SearchPlan, fileRes qobuz.File
 	if plan.Scene != "upgrade" || len(plan.LibraryTracks) == 0 {
 		return true
 	}
-	local := plan.LibraryTracks[0]
-	codec := strings.ToLower(strings.TrimSpace(local.Codec))
-	if codec == "" {
-		codec = strings.ToLower(strings.TrimPrefix(filepath.Ext(local.Path), "."))
-	}
-	if codec == "flac" {
-		if settings, err := a.loadLibraryAutomationSettings(); err == nil && !settings.upgradeHiResEnabled() {
+	settings, settingsErr := a.loadLibraryAutomationSettings()
+	hiResEnabled := settingsErr != nil || settings.upgradeHiResEnabled()
+	for _, local := range plan.LibraryTracks {
+		codec := strings.ToLower(strings.TrimSpace(local.Codec))
+		if codec == "" {
+			codec = strings.ToLower(strings.TrimPrefix(filepath.Ext(local.Path), "."))
+		}
+		if codec != "flac" || localFLACMarkedLossy(local.Path) {
+			continue
+		}
+		if !hiResEnabled {
 			// User configured "lossy/fake-lossless only": skip 16-bit -> 24-bit upgrade.
-			if local.Path != "" {
-				if tags, err := flactags.ReadMetadata(local.Path); err == nil && tags != nil {
-					for _, c := range tags.Raw["COMMENT"] {
-						if strings.Contains(strings.ToLower(c), "lossy") {
-							return true
-						}
-					}
-				}
-			}
 			return false
 		}
 	}

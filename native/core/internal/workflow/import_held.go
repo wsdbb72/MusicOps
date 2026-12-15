@@ -95,6 +95,7 @@ func (r *Repository) RemoveHeld(id string) error {
 		[]dataengine.Mutation{
 			{Key: jobKey(id), Delete: true},
 			{Key: rootIndex(job.RootID, job.ID), Delete: true},
+			{Key: reviewIndex(job.RootID, job.ID), Delete: true},
 		},
 	)
 	if err != nil {

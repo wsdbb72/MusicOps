@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
@@ -19,9 +20,14 @@ import (
 var errRetry = errors.New("reread workflow before commit")
 
 type Repository struct {
-	engine *dataengine.Engine
-	tasks  *taskrepo.Repository
+	engine   *dataengine.Engine
+	tasks    *taskrepo.Repository
+	reviewMu sync.Mutex
 }
+
+const reviewIndexVersion = "v1"
+
+var reviewIndexReadyKey = []byte("workflow-review-index/ready")
 
 func New(engine *dataengine.Engine, tasks *taskrepo.Repository) *Repository {
 	if engine == nil || tasks == nil {
@@ -1175,6 +1181,93 @@ func (r *Repository) List(after []byte, limit int) (JobPage, error) {
 // ListCursor resumes a root-index listing immediately after job.
 func ListCursor(job Job) []byte {
 	return rootIndex(job.RootID, job.ID)
+}
+
+// ensureReviewIndex backfills the needs_review secondary index once for stores
+// written before the index existed. All later stage transitions keep the index
+// in sync atomically through putJob / RemoveHeld.
+func (r *Repository) ensureReviewIndex() error {
+	r.reviewMu.Lock()
+	defer r.reviewMu.Unlock()
+	var ready bool
+	if err := r.engine.View(func(v *dataengine.View) error {
+		raw, found, err := v.Get(reviewIndexReadyKey)
+		ready = err == nil && found && string(raw) == reviewIndexVersion
+		return err
+	}); err != nil || ready {
+		return err
+	}
+	var after []byte
+	for {
+		var writes []dataengine.Mutation
+		var next []byte
+		err := r.engine.View(func(v *dataengine.View) error {
+			page, err := v.Scan([]byte("workflow-root/"), after, 200)
+			if err != nil {
+				return err
+			}
+			for _, item := range page.Items {
+				var job Job
+				if json.Unmarshal(item.Value, &job) != nil || !validJob(job) {
+					return ErrIntegrity
+				}
+				if job.Stage == "needs_review" {
+					writes = append(writes, dataengine.Mutation{Key: reviewIndex(job.RootID, job.ID), Value: item.Value})
+				}
+			}
+			next = append([]byte(nil), page.Next...)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if len(writes) > 0 {
+			if _, err := r.engine.CompareAndSwap(nil, writes); err != nil {
+				return err
+			}
+		}
+		if len(next) == 0 {
+			break
+		}
+		after = next
+	}
+	_, err := r.engine.CompareAndSwap(
+		[]dataengine.Condition{{Key: reviewIndexReadyKey, Absent: true}},
+		[]dataengine.Mutation{{Key: reviewIndexReadyKey, Value: []byte(reviewIndexVersion)}},
+	)
+	return err
+}
+
+// ListReview reads only the needs_review secondary index instead of scanning
+// every historical root job on each review-list poll.
+func (r *Repository) ListReview(after []byte, limit int) (JobPage, error) {
+	if r == nil || r.engine == nil || limit < 1 || limit > 200 {
+		return JobPage{}, dataengine.ErrInvalidRequest
+	}
+	if err := r.ensureReviewIndex(); err != nil {
+		return JobPage{}, err
+	}
+	prefix := []byte("workflow-review/")
+	page := JobPage{Jobs: []Job{}}
+	err := r.engine.View(func(v *dataengine.View) error {
+		scanned, err := v.Scan(prefix, after, limit)
+		if err != nil {
+			return err
+		}
+		page.Next = scanned.Next
+		for _, item := range scanned.Items {
+			var job Job
+			if json.Unmarshal(item.Value, &job) != nil || !validJob(job) {
+				return ErrIntegrity
+			}
+			if job.Stage != "needs_review" {
+				return ErrIntegrity
+			}
+			page.Jobs = append(page.Jobs, job)
+		}
+		return nil
+	})
+	return page, err
 }
 
 // Family reads every job that belongs to one root, including the root itself.

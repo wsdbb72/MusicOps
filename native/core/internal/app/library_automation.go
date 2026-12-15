@@ -1988,18 +1988,112 @@ func (a *App) writeAutomationArtworkMode(ctx context.Context, path string, overw
 	// 自动维护只补缺或修复损坏的歌词封面；周期刷新不能覆盖用户已有的可用文件。
 	// overwrite 仍保留在签名中以兼容调用方，但自动路径不再无条件替换有效内容。
 	_ = overwrite
-	wroteLyrics, wroteCover, writeErr := a.writeScrapeArtworkSidecars(path, scrapeArtworkData{Lyrics: lyrics, Cover: cover}, false)
-	if writeErr != nil {
-		return false, writeErr
+	settings, settingsErr := a.loadLyricsSettings()
+	if settingsErr != nil {
+		settings = defaultLyricsSettings()
 	}
-	embeddedCover, embedErr := a.embedAutomationFLACCover(path, cover, false)
-	if embedErr != nil {
-		return wroteLyrics || wroteCover, embedErr
+	mode := coverWriteMode("", settings)
+	dir := filepath.Dir(path)
+	coverPath := strings.TrimSuffix(path, filepath.Ext(path)) + ".jpg"
+	coverValid := validCoverBytes(cover)
+	wantLyrics := !lyricsLocked && lyricsTextUsable(lyrics) && !hasLyricsSidecar(path)
+	wantCoverSidecar := coverValid && mode == "sidecar" && !validCoverSidecar(coverPath) && !folderHasValidCover(dir)
+	wantEmbed := coverValid && strings.EqualFold(filepath.Ext(path), ".flac")
+	removeCoverSidecar := false
+	if coverValid && mode == "embedded" {
+		if info, statErr := os.Stat(coverPath); statErr == nil && info.Mode().IsRegular() {
+			removeCoverSidecar = true
+		}
 	}
-	return wroteLyrics || wroteCover || embeddedCover, nil
+	if !wantLyrics && !wantCoverSidecar && !wantEmbed && !removeCoverSidecar {
+		return false, nil
+	}
+
+	sidecarPaths := []string{}
+	if wantLyrics {
+		sidecarPaths = append(sidecarPaths, lyricsSidecarPath(path), path+".lrc")
+	}
+	if wantCoverSidecar || removeCoverSidecar {
+		sidecarPaths = append(sidecarPaths, coverPath)
+	}
+	sidecars, snapshotErr := snapshotFiles(sidecarPaths...)
+	if snapshotErr != nil {
+		return false, snapshotErr
+	}
+	discardSnapshots := func() { _ = commitFileSnapshots(sidecars) }
+	backup := ""
+	if wantEmbed {
+		backup, err = backupFile(path)
+		if err != nil {
+			discardSnapshots()
+			return false, err
+		}
+	}
+	audioChanged := false
+	rollback := func(cause error) (bool, error) {
+		result := cause
+		if audioChanged && backup != "" {
+			if _, restoreErr := restoreBackupOnFailure(path, backup, cause); restoreErr != nil {
+				result = errors.Join(result, restoreErr)
+			} else {
+				backup = ""
+			}
+		} else if backup != "" {
+			_ = os.Remove(backup)
+			backup = ""
+		}
+		if sidecarErr := restoreFileSnapshots(sidecars); sidecarErr != nil {
+			result = errors.Join(result, sidecarErr)
+		}
+		return false, result
+	}
+
+	wroteLyrics, wroteCoverSidecar, wroteCoverRemoved, embeddedCover := false, false, false, false
+	if wantLyrics {
+		if err := writeLyricsSidecar(path, lyrics); err != nil {
+			return rollback(err)
+		}
+		wroteLyrics = true
+	}
+	if wantCoverSidecar {
+		if err := writeAutomationSidecar(coverPath, cover); err != nil {
+			return rollback(err)
+		}
+		wroteCoverSidecar = true
+	}
+	if wantEmbed {
+		changed, embedErr := automationEmbedCover(path, cover)
+		if embedErr != nil {
+			return rollback(embedErr)
+		}
+		embeddedCover = changed
+		audioChanged = changed
+	}
+	if removeCoverSidecar {
+		if err := os.Remove(coverPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return rollback(err)
+		}
+		wroteCoverRemoved = true
+	}
+	wrote := wroteLyrics || wroteCoverSidecar || wroteCoverRemoved || embeddedCover
+	if wrote {
+		if err := a.refreshPublishedDigests(path); err != nil {
+			return rollback(err)
+		}
+	}
+	if backup != "" {
+		_ = os.Remove(backup)
+	}
+	discardSnapshots()
+	return wrote, nil
 }
 
-func (a *App) embedAutomationFLACCover(path string, cover []byte, overwrite bool) (bool, error) {
+// automationEmbedCover 允许回归测试注入内嵌失败；生产使用真实 FLAC 原子嵌入。
+var automationEmbedCover = embedAutomationFLACCoverBytes
+
+// embedAutomationFLACCoverBytes 仅将缺封面/坏封面的 FLAC 嵌入前封面并原子替换，
+// 不单独刷新发布摘要；由调用方在外层事务里统一刷新与回滚。
+func embedAutomationFLACCoverBytes(path string, cover []byte) (bool, error) {
 	if !validCoverBytes(cover) || !strings.EqualFold(filepath.Ext(path), ".flac") {
 		return false, nil
 	}
@@ -2027,6 +2121,14 @@ func (a *App) embedAutomationFLACCover(path string, cover []byte, overwrite bool
 	}
 	if err := replaceFileAtomically(path, embedded, 0); err != nil {
 		return false, err
+	}
+	return true, nil
+}
+
+func (a *App) embedAutomationFLACCover(path string, cover []byte, overwrite bool) (bool, error) {
+	changed, err := embedAutomationFLACCoverBytes(path, cover)
+	if err != nil || !changed {
+		return changed, err
 	}
 	if err := a.refreshPublishedDigests(path); err != nil {
 		return true, err

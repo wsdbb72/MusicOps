@@ -1,3 +1,15 @@
+MusicOps 1.0.85
+
+- **修复 #26 全部残余与回归**：
+  - 流媒体 FLAC 全帧解码校验在找不到 `ffmpeg` 时改为 fail-closed（拒绝未校验音频入库），不再静默返回成功。
+  - 自动维护遵守歌词/封面的 `embedded` / `sidecar` 写入模式：`embedded` 只内嵌封面并清理同名 jpg；自动维护写 sidecar、内嵌封面与刷新摘要合并为事务，失败按序回滚并恢复原音频/sidecar。
+  - 失败下载人工重试的幂等请求 ID 改走有界生成器，长任务 ID 不再触发 `INVALID_REQUEST`。
+  - 发行路径二级索引在 `Relocate`、`indexRecordAt` 替换与 `pruneMissingIndexed` 清理时同步删除旧路径索引，避免陈旧行残留。
+  - 元数据补齐分离内嵌歌词与 sidecar 条件：已有可读 `.lrc` 在未勾选覆盖时不再被目录歌词替换，只补缺失副本，并保留损坏占位 sidecar 的修复能力。
+  - 冒烟门禁显式校验 `jobs` / `count` / `receipts` 字段存在与类型，并重算转码输出文件 SHA-256 与回执摘要比对。
+  - 工作流新增 `needs_review` 二级索引（含旧库一次性回填与原子维护），待审核列表改为仅扫描待审核索引，不再全量扫描历史任务。
+- **tgbot #6 配合修复**（musicops-tgbot）：网易云歌手链接单次入库规范化为站点歌手 ID 作为 `subject_id`；每日推荐只认领带 `[MusicOps Daily]` 注释或已登记的受管歌单；iTunes 目录分页移除 5 页硬上限并输出 `truncated`/`reason`；catalog-map 索引标明完整性并在未命中或投影不完整时回退 `search3`；`nav_db` 查不到或过滤歌单时回退 HTTP 校验。
+
 MusicOps 1.0.84
 
 - **自动维护与刮削识别目录级封面**（`internal/app/library_automation.go` / `scrape_batch.go`）：新增 `automationCoverCache` 与 `folderHasValidCover`，识别目录级 `cover/folder/front.(jpg|jpeg|png)` 封面（与 Navidrome / Plex / Roon 的目录封面规则一致）。已有目录封面的专辑不再被判为缺封面并在自动维护中重复刮削，刮削写 sidecar 时也不再覆盖/重复写入已有目录封面的曲目。

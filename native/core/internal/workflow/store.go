@@ -14,6 +14,9 @@ func childIndex(parent, id string) []byte {
 func rootIndex(root, id string) []byte {
 	return []byte("workflow-root/" + digestBytes([]byte(root)) + "/" + digestBytes([]byte(id)))
 }
+func reviewIndex(root, id string) []byte {
+	return []byte("workflow-review/" + digestBytes([]byte(root)) + "/" + digestBytes([]byte(id)))
+}
 func evidenceKey(id string) []byte { return []byte("workflow-evidence/" + digestBytes([]byte(id))) }
 func evidenceIndex(jobID, id string) []byte {
 	return []byte("workflow-evidence-job/" + digestBytes([]byte(jobID)) + "/" + digestBytes([]byte(id)))
@@ -59,6 +62,11 @@ func putJob(previous []byte, job Job) (dataengine.Condition, []dataengine.Mutati
 	}
 	condition := dataengine.Condition{Key: jobKey(job.ID), Value: previous, Absent: previous == nil}
 	writes := []dataengine.Mutation{{Key: jobKey(job.ID), Value: raw}, {Key: rootIndex(job.RootID, job.ID), Value: raw}}
+	if job.Stage == "needs_review" {
+		writes = append(writes, dataengine.Mutation{Key: reviewIndex(job.RootID, job.ID), Value: raw})
+	} else {
+		writes = append(writes, dataengine.Mutation{Key: reviewIndex(job.RootID, job.ID), Delete: true})
+	}
 	if job.ParentJobID != "" {
 		writes = append(writes, dataengine.Mutation{Key: childIndex(job.ParentJobID, job.ID), Value: raw})
 	}

@@ -651,7 +651,7 @@ func (a *App) reviewWorkflowJobs(after []byte, limit int) ([]jobView, string, er
 	order := []string{}
 	var pageCursor []byte
 	for {
-		page, err := a.flows.List(pageCursor, 200)
+		page, err := a.flows.ListReview(pageCursor, 200)
 		if err != nil {
 			return nil, "", err
 		}

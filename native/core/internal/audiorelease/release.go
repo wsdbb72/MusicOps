@@ -701,6 +701,9 @@ func Relocate(engine *dataengine.Engine, requestID, newPath string) error {
 		if err := appendPathReleaseIndexIfMissing(engine, &conditions, &mutations, newPath, requestID); err != nil {
 			return err
 		}
+		if err := appendDeletePathReleaseIndexIfPresent(engine, &conditions, &mutations, rec.Path, requestID); err != nil {
+			return err
+		}
 	}
 	albumKeys, err := albumKeysFor(engine, rec.RootID)
 	if err != nil {
@@ -722,6 +725,9 @@ func Relocate(engine *dataengine.Engine, requestID, newPath string) error {
 		mutations = append(mutations, dataengine.Mutation{Key: key, Value: encoded})
 		if pathChanged {
 			if err := appendPathAlbumIndexIfMissing(engine, &conditions, &mutations, newPath, requestID, key); err != nil {
+				return err
+			}
+			if err := appendDeletePathAlbumIndexIfPresent(engine, &conditions, &mutations, rec.Path, requestID, key); err != nil {
 				return err
 			}
 		}

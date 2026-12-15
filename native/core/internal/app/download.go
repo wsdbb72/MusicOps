@@ -582,7 +582,7 @@ func (a *App) downloadRetry(w http.ResponseWriter, id string, job workflow.Job, 
 		return
 	}
 	nowNS := time.Now().UnixNano()
-	result, err := a.flows.Review("download-retry-"+id+"-"+strconv.FormatInt(nowNS, 10), id, workflow.ReviewDecision{Action: "retry"}, nowNS)
+	result, err := a.flows.Review(boundedReviewRequestID("download-retry-"+id+"-"+strconv.FormatInt(nowNS, 10)), id, workflow.ReviewDecision{Action: "retry"}, nowNS)
 	if err != nil {
 		a.forgetQBittorrent(id, gen)
 		status, code := http.StatusInternalServerError, "JOBS_UNAVAILABLE"

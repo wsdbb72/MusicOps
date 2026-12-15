@@ -38,20 +38,25 @@ func lyricsTextUsable(text string) bool {
 	return strings.TrimSpace(text) != "" && !hasMaskedLyrics(text)
 }
 
-// lyricsNeedsWrite treats an embedded or sidecar placeholder as absent. The
-// scraped replacement must repair both copies rather than preserving a user's
-// existing censored text merely because the file is non-empty.
-func lyricsNeedsWrite(audioPath string, embedded []string) bool {
-	embeddedClean := false
+// embeddedLyricsUsable 判断内嵌歌词标签是否已有可用的非占位内容。
+func embeddedLyricsUsable(embedded []string) bool {
 	for _, value := range embedded {
 		if strings.TrimSpace(value) == "" {
 			continue
 		}
 		if !lyricsTextUsable(value) {
-			return true
+			return false
 		}
-		embeddedClean = true
+		return true
 	}
+	return false
+}
+
+// lyricsNeedsWrite treats an embedded or sidecar placeholder as absent. The
+// scraped replacement must repair both copies rather than preserving a user's
+// existing censored text merely because the file is non-empty.
+func lyricsNeedsWrite(audioPath string, embedded []string) bool {
+	embeddedClean := embeddedLyricsUsable(embedded)
 	// FLAC is the library's writable embedded-lyrics format. Full scraping
 	// must keep both the player-visible tag and the portable sidecar in sync;
 	// a clean sidecar alone does not repair a censored or absent embedded tag.

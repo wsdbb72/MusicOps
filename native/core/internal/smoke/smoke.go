@@ -681,6 +681,14 @@ func (r *runner) checkAuthRequired() error {
 	return nil
 }
 
+func validSHA256Hex(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	decoded, err := hex.DecodeString(value)
+	return err == nil && len(decoded) == 32
+}
+
 func (r *runner) checkWebUI() error {
 	status, _, raw, err := r.do(http.MethodGet, "/", nil, true)
 	if err != nil {
@@ -703,7 +711,14 @@ func (r *runner) checkJobsEmpty() error {
 	if status != http.StatusOK || body["ok"] != true || body["python"] != false {
 		return fmt.Errorf("jobs status %d body %v", status, body)
 	}
-	jobs, _ := body["jobs"].([]any)
+	rawJobs, ok := body["jobs"]
+	if !ok {
+		return errors.New("jobs response is missing jobs field")
+	}
+	jobs, ok := rawJobs.([]any)
+	if !ok {
+		return fmt.Errorf("jobs response jobs field has type %T, want array", rawJobs)
+	}
 	if len(jobs) != 0 {
 		return fmt.Errorf("fresh core lists %d jobs", len(jobs))
 	}
@@ -729,7 +744,15 @@ func (r *runner) checkLibraryEmpty() error {
 	if status != http.StatusOK || body["ok"] != true {
 		return fmt.Errorf("library status %d body %v", status, body)
 	}
-	if count, _ := body["count"].(float64); count != 0 {
+	rawCount, ok := body["count"]
+	if !ok {
+		return errors.New("library response is missing count field")
+	}
+	count, ok := rawCount.(float64)
+	if !ok {
+		return fmt.Errorf("library count has type %T, want number", rawCount)
+	}
+	if count != 0 {
 		return fmt.Errorf("fresh core library count %v", count)
 	}
 	return nil
@@ -743,7 +766,15 @@ func (r *runner) checkDuplicatesEmpty() error {
 	if status != http.StatusOK || body["ok"] != true {
 		return fmt.Errorf("duplicates status %d body %v", status, body)
 	}
-	if count, _ := body["count"].(float64); count != 0 {
+	rawCount, ok := body["count"]
+	if !ok {
+		return errors.New("duplicates response is missing count field")
+	}
+	count, ok := rawCount.(float64)
+	if !ok {
+		return fmt.Errorf("duplicates count has type %T, want number", rawCount)
+	}
+	if count != 0 {
 		return fmt.Errorf("fresh core duplicate groups %v", count)
 	}
 	return nil
@@ -959,16 +990,28 @@ func (r *runner) checkTranscode(stateDir string) error {
 		if status != http.StatusOK {
 			return fmt.Errorf("transcode list status %d", status)
 		}
-		receipts, _ := body["receipts"].([]any)
+		rawReceipts, ok := body["receipts"]
+		if !ok {
+			return errors.New("transcode list response is missing receipts field")
+		}
+		receipts, ok := rawReceipts.([]any)
+		if !ok {
+			return fmt.Errorf("transcode receipts has type %T, want array", rawReceipts)
+		}
 		for _, item := range receipts {
-			receipt, _ := item.(map[string]any)
+			receipt, ok := item.(map[string]any)
+			if !ok {
+				return errors.New("transcode receipt is not an object")
+			}
 			if receipt["request_id"] != "smoke-tc-1" {
 				continue
 			}
 			sha256Val, _ := receipt["sha256"].(string)
 			pcmSHA256Val, _ := receipt["pcm_sha256"].(string)
-			if strings.TrimSpace(sha256Val) == "" || strings.TrimSpace(pcmSHA256Val) == "" {
-				return fmt.Errorf("transcode receipt is missing hashes: %v", receipt)
+			sha256Val = strings.TrimSpace(sha256Val)
+			pcmSHA256Val = strings.TrimSpace(pcmSHA256Val)
+			if !validSHA256Hex(sha256Val) || !validSHA256Hex(pcmSHA256Val) {
+				return fmt.Errorf("transcode receipt hashes are missing or invalid: %v", receipt)
 			}
 			output, _ := receipt["output"].(string)
 			if output == "" {
@@ -977,8 +1020,13 @@ func (r *runner) checkTranscode(stateDir string) error {
 			if !filepath.IsAbs(output) {
 				output = filepath.Join(stateDir, output)
 			}
-			if _, err := os.Stat(output); err != nil {
-				return fmt.Errorf("transcode output %s missing: %w", output, err)
+			data, readErr := os.ReadFile(output)
+			if readErr != nil {
+				return fmt.Errorf("transcode output %s is missing: %w", output, readErr)
+			}
+			sum := sha256.Sum256(data)
+			if actual := hex.EncodeToString(sum[:]); !strings.EqualFold(actual, sha256Val) {
+				return fmt.Errorf("transcode output sha256 mismatch: file=%s receipt=%s", actual, sha256Val)
 			}
 			return nil
 		}

@@ -815,6 +815,10 @@ func (a *App) engineGET(ctx context.Context, base, endpoint, token string) ([]by
 // streamAudioDecoder 允许单测注入解码校验器，默认使用本机/内置 ffmpeg 全帧解码。
 var streamAudioDecoder func(data []byte) error
 
+// streamAudioFFmpegLookPath 允许测试注入 ffmpeg 查找失败场景；生产路径找不到
+// 解码器时必须 fail-closed，不能把“没有校验工具”当成校验通过。
+var streamAudioFFmpegLookPath = exec.LookPath
+
 func validStreamAudio(data []byte, artist, title string, wantSeconds int) error {
 	if len(data) < 1024 || !isFLACBytes(data) {
 		return errors.New("不是可校验的 FLAC")
@@ -882,10 +886,9 @@ func verifyFLACAudioFramesPresent(data []byte) error {
 }
 
 func verifyFLACFramesWithFFmpeg(data []byte) error {
-	ffmpegPath, err := exec.LookPath("ffmpeg")
+	ffmpegPath, err := streamAudioFFmpegLookPath("ffmpeg")
 	if err != nil {
-		// 本地无 ffmpeg 的纯单元测试环境跳过外部进程解码，生产打包与 CI 均内置 ffmpeg。
-		return nil
+		return errors.New("找不到 ffmpeg，无法执行 FLAC 全帧解码校验，拒绝在未校验的情况下入库")
 	}
 	tmp, err := os.CreateTemp("", "musicops-stream-verify-*.flac")
 	if err != nil {

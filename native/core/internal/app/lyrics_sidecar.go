@@ -27,6 +27,19 @@ func hasLyricsSidecar(audioPath string) bool {
 	return lyricsSidecarUsable(audioPath)
 }
 
+// lyricsSidecarExists reports whether a non-empty sidecar file exists in either
+// supported spelling, even when its content is a unusable placeholder that
+// automation is allowed to repair.
+func lyricsSidecarExists(audioPath string) bool {
+	for _, path := range []string{lyricsSidecarPath(audioPath), audioPath + ".lrc"} {
+		info, err := os.Stat(path)
+		if err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // writeLyricsSidecar writes the sidecar with a trailing newline. UTF-8 without
 // BOM: a BOM turns into a stray character in some players, and none of the
 // three need it to detect the encoding. The older "<audio>.flac.lrc" name is

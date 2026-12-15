@@ -233,6 +233,12 @@ func indexRecordAt(engine *dataengine.Engine, requestID, path string, key, encod
 			conditions = append(conditions, dataengine.Condition{Key: releaseKey(current.RequestID), Value: oldRaw})
 			mutations = append(mutations, dataengine.Mutation{Key: releaseKey(current.RequestID), Delete: true})
 		}
+		if err := appendDeletePathReleaseIndexIfPresent(engine, &conditions, &mutations, current.Path, current.RequestID); err != nil {
+			return false, err
+		}
+		if err := appendDeletePathAlbumIndexIfPresent(engine, &conditions, &mutations, current.Path, current.RequestID, key); err != nil {
+			return false, err
+		}
 	} else {
 		conditions = append(conditions, dataengine.Condition{Key: key, Absent: true})
 	}
@@ -660,6 +666,14 @@ func pruneMissingIndexed(engine *dataengine.Engine, root string, isPresent func(
 		} else if found {
 			conditions = append(conditions, dataengine.Condition{Key: releaseKey(requestID), Value: raw})
 			mutations = append(mutations, dataengine.Mutation{Key: releaseKey(requestID), Delete: true})
+		}
+		if err := appendDeletePathReleaseIndexIfPresent(engine, &conditions, &mutations, group.rec.Path, requestID); err != nil {
+			return removed, err
+		}
+		for _, key := range group.keys {
+			if err := appendDeletePathAlbumIndexIfPresent(engine, &conditions, &mutations, group.rec.Path, requestID, key); err != nil {
+				return removed, err
+			}
 		}
 		ok, err := engine.CompareAndSwap(conditions, mutations)
 		if err != nil {

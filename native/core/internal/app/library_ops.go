@@ -572,9 +572,14 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	// An existing .lrc counts as existing lyrics: Roon, Plex and Navidrome read
 	// the sidecar, so replacing it while the overwrite flag is off would
-	// silently swap out the user's own file.
+	// silently swap out the user's own file. Embedded tag and sidecar are
+	// tracked separately so a missing tag never authorizes replacing a usable
+	// sidecar.
+	wantLyricsTag, wantLyricsSidecar := false, false
 	if lyrics != "" {
-		if body.Overwrite || lyricsNeedsWrite(path, current.Raw["LYRICS"]) {
+		wantLyricsTag = body.Overwrite || !embeddedLyricsUsable(current.Raw["LYRICS"])
+		wantLyricsSidecar = body.Overwrite || !hasLyricsSidecar(path)
+		if wantLyricsTag {
 			updates["LYRICS"] = []string{lyrics}
 			completion.Written = append(completion.Written, "lyrics")
 		} else {
@@ -584,10 +589,14 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 	// A locked field is the user's own decision: it wins over both the
 	// catalog and the overwrite flag, and is reported instead of applied.
 	updates, lockedFields := a.applyFieldLocks(filepath.Dir(path), updates)
+	lyricsFieldLocked := false
 	if len(lockedFields) > 0 {
 		locked := map[string]bool{}
 		for _, field := range lockedFields {
 			locked[field] = true
+			if strings.EqualFold(field, "lyrics") {
+				lyricsFieldLocked = true
+			}
 		}
 		written := completion.Written[:0]
 		for _, name := range completion.Written {
@@ -596,6 +605,9 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		completion.Written = written
+	}
+	if lyricsFieldLocked {
+		wantLyricsSidecar = false
 	}
 	// Nothing to write and no cover to add: leave the audio byte-identical.
 	// A track that already carries lyrics in its tag but has no sidecar still
@@ -633,15 +645,9 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "TAG_UNAVAILABLE", "written": false})
 		return
 	}
-	lyricsWritten := false
-	for _, name := range completion.Written {
-		if name == "lyrics" {
-			lyricsWritten = true
-		}
-	}
 	sidecar := strings.TrimSuffix(path, filepath.Ext(path)) + ".jpg"
 	sidecarPaths := []string{}
-	if lyricsWritten {
+	if wantLyricsSidecar {
 		sidecarPaths = append(sidecarPaths, lyricsSidecarPath(path), path+".lrc")
 	}
 	if cover != nil {
@@ -690,13 +696,31 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Both copies are written: the tag and the .lrc beside the file.
-	if lyricsWritten {
-		if err := writeLyricsSidecar(path, lyrics); err != nil {
-			restored, resultErr := rollback(err)
+	// 只有缺失的副本才自动补齐；已有可读 sidecar 在未勾选覆盖时保留原文件，
+	// 只有覆盖请求或占位/损坏 sidecar 的修复路径才替换它。
+	lyricsSidecarWritten := false
+	if wantLyricsSidecar {
+		sidecarLyrics := lyrics
+		if !wantLyricsTag {
+			for _, value := range current.Raw["LYRICS"] {
+				if strings.TrimSpace(value) != "" && lyricsTextUsable(value) {
+					sidecarLyrics = value
+					break
+				}
+			}
+		}
+		var writeErr error
+		if body.Overwrite || lyricsSidecarExists(path) {
+			writeErr = writeLyricsSidecar(path, sidecarLyrics)
+		} else {
+			writeErr = writeLyricsSidecarNoOverwrite(path, sidecarLyrics)
+		}
+		if writeErr != nil {
+			restored, resultErr := rollback(writeErr)
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "code": "LYRICS_WRITE_FAILED", "written": false, "restored": restored, "error": resultErr.Error()})
 			return
 		}
+		lyricsSidecarWritten = true
 	}
 	// Sidecar selection is applied only after every operation that can fail
 	// on the audio. The jpg write itself is atomic, so a failed write leaves
@@ -727,7 +751,7 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 	if len(completion.Written) > 0 {
 		written = append(written, "标签 "+strings.Join(completion.Written, "、"))
 	}
-	if lyricsWritten {
+	if lyricsSidecarWritten {
 		written = append(written, "同名 lrc")
 	}
 	if cover != nil {
@@ -750,7 +774,7 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 		note += "。已锁定、没有改动：" + strings.Join(lockedFields, "、")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "written": true, "path": path, "lyrics": lyrics != "", "lyrics_sidecar": lyricsWritten, "cover": cover != nil,
+		"ok": true, "written": true, "path": path, "lyrics": lyrics != "", "lyrics_sidecar": lyricsSidecarWritten, "cover": cover != nil,
 		"cover_mode": mode, "embedded_cover": cover != nil,
 		"written_fields": completion.Written, "kept_fields": completion.Kept, "unchanged_fields": completion.Unchanged,
 		"locked_fields": lockedFields, "catalog": catalogTagSummary(view), "note": note,

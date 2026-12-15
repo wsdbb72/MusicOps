@@ -823,6 +823,9 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 	} else {
 		raw = readFLACRawTags(path)
 	}
+	if !isHotSlowCompilationAlbum(song.Album) {
+		albumArtist = sanitizeNonCompilationAlbumArtist(raw, albumArtist, strings.Join(song.Artists, " / "), plan.ExpectedArtist)
+	}
 	if song.TrackNumber > 0 {
 		setRawTagIfMissing(raw, "TRACKNUMBER", strconv.Itoa(song.TrackNumber))
 	}

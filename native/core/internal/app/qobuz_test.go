@@ -254,3 +254,54 @@ func TestStageQobuzAudioPreservesExistingTagsAndBackfillsMetadata(t *testing.T) 
 		t.Fatalf("qobuz cover not embedded: err=%v len=%d", err, len(flactags.FrontCover(raw2)))
 	}
 }
+
+func TestStageQobuzAudioPreventsCompilationVariousArtistsOverwrite(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+
+	// 场景 1：非合辑单曲入库（ExpectedArtist 为明确歌手），上游返回合辑 Various Artists 且原音频含 COMPILATION=1 时，应写回真实歌手并清除 COMPILATION。
+	srcAudio, err := flactags.WriteBytes(syntheticFLAC(t, false), flactags.Tags{
+		Title: "野孩子", Artists: []string{"楊千嬅"}, Album: "Nights of Missing You", AlbumArtist: "Various Artists",
+		Raw: map[string][]string{
+			"COMPILATION":  {"1"},
+			"ALBUM_ARTIST": {"Various Artists"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcAudio = append(srcAudio, bytes.Repeat([]byte{0xdd}, 2048)...)
+	outSingle, err := application.stageQobuzAudio(
+		context.Background(),
+		SearchPlan{RootJobID: "job-va-single", ExpectedArtist: "楊千嬅"},
+		qobuz.Track{ID: "9101", Title: "野孩子", Artist: "楊千嬅", Album: "Nights of Missing You", AlbumArtist: "Various Artists"},
+		qobuz.FileURLResult{FormatID: qobuz.FormatFLAC16},
+		srcAudio,
+	)
+	if err != nil {
+		t.Fatalf("stageQobuzAudio single failed: %v", err)
+	}
+	tagsSingle := readTags(t, outSingle)
+	if tagsSingle.AlbumArtist != "楊千嬅" {
+		t.Fatalf("expected non-compilation ALBUMARTIST 楊千嬅, got %q", tagsSingle.AlbumArtist)
+	}
+	if len(tagsSingle.Raw["COMPILATION"]) != 0 || len(tagsSingle.Raw["ALBUM_ARTIST"]) != 0 {
+		t.Fatalf("expected stale compilation tags cleared, got %+v", tagsSingle.Raw)
+	}
+
+	// 场景 2：显式请求 Various Artists 合辑时，应完整保留 Various Artists 与 COMPILATION=1。
+	outComp, err := application.stageQobuzAudio(
+		context.Background(),
+		SearchPlan{RootJobID: "job-va-comp", ExpectedArtist: "Various Artists"},
+		qobuz.Track{ID: "9102", Title: "野孩子", Artist: "楊千嬅", Album: "Nights of Missing You", AlbumArtist: "Various Artists"},
+		qobuz.FileURLResult{FormatID: qobuz.FormatFLAC16},
+		srcAudio,
+	)
+	if err != nil {
+		t.Fatalf("stageQobuzAudio compilation failed: %v", err)
+	}
+	tagsComp := readTags(t, outComp)
+	if tagsComp.AlbumArtist != "Various Artists" || firstTagValue(tagsComp.Raw, "COMPILATION") != "1" {
+		t.Fatalf("compilation tags should be preserved, got aa=%q raw=%+v", tagsComp.AlbumArtist, tagsComp.Raw)
+	}
+}

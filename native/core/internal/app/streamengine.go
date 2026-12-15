@@ -288,8 +288,9 @@ func (a *App) stageConfiguredStreamSong(ctx context.Context, base, source string
 	if lossySource {
 		raw = mergedRawWithMusicOpsSource(path, "MusicOps source="+source+"-lossy")
 	}
+	albumArtist := sanitizeNonCompilationAlbumArtist(raw, song.Artist, song.Artist, plan.ExpectedArtist)
 	tags := flactags.Tags{
-		Title: song.Name, Artists: artists, Album: song.Album, AlbumArtist: song.Artist,
+		Title: song.Name, Artists: artists, Album: song.Album, AlbumArtist: albumArtist,
 		Raw: raw,
 	}
 	if err := flactags.Write(path, tags); err != nil {

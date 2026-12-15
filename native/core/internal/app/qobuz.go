@@ -339,6 +339,7 @@ func (a *App) stageQobuzAudio(ctx context.Context, plan SearchPlan, track qobuz.
 		albumArtist = strings.TrimSpace(track.Artist)
 	}
 	raw := mergedRawWithMusicOpsSource(path, fmt.Sprintf("MusicOps source=qobuz format=%d", fileRes.FormatID))
+	albumArtist = sanitizeNonCompilationAlbumArtist(raw, albumArtist, track.Artist, plan.ExpectedArtist)
 	if track.TrackNumber > 0 {
 		setRawTagIfMissing(raw, "TRACKNUMBER", strconv.Itoa(track.TrackNumber))
 	}

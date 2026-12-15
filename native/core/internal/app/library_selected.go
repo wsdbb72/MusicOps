@@ -346,6 +346,49 @@ func setRawTagIfMissing(raw map[string][]string, key, value string) {
 	}
 	raw[canonical] = []string{value}
 }
+
+func isCompilationArtistLabel(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "various artists", "various artist", "va", "v.a.", "群星", "合辑", "合集":
+		return true
+	}
+	return false
+}
+
+// sanitizeNonCompilationAlbumArtist 在明确非合辑单曲/专辑入库时，避免上游合辑壳的
+// Various Artists 或 COMPILATION=1 污染单曲歌手目录与 Plex/Navidrome/Roon 归属。
+func sanitizeNonCompilationAlbumArtist(raw map[string][]string, albumArtist, trackArtist, expectedArtist string) string {
+	trimmedAA := strings.TrimSpace(albumArtist)
+	trimmedTrack := strings.TrimSpace(trackArtist)
+	trimmedExp := strings.TrimSpace(expectedArtist)
+	if isCompilationArtistLabel(trimmedExp) {
+		if trimmedAA == "" {
+			return trimmedExp
+		}
+		return trimmedAA
+	}
+	resolved := trimmedAA
+	if resolved == "" || (trimmedExp != "" && isCompilationArtistLabel(resolved)) {
+		switch {
+		case trimmedTrack != "" && !isCompilationArtistLabel(trimmedTrack):
+			resolved = trimmedTrack
+		case trimmedExp != "" && !isCompilationArtistLabel(trimmedExp):
+			resolved = trimmedExp
+		}
+	}
+	if raw != nil && resolved != "" && !isCompilationArtistLabel(resolved) {
+		delete(raw, "COMPILATION")
+		for _, alias := range []string{"ALBUM_ARTIST", "ALBUM ARTIST", "ALBUMARTIST_CREDIT"} {
+			for _, v := range raw[alias] {
+				if isCompilationArtistLabel(v) {
+					delete(raw, alias)
+					break
+				}
+			}
+		}
+	}
+	return resolved
+}
 func isLossyUpgradeSource(codec string) bool {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case "invalid", "mp3", "mp2", "aac", "opus", "vorbis", "flac-lossy", "eac3", "ac3", "wma", "wmav1", "wmav2":

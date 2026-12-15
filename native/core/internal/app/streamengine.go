@@ -281,15 +281,20 @@ func (a *App) stageConfiguredStreamSong(ctx context.Context, base, source string
 	}
 	// The identity the engine reported is written into the file: ffmpeg's own
 	// output carries no tags, and the pipeline reads the album from them.
-	artists := splitPlaylistArtists(song.Artist)
-	if len(artists) == 0 {
-		artists = []string{song.Artist}
+	artists := normalizedArtistValues([]string{song.Artist})
+	if len(artists) == 0 && strings.TrimSpace(song.Artist) != "" {
+		artists = []string{strings.TrimSpace(song.Artist)}
 	}
 	raw := readFLACRawTags(path)
 	if lossySource {
 		raw = mergedRawWithMusicOpsSource(path, "MusicOps source="+source+"-lossy")
 	}
-	albumArtist := sanitizeNonCompilationAlbumArtist(raw, song.Artist, song.Artist, plan.ExpectedArtist)
+	albumArtist := primaryAlbumArtistValue(plan.AlbumArtist, song.Artist)
+	albumArtist = sanitizeNonCompilationAlbumArtist(raw, albumArtist, song.Artist, plan.ExpectedArtist)
+	if albumArtist == "" && len(artists) > 0 {
+		albumArtist = artists[0]
+	}
+	syncArtistTagAliases(raw, artists, albumArtist)
 	tags := flactags.Tags{
 		Title: song.Name, Artists: artists, Album: song.Album, AlbumArtist: albumArtist,
 		Raw: raw,

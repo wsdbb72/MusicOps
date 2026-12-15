@@ -444,11 +444,20 @@ func writeFLACTags(path string, updates map[string][]string) error {
 			delete(merged, key)
 		} else {
 			merged[key] = append([]string(nil), values...)
-			if key == "ALBUMARTIST" && !allTagValuesGarbage("ALBUMARTIST", values) {
-				for _, alias := range []string{"ALBUM ARTIST", "ALBUM_ARTIST"} {
-					if cur, ok := merged[alias]; ok && allTagValuesGarbage("ALBUMARTIST", cur) {
+			switch key {
+			case "ALBUMARTIST":
+				if !allTagValuesGarbage("ALBUMARTIST", values) {
+					for _, alias := range []string{"ALBUM ARTIST", "ALBUM_ARTIST", "ALBUMARTIST_CREDIT"} {
 						delete(merged, alias)
 					}
+				}
+			case "ARTIST":
+				if !allTagValuesGarbage("ARTIST", values) {
+					// The canonical multi-value form lives in ARTIST; drop
+					// legacy single-string aliases that carried the old joined
+					// credit.
+					delete(merged, "ARTISTS")
+					delete(merged, "ARTIST_CREDIT")
 				}
 			}
 		}

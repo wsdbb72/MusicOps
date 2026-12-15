@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -331,6 +332,11 @@ func neteasePlaylistIDFromBatch(batchID string) string {
 	return ""
 }
 
+// artistFeatureSeparator matches featured-artist credits ("A feat. B",
+// "A ft. B", "A featuring B"). Word boundaries keep names such as Feather
+// or Daft Punk intact.
+var artistFeatureSeparator = regexp.MustCompile(`(?i)\s+(?:feat\.?|ft\.?|featuring)\s+`)
+
 func splitPlaylistArtists(raw string) []string {
 	// Commas frequently belong to one performer name (for example
 	// "Grover Washington, Jr."), and ASCII slash is valid inside names such as
@@ -339,7 +345,8 @@ func splitPlaylistArtists(raw string) []string {
 	// slash only when at least one side has whitespace, and split semicolons /
 	// ideographic commas unconditionally. NetEase also supplies a discrete
 	// artist array once a hit is available.
-	normalized := strings.NewReplacer("、", "\n", ";", "\n", "；", "\n").Replace(raw)
+	normalized := artistFeatureSeparator.ReplaceAllString(raw, "\n")
+	normalized = strings.NewReplacer("、", "\n", ";", "\n", "；", "\n").Replace(normalized)
 	out := []string{}
 	add := func(value string) {
 		if value = strings.TrimSpace(value); value != "" {

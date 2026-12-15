@@ -122,6 +122,9 @@ func TestStreamEngineWritesSlashSeparatedCreditsAsDiscreteArtists(t *testing.T) 
 	if len(tags.Artists) != len(want) || strings.Join(tags.Artists, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("artists=%q want discrete %q", tags.Artists, want)
 	}
+	if tags.AlbumArtist != want[0] {
+		t.Fatalf("album artist=%q want primary %q", tags.AlbumArtist, want[0])
+	}
 }
 func TestStreamEngineSkipsAudioThatFailsValidation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

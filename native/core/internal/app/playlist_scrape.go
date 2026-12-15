@@ -48,9 +48,17 @@ func (a *App) scrapePlaylistIncoming(ctx context.Context, incoming, name, artist
 		result := &playlistScrapeResult{Artwork: "retained"}
 		if candidate == src {
 			updates := tags.Raw
-			updatesByField := map[string][]string{"TITLE": {title}, "ALBUM": {album}, "ARTIST": {artist}, "TRACKNUMBER": {strconv.Itoa(track)}}
+			artistValues := normalizedArtistValues([]string{artist})
+			resolvedAlbumArtist := ""
 			if strings.TrimSpace(albumArtist) != "" {
-				updatesByField["ALBUMARTIST"] = []string{albumArtist}
+				resolvedAlbumArtist = primaryAlbumArtistValue(albumArtist)
+			}
+			updatesByField := map[string][]string{"TITLE": {title}, "ALBUM": {album}, "TRACKNUMBER": {strconv.Itoa(track)}}
+			if len(artistValues) > 0 {
+				updatesByField["ARTIST"] = artistValues
+			}
+			if resolvedAlbumArtist != "" {
+				updatesByField["ALBUMARTIST"] = []string{resolvedAlbumArtist}
 			}
 			for field, values := range updatesByField {
 				if len(updates[field]) == 0 {
@@ -61,10 +69,11 @@ func (a *App) scrapePlaylistIncoming(ctx context.Context, incoming, name, artist
 				// The large compilation owns its album identity, while ARTIST
 				// stays track-specific and the per-track cover remains intact.
 				updates["ALBUM"] = []string{album}
-				if strings.TrimSpace(albumArtist) != "" {
-					updates["ALBUMARTIST"] = []string{albumArtist}
+				if resolvedAlbumArtist != "" {
+					updates["ALBUMARTIST"] = []string{resolvedAlbumArtist}
 				}
 			}
+			syncArtistTagAliases(updates, artistValues, resolvedAlbumArtist)
 			if lyrics == "" || len(cover) == 0 {
 				request, cancel := context.WithTimeout(ctx, 20*time.Second)
 				fetchedLyrics, fetchedCover, fetchErr := a.fetchArtworkContext(request, "", "", artist, album, title)

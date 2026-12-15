@@ -258,7 +258,7 @@ func identifyCatalogLookup(ctx context.Context, client *musicbrainz.Client, engi
 	if detail != nil {
 		view := &catalogReleaseView{
 			ReleaseID: "mbid:" + detail.MBID, Title: detail.Title, Date: detail.Date,
-			Artists: detail.Artists, AlbumArtist: strings.Join(detail.Artists, " / "),
+			Artists: detail.Artists, AlbumArtist: primaryAlbumArtistValue(detail.Artists...),
 			Genres: detail.Genres, TrackCount: len(detail.Tracks),
 		}
 		for _, track := range detail.Tracks {

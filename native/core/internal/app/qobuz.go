@@ -341,13 +341,13 @@ func (a *App) stageQobuzAudio(ctx context.Context, plan SearchPlan, track qobuz.
 	if err := os.WriteFile(path, body, 0o600); err != nil {
 		return "", err
 	}
-	artists := splitPlaylistArtists(track.Artist)
+	artists := normalizedArtistValues([]string{track.Artist})
 	if len(artists) == 0 && strings.TrimSpace(track.Artist) != "" {
 		artists = []string{strings.TrimSpace(track.Artist)}
 	}
-	albumArtist := strings.TrimSpace(track.AlbumArtist)
-	if albumArtist == "" {
-		albumArtist = strings.TrimSpace(track.Artist)
+	albumArtist := primaryAlbumArtistValue(track.AlbumArtist, track.Artist)
+	if albumArtist == "" && len(artists) > 0 {
+		albumArtist = artists[0]
 	}
 	raw := mergedRawWithMusicOpsSource(path, fmt.Sprintf("MusicOps source=qobuz format=%d", fileRes.FormatID))
 	albumArtist = sanitizeNonCompilationAlbumArtist(raw, albumArtist, track.Artist, plan.ExpectedArtist)
@@ -360,6 +360,7 @@ func (a *App) stageQobuzAudio(ctx context.Context, plan SearchPlan, track qobuz.
 	setRawTagIfMissing(raw, "DATE", track.ReleaseDate)
 	setRawTagIfMissing(raw, "GENRE", track.Genre)
 	setRawTagIfMissing(raw, "ISRC", track.ISRC)
+	syncArtistTagAliases(raw, artists, albumArtist)
 	tags := flactags.Tags{
 		Title:       track.FullTitle(),
 		Artists:     artists,

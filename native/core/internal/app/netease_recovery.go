@@ -458,7 +458,7 @@ func (a *App) rewriteNeteaseRecoveredPlaylistTags(path string, plan SearchPlan) 
 		return err
 	}
 	title := strings.TrimSpace(firstNonEmpty(plan.PlaylistTrack, plan.ExpectedTitle))
-	artists := splitPlaylistArtists(plan.ExpectedArtist)
+	artists := normalizedArtistValues(splitPlaylistArtists(plan.ExpectedArtist))
 	album := strings.TrimSpace(plan.ExpectedTitle)
 	raw := tags.Raw
 	if raw == nil {
@@ -473,12 +473,10 @@ func (a *App) rewriteNeteaseRecoveredPlaylistTags(path string, plan SearchPlan) 
 	if album != "" {
 		raw["ALBUM"] = []string{album}
 	}
-	albumArtist := strings.TrimSpace(plan.AlbumArtist)
+	albumArtist := primaryAlbumArtistValue(plan.AlbumArtist, plan.ExpectedArtist)
 	if albumArtist == "" && len(artists) > 0 {
-		albumArtist = strings.Join(artists, " / ")
+		albumArtist = artists[0]
 	}
-	if albumArtist != "" {
-		raw["ALBUMARTIST"] = []string{albumArtist}
-	}
+	syncArtistTagAliases(raw, artists, albumArtist)
 	return flactags.Write(path, flactags.Tags{Raw: raw})
 }

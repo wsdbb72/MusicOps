@@ -1,3 +1,15 @@
+MusicOps 1.0.87
+
+- **多歌手作品标签规范化**（`internal/app/netease.go` / `streamengine.go` / `qobuz.go` / `netease_recovery.go` / `catalog.go` / `library_selected.go` / `playlist_scrape.go`）：
+  - `ARTIST` 保持多值并新增按 `feat.` / `ft.` / `featuring` 拆分；`ALBUMARTIST` 统一取主艺人单值，不再输出 `A / B` 这类被 Plex 当成单个歌手名、被路径规则拼成 `A _ B` 的合并值。
+  - 写入前同步清理陈旧的 `ALBUM ARTIST`、`ALBUM_ARTIST`、`ALBUMARTIST_CREDIT`、`ARTISTS`、`ARTIST_CREDIT` 别名；`writeFLACTags` 在写入 `ARTIST`/`ALBUMARTIST` 时同样清理，避免同一首歌在多端被识别成简体/繁体/英文多个歌手。
+  - 歌单抓取暂存写标签同样拆分多歌手并只写主艺人 `ALBUMARTIST`，避免新入库曲目再次产生合并歌手。
+  - MusicBrainz 目录补全的 `AlbumArtist` 也取主艺人，避免标签补全重新写回合并歌手。
+- **FLAC 通用写标签保留多值**（`internal/app/generic_tags.go`）：
+  - `writeGenericTags` 对 FLAC 改为通过 `flactags.Write` 直接更新 Vorbis Comment，保留多值 `ARTIST`、封面与其他未修改注释，不再用 ffmpeg 把多个值用 ` / ` 拼成单值；非 FLAC 继续走 ffmpeg 流复制路径。
+  - `probeGenericAudio` 读取 FLAC 时直接解析多值 `ARTIST`/`ALBUMARTIST`，避免 ffprobe 折叠重复注释导致刮削按单歌手处理。
+- **回归测试**（`internal/app/multi_artist_test.go`）：覆盖 feat 拆分、主艺人选择、别名清理、多值 FLAC 写入与标签键映射。
+
 MusicOps 1.0.86
 
 - **网易云音质优先真 Hi-Res 并拒绝假 Hi-Res**（`internal/app/netease.go` / `netease_quality.go`）：依次探测 `hires` → `lossless`；对高于 44.1kHz 的 FLAC 用内置 ffmpeg 解码采样并做频谱分析，识别 22.05kHz 以上无有效能量的升频/AI 扩频假 Hi-Res 并跳过，自动回退到 44.1kHz 真无损并把选源原因写入入库说明。

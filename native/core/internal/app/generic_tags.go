@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
+	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
 	"github.com/wsdbb72/MusicOps/native/core/internal/musicbrainz"
 )
 
@@ -102,6 +103,22 @@ func probeGenericAudio(ctx context.Context, path string) (genericAudioInfo, erro
 	}
 	info.Codec = strings.ToLower(data.Streams[0].Codec)
 	info.Duration, _ = strconv.ParseFloat(data.Format.Duration, 64)
+	if strings.EqualFold(filepath.Ext(path), ".flac") {
+		// ffprobe collapses duplicate Vorbis comments into one map entry;
+		// read the FLAC blocks directly so multi-artist credits survive.
+		if parsed, parseErr := flactags.ReadFile(path); parseErr == nil && parsed != nil {
+			for key, values := range parsed.Raw {
+				if len(values) == 0 {
+					continue
+				}
+				lower := strings.ToLower(strings.TrimSpace(key))
+				switch lower {
+				case "artist", "artists", "albumartist", "album_artist", "album artist":
+					info.Tags[lower] = strings.Join(values, " / ")
+				}
+			}
+		}
+	}
 	if err := finalizeGenericAudioInfo(&info, path); err != nil {
 		return info, err
 	}
@@ -242,6 +259,10 @@ func genericFFmpegMetadataKey(field string) string {
 	}
 }
 
+// genericFFmpegMetadataArgs builds the ffmpeg rewrite arguments for
+// non-FLAC formats. FFmpeg keeps only the last repeated -metadata value, so
+// multi-value ARTIST cannot be represented here; FLAC uses flactags.Write
+// instead to keep every ARTIST comment.
 func genericFFmpegMetadataArgs(path, tempPath string, updates map[string][]string) []string {
 	args := []string{"-hide_banner", "-loglevel", "error", "-y", "-i", path, "-map", "0:a:0", "-map", "0:v?", "-map_metadata", "0", "-c", "copy"}
 	fields := make([]string, 0, len(updates))
@@ -264,6 +285,87 @@ func genericFFmpegMetadataArgs(path, tempPath string, updates map[string][]strin
 	return append(args, tempPath)
 }
 
+func genericVorbisTagKey(field string) string {
+	switch strings.ToUpper(strings.TrimSpace(field)) {
+	case "ALBUMARTIST", "ALBUM_ARTIST", "ALBUM ARTIST":
+		return "ALBUMARTIST"
+	case "TRACKNUMBER", "TRACK":
+		return "TRACKNUMBER"
+	case "DISCNUMBER", "DISC":
+		return "DISCNUMBER"
+	case "DATE", "YEAR":
+		return "DATE"
+	default:
+		return strings.ToUpper(strings.TrimSpace(field))
+	}
+}
+
+// writeGenericFLACTags applies updates directly to the Vorbis comment block.
+// It preserves every other comment and the cover picture untouched, and keeps
+// repeated ARTIST/ALBUMARTIST values intact instead of joining them into one
+// literal "A / B" string.
+func writeGenericFLACTags(ctx context.Context, path string, updates map[string][]string) ([]string, error) {
+	beforeHash, err := genericAudioHash(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	current, err := flactags.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	merged := map[string][]string{}
+	for key, values := range current.Raw {
+		merged[strings.ToUpper(strings.TrimSpace(key))] = append([]string(nil), values...)
+	}
+	fields := make([]string, 0, len(updates))
+	for field, values := range updates {
+		fields = append(fields, strings.ToLower(field))
+		key := genericVorbisTagKey(field)
+		if key == "" {
+			continue
+		}
+		if len(values) == 0 {
+			delete(merged, key)
+			continue
+		}
+		if key == "ARTIST" {
+			values = normalizedArtistValues(values)
+			if len(values) == 0 {
+				delete(merged, key)
+				continue
+			}
+		}
+		merged[key] = append([]string(nil), values...)
+		switch key {
+		case "ALBUMARTIST":
+			for _, alias := range []string{"ALBUM ARTIST", "ALBUM_ARTIST", "ALBUMARTIST_CREDIT"} {
+				delete(merged, alias)
+			}
+		case "ARTIST":
+			delete(merged, "ARTISTS")
+			delete(merged, "ARTIST_CREDIT")
+		}
+	}
+	backup, err := backupFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := flactags.Write(path, flactags.Tags{Raw: merged}); err != nil {
+		_ = os.Remove(backup)
+		return nil, err
+	}
+	afterHash, err := genericAudioHash(ctx, path)
+	if err != nil || afterHash != beforeHash {
+		if restoreErr := restoreBackup(path, backup); restoreErr != nil {
+			return nil, errors.Join(errors.New("写标签后音频流发生变化"), restoreErr)
+		}
+		return nil, errors.New("写标签后音频流发生变化")
+	}
+	_ = os.Remove(backup)
+	sort.Strings(fields)
+	return fields, nil
+}
+
 func writeGenericTags(ctx context.Context, path string, updates map[string][]string) ([]string, error) {
 	if len(updates) == 0 {
 		return nil, nil
@@ -272,6 +374,9 @@ func writeGenericTags(ctx context.Context, path string, updates map[string][]str
 	defer unlock()
 	if err := checkNotHardlinked(path); err != nil {
 		return nil, err
+	}
+	if strings.EqualFold(filepath.Ext(path), ".flac") {
+		return writeGenericFLACTags(ctx, path, updates)
 	}
 	beforeHash, err := genericAudioHash(ctx, path)
 	if err != nil {

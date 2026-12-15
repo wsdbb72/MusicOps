@@ -1047,7 +1047,8 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 	// marker survives scraping and lets a later quality-upgrade pass treat a
 	// FLAC container made from an MP3 as lossy while still allowing playback.
 	albumTitle := song.Album
-	albumArtist := strings.Join(song.Artists, " / ")
+	albumArtist := primaryAlbumArtistValue(song.Artists...)
+	artists := normalizedArtistValues(song.Artists)
 	if isHotSlowCompilationAlbum(song.Album) {
 		albumTitle = hotSlowCompilationAlbum
 		albumArtist = hotSlowCompilationArtist
@@ -1059,7 +1060,7 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 		raw = readFLACRawTags(path)
 	}
 	if !isHotSlowCompilationAlbum(song.Album) {
-		albumArtist = sanitizeNonCompilationAlbumArtist(raw, albumArtist, strings.Join(song.Artists, " / "), plan.ExpectedArtist)
+		albumArtist = sanitizeNonCompilationAlbumArtist(raw, albumArtist, strings.Join(artists, " / "), plan.ExpectedArtist)
 	}
 	if song.TrackNumber > 0 {
 		setRawTagIfMissing(raw, "TRACKNUMBER", strconv.Itoa(song.TrackNumber))
@@ -1067,8 +1068,9 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 	if song.PublishTime > 0 && len(raw["YEAR"]) == 0 {
 		setRawTagIfMissing(raw, "DATE", time.UnixMilli(song.PublishTime).UTC().Format("2006-01-02"))
 	}
+	syncArtistTagAliases(raw, artists, albumArtist)
 	writeTags := flactags.Tags{
-		Title: song.Name, Artists: song.Artists, Album: albumTitle, AlbumArtist: albumArtist,
+		Title: song.Name, Artists: artists, Album: albumTitle, AlbumArtist: albumArtist,
 		Raw: raw,
 	}
 	if err := flactags.Write(path, writeTags); err != nil {

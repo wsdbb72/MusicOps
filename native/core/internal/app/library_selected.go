@@ -153,10 +153,10 @@ func isLikelyLibraryRootName(name string) bool {
 }
 
 // localWorkflowIdentityFromPathInRoot 在已知曲库根目录时按相对层级解析艺人、专辑与曲名：
-// - 两层及以上目录（<root>/.../<artist>/<album>/<file>）：直接以父目录为艺人、子目录为专辑，
-//   不再把含 " - " 的专辑名误拆为艺人+专辑；
-// - 单层目录（<root>/<folder>/<file>）：仅当 <folder> 形如 "艺人 - 专辑" 时拆解，
-//   绝不把曲库根目录名当作艺人。
+//   - 两层及以上目录（<root>/.../<artist>/<album>/<file>）：直接以父目录为艺人、子目录为专辑，
+//     不再把含 " - " 的专辑名误拆为艺人+专辑；
+//   - 单层目录（<root>/<folder>/<file>）：仅当 <folder> 形如 "艺人 - 专辑" 时拆解，
+//     绝不把曲库根目录名当作艺人。
 func localWorkflowIdentityFromPathInRoot(root, path string) (artist, album, title string, ok bool) {
 	title = localWorkflowTitleFromPath(path)
 	if title == "" {
@@ -389,6 +389,59 @@ func sanitizeNonCompilationAlbumArtist(raw map[string][]string, albumArtist, tra
 	}
 	return resolved
 }
+
+// primaryAlbumArtistValue collapses multi-artist credits to one primary
+// artist for ALBUMARTIST and artist folders. Plex joins or splits multiple
+// artist values unpredictably and treats "A / B" as a literal single artist
+// named after the separator; keeping the full list in ARTIST (multi-value)
+// while ALBUMARTIST holds the primary credit keeps Plex artist pages and
+// library folders clean without losing Navidrome's collaboration links.
+func primaryAlbumArtistValue(values ...string) string {
+	for _, value := range values {
+		for _, part := range splitPlaylistArtists(value) {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+// normalizedArtistValues splits combined credits and removes empty entries so
+// every writer stores one artist per Vorbis ARTIST comment.
+func normalizedArtistValues(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		for _, part := range splitPlaylistArtists(value) {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+	}
+	return out
+}
+
+// syncArtistTagAliases keeps Vorbis alias keys consistent with the canonical
+// ARTIST/ALBUMARTIST values. Stale "ALBUM ARTIST"/"ALBUM_ARTIST" aliases from
+// source tags otherwise keep showing an old joined credit in some scanners.
+func syncArtistTagAliases(raw map[string][]string, artistValues []string, albumArtist string) {
+	if raw == nil {
+		return
+	}
+	artists := normalizedArtistValues(artistValues)
+	if len(artists) > 0 {
+		raw["ARTIST"] = append([]string(nil), artists...)
+		delete(raw, "ARTISTS")
+		delete(raw, "ARTIST_CREDIT")
+	}
+	if trimmed := strings.TrimSpace(albumArtist); trimmed != "" {
+		raw["ALBUMARTIST"] = []string{trimmed}
+		for _, alias := range []string{"ALBUM ARTIST", "ALBUM_ARTIST", "ALBUMARTIST_CREDIT"} {
+			delete(raw, alias)
+		}
+	}
+}
+
 func isLossyUpgradeSource(codec string) bool {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case "invalid", "mp3", "mp2", "aac", "opus", "vorbis", "flac-lossy", "eac3", "ac3", "wma", "wmav1", "wmav2":

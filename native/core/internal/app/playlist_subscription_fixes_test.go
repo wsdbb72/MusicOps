@@ -200,6 +200,24 @@ func TestNeteaseMultiTrackSubscriptionAlbumKeepsNeteaseIdentity(t *testing.T) {
 	}
 }
 
+func TestNonNeteaseSingleTrackSubscriptionIsTrackOnly(t *testing.T) {
+	application := newApp(t)
+	jobID := "sub-qqmusic-778-album"
+	tracks := []playlistTrack{
+		{Artist: "Artist A", Title: "Only One (Live)", Album: "Album Y", Duration: "201"},
+	}
+	if err := application.queueSubscriptionAlbum(jobID, "qqmusic-778", "Album Y", tracks, false); err != nil {
+		t.Fatal(err)
+	}
+	plan := subscriptionJobPlan(t, application, jobID)
+	if !plan.TrackOnly || plan.PlaylistTrack != "Only One (Live)" || plan.ExpectedDuration != 201 {
+		t.Fatalf("single track plan missing track-only metadata: %+v", plan)
+	}
+	if plan.NeteaseTrackOnly {
+		t.Fatal("non-Netease single track must not force NetEase-only fallback")
+	}
+}
+
 func subscriptionJobPlan(t *testing.T, application *App, jobID string) SearchPlan {
 	t.Helper()
 	job, err := application.flows.Job(jobID)

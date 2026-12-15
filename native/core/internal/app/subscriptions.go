@@ -717,6 +717,13 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 		RootJobID: jobID, Scene: "playlist", Query: album, ExpectedTitle: album, ExpectedArtist: artist,
 		EnabledSites: sites.EnabledSites, StreamingEnabled: streaming,
 	}
+	plan.TrackOnly = len(tracks) == 1 && !completeAlbum
+	if len(tracks) == 1 {
+		plan.PlaylistTrack = tracks[0].Title
+		if seconds, parseErr := strconv.ParseFloat(strings.TrimSpace(tracks[0].Duration), 64); parseErr == nil && seconds > 0 {
+			plan.ExpectedDuration = int(seconds + 0.5)
+		}
+	}
 	if strings.HasPrefix(playlistID, "netease-") {
 		albumID := int64(0)
 		allSameAlbum, allHaveSongIDs := len(tracks) > 0, len(tracks) > 0

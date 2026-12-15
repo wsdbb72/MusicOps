@@ -705,7 +705,7 @@ func (a *App) buildDownloadPlan(job workflow.Job, savePath, category, tags strin
 		}
 		upgrade = plan.LibraryTracks
 	}
-	trackOnly := plan.NeteaseTrackOnly
+	trackOnly := plan.NeteaseTrackOnly || plan.TrackOnly
 	if strings.TrimSpace(plan.PlaylistTrack) != "" &&
 		normalizeKey(plan.ExpectedTitle) == normalizeKey(plan.PlaylistTrack) {
 		trackOnly = true

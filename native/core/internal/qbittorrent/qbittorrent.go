@@ -61,7 +61,7 @@ var (
 	// ErrNotAuthenticated is returned when an API call is made before Login.
 	ErrNotAuthenticated = errors.New("qbittorrent: not logged in")
 	// ErrUnsupportedVersion is returned when the server version is outside
-	// the supported 4.6.0-5.2.2 range.
+	// the supported 4.6.0-5.x range.
 	ErrUnsupportedVersion = errors.New("qbittorrent: unsupported version")
 	// ErrUnexpectedSchema is returned when a response is not the JSON shape
 	// the API documents.
@@ -179,10 +179,10 @@ type Capabilities struct {
 	WebAPIVersion string
 }
 
-// Supported reports whether v is inside the supported 4.6.0-5.2.2 range.
+// Supported reports whether v is inside the supported 4.6.0-5.x range.
 func (v Version) Supported() bool {
 	return !v.IsZero() && v.Compare(Version{Major: 4, Minor: 6, Patch: 0}) >= 0 &&
-		v.Compare(Version{Major: 5, Minor: 2, Patch: 2}) <= 0
+		v.Major < 6
 }
 
 // Config configures a Client. Password is held in memory only and never
@@ -556,7 +556,7 @@ func (c *Client) ensureVersion(ctx context.Context) (Version, string, error) {
 
 // Capabilities returns the supported range, the initial stop parameter and
 // the autoTMM requirement for the connected server. It returns
-// ErrUnsupportedVersion when the server version is outside 4.6.0-5.2.2.
+// ErrUnsupportedVersion when the server version is outside 4.6.0-5.x.
 func (c *Client) Capabilities(ctx context.Context) (Capabilities, error) {
 	version, webAPI, err := c.ensureVersion(ctx)
 	if err != nil {

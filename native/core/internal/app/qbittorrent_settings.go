@@ -309,6 +309,9 @@ func (a *App) testQBittorrent(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, qbittorrent.ErrBanned):
 			code = "BANNED"
 			message = "qBittorrent 暂时封禁了本机 IP，等封禁时间过去再试（" + err.Error() + "）"
+		case errors.Is(err, qbittorrent.ErrUnsupportedVersion):
+			code = "UNSUPPORTED_VERSION"
+			message = "已连上 qBittorrent，但版本不受支持（仅支持 4.6.0–5.x）"
 		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": code, "error": message})
 		return

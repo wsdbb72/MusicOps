@@ -26,6 +26,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/qbittorrent"
 )
 
 // artworkTarget is one resolved request: the full URL without the query, the
@@ -108,8 +110,8 @@ func artworkBase(raw string) (string, error) {
 	switch parsed.Scheme {
 	case "https":
 	case "http":
-		if !loopbackURL(parsed.String()) {
-			return "", errors.New("歌词/封面地址须为 HTTPS（本机回环可用 HTTP）")
+		if !loopbackURL(parsed.String()) && !qbittorrent.LocalServiceHost(parsed.Hostname()) {
+			return "", errors.New("歌词/封面地址须为 HTTPS（本机或内网容器可用 HTTP）")
 		}
 	default:
 		return "", errors.New("歌词/封面地址须为 http 或 https")

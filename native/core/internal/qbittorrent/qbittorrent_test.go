@@ -718,7 +718,8 @@ func TestCapabilitiesByVersion(t *testing.T) {
 		{"4.6.0", "paused", true},
 		{"4.6.5", "paused", true},
 		{"5.2.2", "stopped", true},
-		{"5.3.0", "stopped", false},
+		{"5.3.0", "stopped", true},
+		{"6.0.0", "stopped", false},
 		{"4.5.9", "paused", false},
 	} {
 		fake := newFakeQBT(t, tc.version)
@@ -1250,8 +1251,9 @@ func TestParseVersion(t *testing.T) {
 		t.Errorf("AtLeast broken")
 	}
 	v460 := Version{4, 6, 0}
-	v523 := Version{5, 2, 3}
-	if !v460.Supported() || v523.Supported() {
+	v530 := Version{5, 3, 0}
+	v600 := Version{6, 0, 0}
+	if !v460.Supported() || !v530.Supported() || v600.Supported() {
 		t.Errorf("Supported range broken")
 	}
 }

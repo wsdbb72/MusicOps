@@ -267,3 +267,22 @@ func TestLyricsCandidateAcceptsBothFieldNames(t *testing.T) {
 		}
 	}
 }
+
+func TestLyricsAllowsInternalServiceHostAndStillRefusesPublicHTTP(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	if recorder := postCode(t, application, "/v1/settings/lyrics", map[string]any{
+		"base_url": "http://lrcapi:28883",
+	}); recorder.Code != http.StatusOK {
+		t.Fatalf("expected internal lrcapi host to be accepted, got %d %s", recorder.Code, recorder.Body.String())
+	}
+	base, err := artworkBase("http://lrcapi:28883")
+	if err != nil || base != "http://lrcapi:28883" {
+		t.Fatalf("artworkBase(http://lrcapi:28883) = (%q, %v), want http://lrcapi:28883", base, err)
+	}
+	if recorder := postCode(t, application, "/v1/settings/lyrics", map[string]any{
+		"base_url": "http://lyrics.example.com",
+	}); recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected public HTTP host to be refused, got %d %s", recorder.Code, recorder.Body.String())
+	}
+}

@@ -1,3 +1,9 @@
+MusicOps 1.0.82
+
+- 防止非合辑单曲入库继承上游 `Various Artists` 或 `COMPILATION=1` 标签（`library_selected.go` / `qobuz.go` / `netease.go` / `streamengine.go`）：新增 `sanitizeNonCompilationAlbumArtist`，当非合辑专辑/单曲已明确具备具体艺人时，阻止上游合辑标签覆盖并清理误带的 `COMPILATION=1`。
+- 兼容 qBittorrent `5.3.x`（`qbittorrent.go` / `qbittorrent_settings.go`）：将支持版本范围由 `4.6.0-5.2.2` 扩展至 `4.6.0-5.x`，并在配置测试时明确区分 `UNSUPPORTED_VERSION` 错误码。
+- 支持内网与 Docker 同网段明文 HTTP 歌词/封面服务（`lyrics.go` / `artwork.go`）：在保持公网地址强制 HTTPS 的前提下，允许 `http://lrcapi:28883` 等同机/Docker 单标签内网服务名保存、免鉴权连通测试与刮削调用。
+
 MusicOps 1.0.81
 
 - 修复发布工作流 `desktop-release.yml` 中 `docker_latest` 任务因未直接依赖 `windows` 任务导致 `RELEASE_VERSION` 为空而无法自动推进 Docker `latest` 标签的问题。

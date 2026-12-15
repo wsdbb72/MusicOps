@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
+	"github.com/wsdbb72/MusicOps/native/core/internal/qbittorrent"
 )
 
 // lyricsSettingsKey is the persisted lyrics/cover service configuration.
@@ -111,28 +112,31 @@ func validateLyricsPath(path string) error {
 	return nil
 }
 
+// cleanLyricsServiceURL 校验歌词服务地址：公网地址必须 HTTPS；本机回环或同网段内网服务名允许 HTTP。
+func cleanLyricsServiceURL(raw string) (cleaned string, host string, isHTTPS bool, ok bool) {
+	if c, h, err := cleanURL(raw, true); err == nil && c != "" {
+		return c, h, true, true
+	}
+	if c, h, err := cleanURL(raw, false); err == nil && c != "" && (loopbackURL(c) || qbittorrent.LocalServiceHost(h)) {
+		return c, h, false, true
+	}
+	return "", "", false, false
+}
+
 // lyricsServiceHost returns the host a saved credential is bound to. It
-// mirrors validateLyricsSettings: HTTPS anywhere, HTTP only on loopback.
+// mirrors validateLyricsSettings: HTTPS anywhere, HTTP only on loopback or
+// local/Docker-internal service hosts.
 func lyricsServiceHost(base string) string {
-	if cleaned, host, err := cleanURL(base, true); err == nil && cleaned != "" {
-		return host
+	_, host, _, ok := cleanLyricsServiceURL(base)
+	if !ok {
+		return ""
 	}
-	if loopback, host, err := cleanURL(base, false); err == nil && loopbackURL(loopback) {
-		return host
-	}
-	return ""
+	return host
 }
 
 func validateLyricsSettings(in lyricsSettings) error {
-	cleaned, _, err := cleanURL(in.BaseURL, true)
-	if err != nil || cleaned == "" {
-		// A service on this machine may be plain HTTP: the URL never leaves
-		// the host, and that is how an LrcApi container on 127.0.0.1 serves
-		// by default. Anything remote still has to be HTTPS.
-		loopback, _, loopErr := cleanURL(in.BaseURL, false)
-		if loopErr != nil || !loopbackURL(loopback) {
-			return errors.New("歌词服务地址须为干净的 HTTPS 地址（本机回环可用 HTTP）")
-		}
+	if _, _, _, ok := cleanLyricsServiceURL(in.BaseURL); !ok {
+		return errors.New("歌词服务地址须为干净的 HTTPS 地址（本机或内网容器可用 HTTP）")
 	}
 	for _, path := range []string{in.LyricsPath, in.CandidatesPath, in.CoverPath} {
 		if err := validateLyricsPath(path); err != nil {
@@ -375,29 +379,30 @@ func (a *App) testLyrics(w http.ResponseWriter, r *http.Request) {
 	if body.BaseURL != "" {
 		baseURL = strings.TrimSpace(body.BaseURL)
 	}
-	if _, _, err := cleanURL(baseURL, true); err != nil || baseURL == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "歌词服务地址须为干净的 HTTPS 地址"})
+	cleanedURL, host, isHTTPS, ok := cleanLyricsServiceURL(baseURL)
+	if !ok || cleanedURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "歌词服务地址须为干净的 HTTPS 地址（本机或内网容器可用 HTTP）"})
 		return
 	}
-	if body.BaseURL != "" && body.BaseURL != saved.BaseURL && body.Authorization == "" {
+	if body.BaseURL != "" && body.BaseURL != saved.BaseURL && body.Authorization == "" && isHTTPS {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "地址已改变，请填写鉴权值"})
 		return
 	}
 	authorization := body.Authorization
-	if authorization == "" {
+	if authorization == "" && a.vault != nil {
+		if stored, found, err := a.vault.Get(lyricsAuthRef, host); err == nil && found && stored != "" {
+			authorization = stored
+		}
+	}
+	if authorization == "" && isHTTPS {
 		if a.vault == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
 		}
-		_, host, _ := cleanURL(baseURL, true)
-		stored, found, err := a.vault.Get(lyricsAuthRef, host)
-		if err != nil || !found || stored == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "NOT_CONFIGURED", "error": "尚未保存该地址的鉴权值"})
-			return
-		}
-		authorization = stored
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "NOT_CONFIGURED", "error": "尚未保存该地址的鉴权值"})
+		return
 	}
-	endpoint := strings.TrimSuffix(baseURL, "/") + saved.CandidatesPath
+	endpoint := cleanedURL + saved.CandidatesPath
 	query := url.Values{}
 	query.Set("title", "童年")
 	query.Set("artist", "罗大佑")
@@ -410,7 +415,9 @@ func (a *App) testLyrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set(saved.AuthHeader, authorization)
+	if authorization != "" {
+		req.Header.Set(saved.AuthHeader, authorization)
+	}
 	resp, err := noRedirectClient.Do(req)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "LYRICS_UNAVAILABLE", "error": err.Error()})

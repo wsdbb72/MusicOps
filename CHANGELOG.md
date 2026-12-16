@@ -1,3 +1,8 @@
+MusicOps 1.0.95
+
+- **多歌手专辑艺人标签补齐（Navidrome 合作专辑归属）**：在保持 `ALBUMARTIST` 单值主艺人（兼容 Plex）的同时，写入多值 `ALBUMARTISTS` 标签，供 Navidrome 把合作专辑挂到每位合作歌手主页。修复 1.0.94 后 Navidrome 点击第二歌手看不到合作专辑的问题。
+- **回归测试**：更新多歌手标签与 scrape 断言覆盖 `ALBUMARTISTS`。
+
 MusicOps 1.0.94
 
 - **Plex 多歌手标签修正**：`ARTIST` 只写入主艺人，完整多歌手列表保留在多值 `ARTISTS` 标签（供 Navidrome/OpAmp 多歌手解析）。Plex 不拆分 `" / "` 并把分隔符当成歌手名字、还会把重复 `ARTIST` 用 `;` 拼进 `originalTitle`；改为单值主艺人后 Plex 曲目艺人恢复为干净的主艺人名，合作信息保留在歌名/`ARTISTS` 中。

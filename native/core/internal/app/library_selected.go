@@ -478,6 +478,17 @@ func syncArtistTagAliases(raw map[string][]string, artistValues []string, albumA
 	}
 	if trimmed := primaryAlbumArtistValue(albumArtist); trimmed != "" {
 		raw["ALBUMARTIST"] = []string{trimmed}
+		// Plex 只认单值 ALBUMARTIST（多值/分隔串会被当成一个歌手名）；
+		// Navidrome 用多值 ALBUMARTISTS 决定歌手主页收录哪些合作专辑。
+		albumArtists := normalizedArtistValues(raw["ALBUMARTISTS"])
+		if len(artists) > 1 {
+			albumArtists = append([]string(nil), artists...)
+		}
+		if len(albumArtists) > 1 {
+			raw["ALBUMARTISTS"] = albumArtists
+		} else {
+			delete(raw, "ALBUMARTISTS")
+		}
 		deleteAlbumArtistAliasTags(raw)
 	}
 }
@@ -490,11 +501,12 @@ func deleteArtistAliasTags(raw map[string][]string) {
 	}
 }
 
-// deleteAlbumArtistAliasTags 清理专辑艺人别名标签；ALBUMARTIST 只保留主艺人。
+// deleteAlbumArtistAliasTags 清理专辑艺人别名标签；ALBUMARTIST 只保留主艺人，
+// ALBUMARTISTS 作为标准多值专辑艺人列表保留。
 func deleteAlbumArtistAliasTags(raw map[string][]string) {
 	for _, alias := range []string{
 		"ALBUM ARTIST", "ALBUM_ARTIST", "ALBUMARTIST_CREDIT",
-		"ALBUMARTISTS", "ALBUM_ARTISTS", "ALBUMARTISTS_CREDIT", "ALBUMARTISTS_SORT",
+		"ALBUM_ARTISTS", "ALBUMARTISTS_CREDIT", "ALBUMARTISTS_SORT",
 	} {
 		delete(raw, alias)
 	}

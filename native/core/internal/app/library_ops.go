@@ -900,6 +900,7 @@ func desiredTags(view *catalogReleaseView, track catalogReleaseTrack) map[string
 			desired["ARTIST"] = []string{artistDisplayCredit(artists)}
 			if len(artists) > 1 {
 				desired["ARTISTS"] = artists
+				desired["ALBUMARTISTS"] = append([]string(nil), artists...)
 			}
 		}
 	}

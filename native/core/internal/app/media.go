@@ -431,17 +431,19 @@ func writeFLACTags(path string, updates map[string][]string) error {
 	unlock := lockGenericTagPath(path)
 	defer unlock()
 	// 统一入口兜底：ARTIST 只保存主艺人，多歌手列表写入 ARTISTS 多值标签；
-	// ALBUMARTIST 只保留主艺人。Plex 不拆分 " / " 且会把重复 ARTIST 注释用
-	// ";" 拼进 originalTitle，只有单值主艺人能让 Plex 识别出干净歌手名。
-	normalized := make(map[string][]string, len(updates)+1)
+	// ALBUMARTIST 只保留主艺人，多歌手列表写入 ALBUMARTISTS（Navidrome 用来
+	// 把合作专辑挂到每位歌手主页）。Plex 不拆分 " / " 且会把重复 ARTIST 注释
+	// 用 ";" 拼进 originalTitle，只有单值主艺人能让 Plex 识别出干净歌手名。
+	normalized := make(map[string][]string, len(updates)+2)
 	for key, values := range updates {
 		normalized[key] = append([]string(nil), values...)
 	}
+	var artists []string
 	if artistValues, ok := normalized["ARTIST"]; ok {
 		if len(artistValues) == 0 {
 			normalized["ARTISTS"] = nil
 		} else {
-			artists := normalizedArtistValues(artistValues)
+			artists = normalizedArtistValues(artistValues)
 			if list, okList := normalized["ARTISTS"]; okList && len(list) > 0 {
 				if parsed := normalizedArtistValues(list); len(parsed) > 0 {
 					artists = parsed
@@ -462,6 +464,15 @@ func writeFLACTags(path string, updates map[string][]string) error {
 			normalized["ALBUMARTIST"] = []string{primary}
 		}
 	}
+	if albumArtistsValues, ok := normalized["ALBUMARTISTS"]; ok {
+		if parsed := normalizedArtistValues(albumArtistsValues); len(parsed) > 1 {
+			normalized["ALBUMARTISTS"] = parsed
+		} else {
+			normalized["ALBUMARTISTS"] = nil
+		}
+	} else if len(artists) > 1 {
+		normalized["ALBUMARTISTS"] = append([]string(nil), artists...)
+	}
 	updates = normalized
 	if err := checkNotHardlinked(path); err != nil {
 		return &tagWriteError{code: "HARDLINK_EDIT_FORBIDDEN", status: http.StatusConflict, err: err}
@@ -479,6 +490,7 @@ func writeFLACTags(path string, updates map[string][]string) error {
 			delete(merged, key)
 			switch key {
 			case "ALBUMARTIST":
+				delete(merged, "ALBUMARTISTS")
 				deleteAlbumArtistAliasTags(merged)
 			case "ARTIST":
 				delete(merged, "ARTISTS")
@@ -487,7 +499,7 @@ func writeFLACTags(path string, updates map[string][]string) error {
 		} else {
 			merged[key] = append([]string(nil), values...)
 			switch key {
-			case "ALBUMARTIST":
+			case "ALBUMARTIST", "ALBUMARTISTS":
 				if !allTagValuesGarbage("ALBUMARTIST", values) {
 					deleteAlbumArtistAliasTags(merged)
 				}

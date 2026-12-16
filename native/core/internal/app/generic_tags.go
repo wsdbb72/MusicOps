@@ -333,13 +333,15 @@ func writeGenericFLACTags(ctx context.Context, path string, updates map[string][
 		if len(rawArtist) == 0 {
 			delete(merged, "ARTIST")
 			delete(merged, "ARTISTS")
+		} else if len(artists) > 1 {
+			merged["ARTIST"] = []string{artistDisplayCredit(artists)}
+			merged["ARTISTS"] = append([]string(nil), artists...)
+			if _, explicit := updates["ALBUMARTISTS"]; !explicit {
+				merged["ALBUMARTISTS"] = append([]string(nil), artists...)
+			}
 		} else if len(artists) > 0 {
 			merged["ARTIST"] = []string{artistDisplayCredit(artists)}
-			if len(artists) > 1 {
-				merged["ARTISTS"] = append([]string(nil), artists...)
-			} else {
-				delete(merged, "ARTISTS")
-			}
+			delete(merged, "ARTISTS")
 		}
 		deleteArtistAliasTags(merged)
 	}
@@ -361,9 +363,17 @@ func writeGenericFLACTags(ctx context.Context, path string, updates map[string][
 				values = []string{primary}
 			}
 		}
+		if key == "ALBUMARTISTS" {
+			if parsed := normalizedArtistValues(values); len(parsed) > 1 {
+				values = parsed
+			} else {
+				delete(merged, key)
+				continue
+			}
+		}
 		merged[key] = append([]string(nil), values...)
 		switch key {
-		case "ALBUMARTIST":
+		case "ALBUMARTIST", "ALBUMARTISTS":
 			deleteAlbumArtistAliasTags(merged)
 		}
 	}

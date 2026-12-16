@@ -430,9 +430,9 @@ func (e *tagWriteError) Error() string { return e.err.Error() }
 func writeFLACTags(path string, updates map[string][]string) error {
 	unlock := lockGenericTagPath(path)
 	defer unlock()
-	// 统一入口兜底：ARTIST 保存为单个展示字符串（" / " 连接），多歌手列表
-	// 写入 ARTISTS 多值标签；ALBUMARTIST 只保留主艺人。Plex 会把重复的
-	// ARTIST 注释用 ";" 拼进 originalTitle，所以不能再用重复 ARTIST 存多歌手。
+	// 统一入口兜底：ARTIST 只保存主艺人，多歌手列表写入 ARTISTS 多值标签；
+	// ALBUMARTIST 只保留主艺人。Plex 不拆分 " / " 且会把重复 ARTIST 注释用
+	// ";" 拼进 originalTitle，只有单值主艺人能让 Plex 识别出干净歌手名。
 	normalized := make(map[string][]string, len(updates)+1)
 	for key, values := range updates {
 		normalized[key] = append([]string(nil), values...)

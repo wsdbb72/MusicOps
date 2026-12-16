@@ -60,7 +60,7 @@ func TestSyncArtistTagAliasesRemovesStaleSeparatorCredit(t *testing.T) {
 		"ARTISTS_SORT":        {"Alec Benjamin"},
 	}
 	syncArtistTagAliases(raw, []string{"Alec Benjamin", "Alessia Cara"}, "Alec Benjamin")
-	if got := raw["ARTIST"]; len(got) != 1 || got[0] != "Alec Benjamin / Alessia Cara" {
+	if got := raw["ARTIST"]; len(got) != 1 || got[0] != "Alec Benjamin" {
 		t.Fatalf("ARTIST=%q", got)
 	}
 	if got := raw["ARTISTS"]; len(got) != 2 || got[0] != "Alec Benjamin" || got[1] != "Alessia Cara" {
@@ -103,7 +103,7 @@ func TestWriteFLACTagsKeepsMultiArtistAndCleansAliases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Raw["ARTIST"]) != 1 || got.Raw["ARTIST"][0] != "Alec Benjamin / Alessia Cara" {
+	if len(got.Raw["ARTIST"]) != 1 || got.Raw["ARTIST"][0] != "Alec Benjamin" {
 		t.Fatalf("ARTIST=%q", got.Raw["ARTIST"])
 	}
 	if len(got.Raw["ARTISTS"]) != 2 || got.Raw["ARTISTS"][0] != "Alec Benjamin" || got.Raw["ARTISTS"][1] != "Alessia Cara" {
@@ -165,7 +165,7 @@ func TestPlaylistScrapeNormalizesMultiArtistCredits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tags.Raw["ARTIST"]) != 1 || tags.Raw["ARTIST"][0] != "Alec Benjamin / Alessia Cara" {
+	if len(tags.Raw["ARTIST"]) != 1 || tags.Raw["ARTIST"][0] != "Alec Benjamin" {
 		t.Fatalf("ARTIST=%q", tags.Raw["ARTIST"])
 	}
 	if len(tags.Raw["ARTISTS"]) != 2 || tags.Raw["ARTISTS"][0] != "Alec Benjamin" || tags.Raw["ARTISTS"][1] != "Alessia Cara" {
@@ -215,7 +215,7 @@ func TestWriteFLACTagsNormalizesJoinedArtistCredits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Raw["ARTIST"]) != 1 || got.Raw["ARTIST"][0] != "¥$ / Kanye West / Ty Dolla $ign" {
+	if len(got.Raw["ARTIST"]) != 1 || got.Raw["ARTIST"][0] != "¥$" {
 		t.Fatalf("ARTIST=%q", got.Raw["ARTIST"])
 	}
 	if strings.Join(got.Raw["ARTISTS"], "|") != "¥$|Kanye West|Ty Dolla $ign" {
@@ -233,7 +233,7 @@ func TestDesiredTagsNeverWritesJoinedAlbumArtist(t *testing.T) {
 	if len(desired["ALBUMARTIST"]) != 1 || desired["ALBUMARTIST"][0] != "¥$" {
 		t.Fatalf("ALBUMARTIST=%q", desired["ALBUMARTIST"])
 	}
-	if len(desired["ARTIST"]) != 1 || desired["ARTIST"][0] != "¥$ / Kanye West / Ty Dolla $ign" {
+	if len(desired["ARTIST"]) != 1 || desired["ARTIST"][0] != "¥$" {
 		t.Fatalf("ARTIST=%q", desired["ARTIST"])
 	}
 	if strings.Join(desired["ARTISTS"], "|") != "¥$|Kanye West|Ty Dolla $ign" {
@@ -265,7 +265,7 @@ func TestPlaylistScrapePreservesSourceTrackArtists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tags.Raw["ARTIST"]) != 1 || tags.Raw["ARTIST"][0] != "Original A / Original B" {
+	if len(tags.Raw["ARTIST"]) != 1 || tags.Raw["ARTIST"][0] != "Original A" {
 		t.Fatalf("source ARTIST was overwritten: %q", tags.Raw["ARTIST"])
 	}
 	if len(tags.Raw["ARTISTS"]) != 2 || tags.Raw["ARTISTS"][0] != "Original A" || tags.Raw["ARTISTS"][1] != "Original B" {

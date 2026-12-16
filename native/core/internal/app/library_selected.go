@@ -427,19 +427,19 @@ func normalizedArtistValues(values []string) []string {
 	return out
 }
 
-// artistDisplayCredit joins individual artists into the single display string
-// kept in ARTIST. Plex joins repeated ARTIST comments with ";" into one
-// artist string, so a single human-readable ARTIST plus the standards-based
-// multi-value ARTISTS list (Navidrome/Roon/Plex/Picard convention) keeps all
-// three scanners clean while still exposing every performer individually.
+// artistDisplayCredit returns the single primary artist for ARTIST. Plex
+// stores only one track artist string (originalTitle) and concatenates
+// repeated ARTIST comments with ";", so writing "A / B" or repeated ARTIST
+// values makes Plex treat the separator/list as one literal artist name.
+// The complete performer list lives in the multi-value ARTISTS tag used by
+// Navidrome/Picard.
 func artistDisplayCredit(artists []string) string {
-	clean := make([]string, 0, len(artists))
 	for _, artist := range artists {
 		if trimmed := strings.TrimSpace(artist); trimmed != "" {
-			clean = append(clean, trimmed)
+			return trimmed
 		}
 	}
-	return strings.Join(clean, " / ")
+	return ""
 }
 
 // fileArtistValues returns the discrete performer list from a FLAC file,

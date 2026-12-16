@@ -99,7 +99,7 @@ func TestNeteasePlaylistUsesSafeAlternateRecordingWhenExactURLMissing(t *testing
 	}
 	tags := readTags(t, path)
 	if tags.Title != "Song" || tags.Album != "Album" || strings.Join(fileArtistValues(tags), " / ") != "Artist / Featured Guest" ||
-		len(tags.Raw["ARTIST"]) != 1 || tags.Raw["ARTIST"][0] != "Artist / Featured Guest" {
+		len(tags.Raw["ARTIST"]) != 1 || tags.Raw["ARTIST"][0] != "Artist" {
 		t.Fatalf("playlist identity was not restored: title=%q album=%q artist=%q artists=%v", tags.Title, tags.Album, tags.Raw["ARTIST"], fileArtistValues(tags))
 	}
 	body, err := os.ReadFile(path)
@@ -257,8 +257,8 @@ func TestNeteaseRecoveredTagsKeepFullLongMetadata(t *testing.T) {
 	if strings.Join(credited, " / ") != longArtist {
 		t.Fatalf("credited artists=%q want=%q", strings.Join(credited, " / "), longArtist)
 	}
-	if len(tags.Raw["ARTIST"]) != 1 || tags.Raw["ARTIST"][0] != strings.Join(credited, " / ") {
-		t.Fatalf("ARTIST display=%q want=%q", tags.Raw["ARTIST"], strings.Join(credited, " / "))
+	if len(tags.Raw["ARTIST"]) != 1 || tags.Raw["ARTIST"][0] != credited[0] {
+		t.Fatalf("ARTIST primary=%q want=%q", tags.Raw["ARTIST"], credited[0])
 	}
 }
 

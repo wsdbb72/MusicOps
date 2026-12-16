@@ -122,7 +122,7 @@ func TestStreamEngineWritesSlashSeparatedCreditsAsDiscreteArtists(t *testing.T) 
 	if got := fileArtistValues(tags); len(got) != len(want) || strings.Join(got, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("artists=%q want discrete %q", got, want)
 	}
-	if len(tags.Raw["ARTIST"]) != 1 || tags.Raw["ARTIST"][0] != strings.Join(want, " / ") {
+	if len(tags.Raw["ARTIST"]) != 1 || tags.Raw["ARTIST"][0] != want[0] {
 		t.Fatalf("ARTIST display=%q", tags.Raw["ARTIST"])
 	}
 	if tags.AlbumArtist != want[0] {

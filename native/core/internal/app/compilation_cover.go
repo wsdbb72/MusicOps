@@ -126,8 +126,9 @@ func (a *App) ensureLibraryCompilationCovers(ctx context.Context, byDir map[stri
 			if err != nil {
 				continue
 			}
+			// 同目录曲目共享专辑艺人；首个可读文件的标签即可判定整目录。
 			if !pathIsCompilationRelease(path, tags) {
-				continue
+				break
 			}
 			if err := ensureCompilationFolderCover(dir, nil); err != nil {
 				log.Printf("写入合辑目录封面失败 %s: %v", filepath.Base(dir), err)

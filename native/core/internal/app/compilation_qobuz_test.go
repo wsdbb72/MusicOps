@@ -311,8 +311,14 @@ func TestQobuzDirectDownloadGETAndPOSTArtistAliases(t *testing.T) {
 	}
 
 	notFound := directDownloadRequest(t, application, http.MethodPost, "/v1/qobuz/direct-download", "anyuser", "test-password-16b",
-		[]byte(`{"artist":"Nobody At All","title":"Wake Me Up"}`))
+		[]byte(`{"artist":"Nobody At All","title":"Completely Different Song"}`))
 	if notFound.Code != http.StatusNotFound {
-		t.Fatalf("unmatched explicit artist returned %d, want 404", notFound.Code)
+		t.Fatalf("unmatched explicit title returned %d, want 404", notFound.Code)
+	}
+	// Qobuz 只登记艺人本名时，严格匹配失败后允许按唯一标题回落。
+	relaxed := directDownloadRequest(t, application, http.MethodPost, "/v1/qobuz/direct-download", "anyuser", "test-password-16b",
+		[]byte(`{"artist":"Avicii","title":"Wake Me Up"}`))
+	if relaxed.Code != http.StatusOK {
+		t.Fatalf("relaxed title match returned %d: %s", relaxed.Code, relaxed.Body.String())
 	}
 }

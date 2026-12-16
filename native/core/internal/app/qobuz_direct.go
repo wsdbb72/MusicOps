@@ -189,6 +189,16 @@ func (a *App) qobuzDirectDownloadHandler(w http.ResponseWriter, r *http.Request)
 		var picked *qobuz.Track
 		if len(ranked) > 0 {
 			picked = &ranked[0]
+		} else if params.Artist != "" && params.Title != "" {
+			// Qobuz 可能只登记艺人本名（如 Tim Bergling 而非 Avicii），且专辑
+			// 艺人字段同样缺失别名；严格匹配失败后退回到仅按标题与版本严格
+			// 匹配，由 Qobuz 的相关度顺序决定候选。
+			relaxedPlan := plan
+			relaxedPlan.ExpectedArtist = ""
+			relaxed := rankQobuzTracks(relaxedPlan, tracks)
+			if len(relaxed) > 0 {
+				picked = &relaxed[0]
+			}
 		} else if params.Artist == "" && params.Title == "" {
 			// 仅泛化关键词查询才退回首个可用结果；显式指定歌手/标题时必须命中核实后的候选。
 			for i := range tracks {

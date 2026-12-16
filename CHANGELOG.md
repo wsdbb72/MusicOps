@@ -1,3 +1,7 @@
+MusicOps 1.0.92
+
+- **Qobuz 直下 POST artist/title 回落匹配**：当 Qobuz 仅以艺人本名登记（如 `Tim Bergling` 而用户传 `Avicii`）导致严格艺人匹配失败时，显式 `artist` + `title` 请求退回仅按标题与版本限定词严格匹配并按相关度取首个候选，修复 POST JSON 直下返回 404。
+
 MusicOps 1.0.91
 
 - **歌单原专辑优先，根除合辑错版本**：`hasPlaylistRow` 跨专辑匹配不再让群星 / Various Artists 合辑里的同曲副本满足明确指向原专辑的歌单行；原专辑入库后歌单会使用原版本，显式选择合辑歌单的行仍按合辑专辑匹配。

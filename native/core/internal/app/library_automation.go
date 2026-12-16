@@ -779,6 +779,11 @@ func (a *App) runLibraryAutomationPass(ctx context.Context, settings libraryAuto
 		state.setPhase("scrape")
 		a.runAutomatedScrape(ctx, root, paths, settings.Upgrade)
 	}
+	if ctx.Err() == nil {
+		// 合辑目录缺少统一目录封面时，Plex/Navidrome 会把单曲内嵌图当成
+		// 专辑封面；在每轮自动化扫描后补齐缺失的 cover.jpg。
+		a.ensureLibraryCompilationCovers(ctx, byDir)
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

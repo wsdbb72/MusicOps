@@ -234,6 +234,7 @@ func (cache *playlistPresenceCache) restorePending(items []audiorelease.Verified
 
 type playlistRecordingTags struct {
 	artists         []string
+	albumArtist     string
 	album           string
 	title           string
 	duration        float64
@@ -1099,7 +1100,7 @@ func playlistRecordingsFromScan(entry cachedLibraryScan) (playlistRecordingTags,
 		return playlistRecordingTags{}, false
 	}
 	return playlistRecordingTags{
-		artists: artists, album: entry.Album, title: entry.Title, duration: entry.Duration,
+		artists: artists, albumArtist: entry.AlbumArtist, album: entry.Album, title: entry.Title, duration: entry.Duration,
 		trackTotal: entry.TrackTotal, trackTotalKnown: entry.MetadataVersion >= libraryAutomationMetadataVersion,
 	}, true
 }
@@ -1144,12 +1145,12 @@ func (index playlistLibraryIndex) recording(path string) playlistRecordingTags {
 		if strings.EqualFold(filepath.Ext(path), ".flac") {
 			if tags, err := readFLACTagsPrefix(path); err == nil {
 				duration, _ := flacDuration(tags.StreamInfo)
-				return playlistRecordingTags{artists: tags.Artists, album: tags.Album, title: tags.Title, duration: duration, trackTotal: flacTrackTotal(tags), trackTotalKnown: true}, !index.contextDone()
+				return playlistRecordingTags{artists: tags.Artists, albumArtist: tags.AlbumArtist, album: tags.Album, title: tags.Title, duration: duration, trackTotal: flacTrackTotal(tags), trackTotalKnown: true}, !index.contextDone()
 			}
 			return playlistRecordingTags{}, !index.contextDone()
 		}
-		artists, album, title, duration := playlistRecordingEvidenceContext(index.ctx, path)
-		return playlistRecordingTags{artists: artists, album: album, title: title, duration: duration}, !index.contextDone()
+		artists, albumArtist, album, title, duration := playlistRecordingEvidenceDetailContext(index.ctx, path)
+		return playlistRecordingTags{artists: artists, albumArtist: albumArtist, album: album, title: title, duration: duration}, !index.contextDone()
 	}
 	if index.metadata != nil {
 		return index.metadata.recording(path, compute)
@@ -1265,6 +1266,12 @@ func (index playlistLibraryIndex) hasPlaylistRow(row playlistTrack) bool {
 		}
 		albumMatches := strings.TrimSpace(row.Album) == "" || playlistAlbumTagMatches(row.Album, albumTag) ||
 			playlistMatchKey(row.Album) == playlistMatchKey(pathAlbum)
+		// 歌单明确指向某张原专辑时，群星/Various Artists 合辑里的同曲副本
+		// 不能算作该行已入库，否则原专辑版本永远不会被补齐，歌单会一直播放合辑版。
+		specificRow := !isHotSlowCompilationAlbum(row.Album) && !isCompilationArtistLabel(row.Artist)
+		if specificRow && !albumMatches && (isCompilationRelease(tags.albumArtist, albumTag) || isCompilationArtistLabel(pathArtist)) {
+			continue
+		}
 		tolerance := int64(1500)
 		if albumMatches {
 			tolerance = 3000
@@ -1480,26 +1487,31 @@ func playlistRecordingEvidence(path string) (artists []string, album, title stri
 }
 
 func playlistRecordingEvidenceContext(parent context.Context, path string) (artists []string, album, title string, duration float64) {
+	artists, _, album, title, duration = playlistRecordingEvidenceDetailContext(parent, path)
+	return artists, album, title, duration
+}
+
+func playlistRecordingEvidenceDetailContext(parent context.Context, path string) (artists []string, albumArtist, album, title string, duration float64) {
 	if parent == nil {
 		parent = context.Background()
 	}
 	if err := parent.Err(); err != nil {
-		return nil, "", "", 0
+		return nil, "", "", "", 0
 	}
 	if strings.EqualFold(filepath.Ext(path), ".flac") {
 		if tags, err := readFLACTagsPrefix(path); err == nil {
 			duration, _ = flacDuration(tags.StreamInfo)
-			return fileArtistValues(tags), tags.Album, tags.Title, duration
+			return fileArtistValues(tags), tags.AlbumArtist, tags.Album, tags.Title, duration
 		}
-		return nil, "", "", 0
+		return nil, "", "", "", 0
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	if info, err := probeGenericAudio(ctx, path); err == nil {
 		artist := firstNonEmpty(info.Artist, info.AlbumArtist, info.Tags["artist"], info.Tags["artists"])
-		return splitPlaylistArtists(artist), firstNonEmpty(info.Album, info.Tags["album"]), firstNonEmpty(info.Title, info.Tags["title"]), info.Duration
+		return splitPlaylistArtists(artist), info.AlbumArtist, firstNonEmpty(info.Album, info.Tags["album"]), firstNonEmpty(info.Title, info.Tags["title"]), info.Duration
 	}
-	return nil, "", "", 0
+	return nil, "", "", "", 0
 }
 
 func playlistTrackTags(path string) (artists []string, album, title string) {

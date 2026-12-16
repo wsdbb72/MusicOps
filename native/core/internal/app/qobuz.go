@@ -86,6 +86,21 @@ func qobuzSearchQueries(plan SearchPlan) []string {
 	return out
 }
 
+// qobuzTrackArtistIdentity 合并曲目艺人与专辑艺人参与匹配：Qobuz 常以本名登记
+// performer（如 Tim Bergling），而专辑艺人使用广为人知的艺名（Avicii）。
+// 任一侧命中用户给定的艺人即可，展示与文件名仍使用曲目自身的艺人字段。
+func qobuzTrackArtistIdentity(tr qobuz.Track) string {
+	artist := strings.TrimSpace(tr.Artist)
+	albumArtist := strings.TrimSpace(tr.AlbumArtist)
+	if albumArtist == "" || strings.EqualFold(albumArtist, artist) {
+		return artist
+	}
+	if artist == "" {
+		return albumArtist
+	}
+	return artist + " / " + albumArtist
+}
+
 func rankQobuzTracks(plan SearchPlan, tracks []qobuz.Track) []qobuz.Track {
 	type scored struct {
 		track qobuz.Track
@@ -101,7 +116,7 @@ func rankQobuzTracks(plan SearchPlan, tracks []qobuz.Track) []qobuz.Track {
 			ID:       tr.ID,
 			Source:   "qobuz",
 			Name:     tr.FullTitle(),
-			Artist:   tr.Artist,
+			Artist:   qobuzTrackArtistIdentity(tr),
 			Album:    tr.Album,
 			Duration: tr.Duration,
 		}

@@ -113,6 +113,7 @@ func (a *App) qobuzDirectDownloadHandler(w http.ResponseWriter, r *http.Request)
 	var params struct {
 		TrackID  string `json:"track_id"`
 		Query    string `json:"query"`
+		Q        string `json:"q"`
 		Artist   string `json:"artist"`
 		Title    string `json:"title"`
 		FormatID int    `json:"format_id"`
@@ -121,6 +122,9 @@ func (a *App) qobuzDirectDownloadHandler(w http.ResponseWriter, r *http.Request)
 		if err := decode(r, &params); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求 JSON 格式不正确"})
 			return
+		}
+		if strings.TrimSpace(params.Query) == "" {
+			params.Query = params.Q
 		}
 	} else {
 		q := r.URL.Query()

@@ -237,6 +237,80 @@ func ReadMetadata(path string) (*Tags, error) {
 	return tagsFromEntries(entries, streamInfo, hasFrontCover), nil
 }
 
+// ReadFrontCover reads only the embedded type-3 front cover from the FLAC
+// metadata blocks at path without loading audio frames or other pictures.
+func ReadFrontCover(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("flactags: read %s: %w", path, err)
+	}
+	defer file.Close()
+	var magic [4]byte
+	if _, err := io.ReadFull(file, magic[:]); err != nil {
+		return nil, fmt.Errorf("flactags: read %s: %w", path, err)
+	}
+	if string(magic[:3]) == "ID3" {
+		var header [10]byte
+		copy(header[:4], magic[:])
+		if _, err := io.ReadFull(file, header[4:]); err != nil {
+			return nil, fmt.Errorf("flactags: read ID3 header in %s: %w", path, err)
+		}
+		tagSize, ok := id3v2Size(header[:])
+		if !ok {
+			return nil, fmt.Errorf("flactags: invalid ID3v2 header in %s", path)
+		}
+		if header[5]&0x10 != 0 {
+			tagSize += 10
+		}
+		if remaining := int64(tagSize - 10); remaining > 0 {
+			if _, err := file.Seek(remaining, io.SeekCurrent); err != nil {
+				return nil, fmt.Errorf("flactags: skip ID3 tag in %s: %w", path, err)
+			}
+		}
+		if _, err := io.ReadFull(file, magic[:]); err != nil || string(magic[:]) != flacMagic {
+			return nil, fmt.Errorf("flactags: %s has an ID3v2 tag but no FLAC stream", path)
+		}
+	} else if string(magic[:]) != flacMagic {
+		return nil, fmt.Errorf("flactags: %s is not a FLAC file", path)
+	}
+	for blockIndex := 0; ; blockIndex++ {
+		var header [4]byte
+		if _, err := io.ReadFull(file, header[:]); err != nil {
+			return nil, fmt.Errorf("flactags: read metadata header in %s: %w", path, err)
+		}
+		last := header[0]&0x80 != 0
+		typ := header[0] & 0x7f
+		length := int(header[1])<<16 | int(header[2])<<8 | int(header[3])
+		if typ == blockInvalid || (typ >= blockReservedMin && typ <= blockReservedMax) {
+			return nil, fmt.Errorf("flactags: invalid or reserved metadata block type %d", typ)
+		}
+		if blockIndex == 0 && typ != blockStreamInfo {
+			return nil, fmt.Errorf("flactags: first metadata block is type %d, want STREAMINFO (0)", typ)
+		}
+		if typ == blockPicture {
+			if length > 64<<20 {
+				return nil, fmt.Errorf("flactags: PICTURE block too large in %s", path)
+			}
+			payload := make([]byte, length)
+			if _, err := io.ReadFull(file, payload); err != nil {
+				return nil, fmt.Errorf("flactags: read PICTURE in %s: %w", path, err)
+			}
+			if pictureType(payload) == 3 {
+				if picture := pictureBytes(payload); picture != nil {
+					return picture, nil
+				}
+			}
+		} else if length > 0 {
+			if _, err := file.Seek(int64(length), io.SeekCurrent); err != nil {
+				return nil, fmt.Errorf("flactags: skip metadata block %d in %s: %w", typ, path, err)
+			}
+		}
+		if last {
+			return nil, nil
+		}
+	}
+}
+
 // ReadBytes decodes the tags of an in-memory FLAC file.
 func ReadBytes(data []byte) (*Tags, error) {
 	pf, err := parseFLAC(data)

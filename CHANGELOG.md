@@ -1,3 +1,10 @@
+MusicOps 1.0.91
+
+- **歌单原专辑优先，根除合辑错版本**：`hasPlaylistRow` 跨专辑匹配不再让群星 / Various Artists 合辑里的同曲副本满足明确指向原专辑的歌单行；原专辑入库后歌单会使用原版本，显式选择合辑歌单的行仍按合辑专辑匹配。
+- **合辑目录统一封面**：流媒体入库、种子入库与全库自动化扫描会为缺少目录封面的合辑目录写入确定性的 `cover.jpg`（优先保留已有合法封面），避免 Plex / Navidrome 把某首单曲内嵌封面误当成整张合辑封面。新增 `flactags.ReadFrontCover` 仅读元数据块中的前封面。
+- **Qobuz 直链接口修复**：Basic Auth 按 README 接受任意用户名（密码仍常量时间比较），兼容 `-u anyuser:<WebUI密码>`；Qobuz 候选匹配合并曲目艺人与专辑艺人，修复 POST JSON 指定 `artist/title` 时因艺人本名/艺名差异返回 404；POST JSON 同时支持 `q` 与 `query` 字段。
+- **回归测试**：新增合辑错版本防护、合辑目录封面写入/保留/扫描补齐、Qobuz 任意用户名认证与 GET/POST 直下测试。
+
 MusicOps 1.0.90
 
 - **多歌手展示分隔符修正**：`ARTIST` 单值展示串由 `" • "` 改为 `" / "`。Plex/OpAmp 的 `line_credits` 解析器支持 `/`、`&`、`,`、`;`，不支持 `•`；改用 `" / "` 后 Plex 曲目/专辑艺人可在 OpAmp 中拆成多个可点击的独立歌手并正确进入歌手主页；`ARTISTS` 多值标签保持离散歌手列表供 Navidrome/Roon 使用。`splitPlaylistArtists` 仍兼容旧版 `" • "` 字符串读回。

@@ -436,7 +436,12 @@ func (a *App) authorized(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	return subtle.ConstantTimeCompare(raw, []byte("musicops:"+a.password)) == 1
+	// README 承诺用户名任意（或 musicops），密码为 WebUI 密码；只对密码做常量时间比较。
+	idx := bytes.IndexByte(raw, ':')
+	if idx <= 0 {
+		return false
+	}
+	return subtle.ConstantTimeCompare(raw[idx+1:], []byte(a.password)) == 1
 }
 
 func (a *App) health(w http.ResponseWriter, _ *http.Request) {

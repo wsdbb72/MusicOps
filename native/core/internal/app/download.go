@@ -1863,6 +1863,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 			}
 			wroteLyrics = true
 		}
+		a.ensureCompilationCoverForPath(publishedPath)
 		cleanupIncoming(copiedName, convertedName, incomingName)
 		receipts = append(receipts, publishReceipt{
 			TrackID: strconv.Itoa(position), RequestID: result.RequestID, Path: publishedPath, SHA256: result.SHA256,

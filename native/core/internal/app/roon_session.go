@@ -454,10 +454,10 @@ func (a *App) roonConnect(w http.ResponseWriter, r *http.Request) {
 // roonControl is POST /v1/roon/control.
 func (a *App) roonControl(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ZoneID    string `json:"zone_id"`
-		OutputID  string `json:"output_id"`
-		Control   string `json:"control"`
-		Value     int    `json:"value"`
+		ZoneID   string `json:"zone_id"`
+		OutputID string `json:"output_id"`
+		Control  string `json:"control"`
+		Value    int    `json:"value"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})

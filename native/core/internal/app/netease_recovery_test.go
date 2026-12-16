@@ -98,8 +98,9 @@ func TestNeteasePlaylistUsesSafeAlternateRecordingWhenExactURLMissing(t *testing
 		}
 	}
 	tags := readTags(t, path)
-	if tags.Title != "Song" || tags.Album != "Album" || strings.Join(tags.Artists, " / ") != "Artist / Featured Guest" {
-		t.Fatalf("playlist identity was not restored: title=%q album=%q artists=%v", tags.Title, tags.Album, tags.Artists)
+	if tags.Title != "Song" || tags.Album != "Album" || strings.Join(fileArtistValues(tags), " / ") != "Artist / Featured Guest" ||
+		len(tags.Raw["ARTIST"]) != 1 || tags.Raw["ARTIST"][0] != "Artist • Featured Guest" {
+		t.Fatalf("playlist identity was not restored: title=%q album=%q artist=%q artists=%v", tags.Title, tags.Album, tags.Raw["ARTIST"], fileArtistValues(tags))
 	}
 	body, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(flactags.FrontCover(body), anchorCover) {
@@ -249,11 +250,15 @@ func TestNeteaseRecoveredTagsKeepFullLongMetadata(t *testing.T) {
 	// The credited artists keep every name from the long original credit,
 	// while ALBUMARTIST carries only the primary artist so Plex/Navidrome do
 	// not merge the collaboration under one slash-joined artist name.
-	if len(tags.Artists) != 5 || tags.Title != longTitle || tags.Album != longAlbum || tags.AlbumArtist != "Anne-Sophie Mutter" {
-		t.Fatalf("long metadata was truncated or album artist not primary: title=%q album=%q album_artist=%q", tags.Title, tags.Album, tags.AlbumArtist)
+	credited := fileArtistValues(tags)
+	if len(credited) != 5 || tags.Title != longTitle || tags.Album != longAlbum || tags.AlbumArtist != "Anne-Sophie Mutter" {
+		t.Fatalf("long metadata was truncated or album artist not primary: title=%q album=%q album_artist=%q credited=%v", tags.Title, tags.Album, tags.AlbumArtist, credited)
 	}
-	if strings.Join(tags.Artists, " / ") != longArtist {
-		t.Fatalf("credited artists=%q want=%q", strings.Join(tags.Artists, " / "), longArtist)
+	if strings.Join(credited, " / ") != longArtist {
+		t.Fatalf("credited artists=%q want=%q", strings.Join(credited, " / "), longArtist)
+	}
+	if len(tags.Raw["ARTIST"]) != 1 || tags.Raw["ARTIST"][0] != strings.Join(credited, " • ") {
+		t.Fatalf("ARTIST display=%q want=%q", tags.Raw["ARTIST"], strings.Join(credited, " • "))
 	}
 }
 
@@ -316,8 +321,8 @@ func TestNeteaseSecondaryStreamRestoresOriginalReleaseIdentity(t *testing.T) {
 		t.Fatalf("handled=%v path=%q class=%q note=%q", handled, path, class, note)
 	}
 	tags := readTags(t, path)
-	if tags.Title != "Song" || tags.Album != "Album" || strings.Join(tags.Artists, " / ") != "Artist" {
-		t.Fatalf("original NetEase identity was not restored: title=%q album=%q artists=%v", tags.Title, tags.Album, tags.Artists)
+	if tags.Title != "Song" || tags.Album != "Album" || strings.Join(fileArtistValues(tags), " / ") != "Artist" {
+		t.Fatalf("original NetEase identity was not restored: title=%q album=%q artists=%v", tags.Title, tags.Album, fileArtistValues(tags))
 	}
 	body, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(flactags.FrontCover(body), cover) {
@@ -367,8 +372,8 @@ func TestNeteaseExactEngineRestoresDiscreteArtistsAndCover(t *testing.T) {
 		t.Fatalf("handled=%v path=%q class=%q note=%q", handled, path, class, note)
 	}
 	tags := readTags(t, path)
-	if len(tags.Artists) != len(credits) || strings.Join(tags.Artists, "\x00") != strings.Join(credits, "\x00") {
-		t.Fatalf("exact engine artists=%q want discrete %q", tags.Artists, credits)
+	if got := fileArtistValues(tags); len(got) != len(credits) || strings.Join(got, "\x00") != strings.Join(credits, "\x00") {
+		t.Fatalf("exact engine artists=%q want discrete %q", got, credits)
 	}
 	body, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(flactags.FrontCover(body), cover) {
@@ -444,8 +449,8 @@ func TestNeteaseTitleDurationRecoveryUsesSoundtrackUploader(t *testing.T) {
 		t.Fatalf("handled=%v path=%q class=%q note=%q", handled, path, class, note)
 	}
 	tags := readTags(t, path)
-	if tags.Title != "The teletype" || tags.Album != "Great War" || strings.Join(tags.Artists, " / ") != "Various Artists" {
-		t.Fatalf("playlist identity was not restored: title=%q album=%q artists=%v", tags.Title, tags.Album, tags.Artists)
+	if tags.Title != "The teletype" || tags.Album != "Great War" || strings.Join(fileArtistValues(tags), " / ") != "Various Artists" {
+		t.Fatalf("playlist identity was not restored: title=%q album=%q artists=%v", tags.Title, tags.Album, fileArtistValues(tags))
 	}
 	body, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(flactags.FrontCover(body), cover) {

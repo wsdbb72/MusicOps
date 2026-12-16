@@ -303,7 +303,7 @@ func (a *App) stageConfiguredStreamSong(ctx context.Context, base, source string
 	}
 	syncArtistTagAliases(raw, artists, albumArtist)
 	tags := flactags.Tags{
-		Title: song.Name, Artists: artists, Album: song.Album, AlbumArtist: albumArtist,
+		Title: song.Name, Album: song.Album, AlbumArtist: albumArtist,
 		Raw: raw,
 	}
 	if err := flactags.Write(path, tags); err != nil {

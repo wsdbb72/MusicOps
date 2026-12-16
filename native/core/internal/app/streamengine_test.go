@@ -119,8 +119,11 @@ func TestStreamEngineWritesSlashSeparatedCreditsAsDiscreteArtists(t *testing.T) 
 		t.Fatal(err)
 	}
 	want := []string{"雪霏岚岚", "早木旋子", "张小她", "倒悬的橘子", "双笙（陈元汐）", "宁采臣丶在唱歌", "A路人", "漆柚", "YUKIri", "warma", "LKs", "洛天依Official", "乐正绫", "LS"}
-	if len(tags.Artists) != len(want) || strings.Join(tags.Artists, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("artists=%q want discrete %q", tags.Artists, want)
+	if got := fileArtistValues(tags); len(got) != len(want) || strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("artists=%q want discrete %q", got, want)
+	}
+	if len(tags.Raw["ARTIST"]) != 1 || tags.Raw["ARTIST"][0] != strings.Join(want, " • ") {
+		t.Fatalf("ARTIST display=%q", tags.Raw["ARTIST"])
 	}
 	if tags.AlbumArtist != want[0] {
 		t.Fatalf("album artist=%q want primary %q", tags.AlbumArtist, want[0])

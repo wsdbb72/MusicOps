@@ -553,9 +553,9 @@ type mbArtistCandidate struct {
 func itunesCountriesFor(text string) []string {
 	hasKana, hasHan := false, false
 	for _, r := range text {
-		if (r >= 0x3040 && r <= 0x30FF) {
+		if r >= 0x3040 && r <= 0x30FF {
 			hasKana = true
-		} else if (r >= 0x4E00 && r <= 0x9FFF) {
+		} else if r >= 0x4E00 && r <= 0x9FFF {
 			hasHan = true
 		}
 	}

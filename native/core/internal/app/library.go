@@ -2084,7 +2084,7 @@ func (a *App) planArtistFolder(entry audiorelease.Entry, library string) artistF
 			if strings.TrimSpace(tags.AlbumArtist) != "" {
 				artists = []string{tags.AlbumArtist}
 			} else {
-				artists = tags.Artists
+				artists = fileArtistValues(tags)
 			}
 			album = tags.Album
 		}

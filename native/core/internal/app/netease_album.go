@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -332,10 +331,40 @@ func neteasePlaylistIDFromBatch(batchID string) string {
 	return ""
 }
 
-// artistFeatureSeparator matches featured-artist credits ("A feat. B",
-// "A ft. B", "A featuring B"). Word boundaries keep names such as Feather
-// or Daft Punk intact.
-var artistFeatureSeparator = regexp.MustCompile(`(?i)\s+(?:feat\.?|ft\.?|featuring)\s+`)
+// artistFeatureKeywords 按从长到短的顺序匹配 featured-artist 连接词
+// （"A feat. B"、"A ft. B"、"A featuring B"）。词前的空白避免命中
+// Feather、Daft Punk 等名字；允许 feat./ft. 后紧跟日文/中文名（如
+// "halyosy feat.初音ミク"）。
+var artistFeatureKeywords = []string{"featuring", "feat.", "feat", "ft.", "ft"}
+
+func matchArtistFeatureKeyword(runes []rune, pos int) (int, bool) {
+	rest := strings.ToLower(string(runes[pos:]))
+	for _, keyword := range artistFeatureKeywords {
+		if !strings.HasPrefix(rest, keyword) {
+			continue
+		}
+		end := pos + len([]rune(keyword))
+		if end >= len(runes) {
+			continue
+		}
+		next := runes[end]
+		switch keyword {
+		case "feat.", "ft.":
+			// 点号已经给出明确词边界，后面允许空格或直接跟艺人名。
+		case "feat", "ft":
+			// 无点号时后面必须是空白或点号，避免命中 Feather 等单词。
+			if !unicode.IsSpace(next) && next != '.' {
+				continue
+			}
+		case "featuring":
+			if unicode.IsLetter(next) || unicode.IsDigit(next) {
+				continue
+			}
+		}
+		return end, true
+	}
+	return 0, false
+}
 
 func splitPlaylistArtists(raw string) []string {
 	// Commas frequently belong to one performer name (for example
@@ -345,33 +374,87 @@ func splitPlaylistArtists(raw string) []string {
 	// slash only when at least one side has whitespace, and split semicolons /
 	// ideographic commas unconditionally. NetEase also supplies a discrete
 	// artist array once a hit is available.
-	normalized := artistFeatureSeparator.ReplaceAllString(raw, "\n")
-	normalized = strings.NewReplacer("、", "\n", ";", "\n", "；", "\n").Replace(normalized)
+	//
+	// 分隔符只在括号/方括号外生效："ぷりますてら (転少女、祭屋、ノワール)"、
+	// "トゲナシトゲアリ [...]"、"讃州中学勇者部（...）" 这类组合名里的
+	// 顿号或分号属于名字本身，不能被拆成多个歌手。
+	runes := []rune(raw)
 	out := []string{}
-	add := func(value string) {
-		if value = strings.TrimSpace(value); value != "" {
+	add := func(part []rune) {
+		if value := strings.TrimSpace(string(part)); value != "" {
 			out = append(out, value)
 		}
 	}
-	for _, group := range strings.Split(normalized, "\n") {
-		runes := []rune(strings.TrimSpace(group))
-		start := 0
-		for i, r := range runes {
-			if r != '/' && r != '／' {
-				continue
+	depth := 0
+	start := 0
+	for i := 0; i < len(runes); {
+		r := runes[i]
+		switch r {
+		case '(', '（', '[', '【', '{':
+			depth++
+			i++
+			continue
+		case ')', '）', ']', '】', '}':
+			if depth > 0 {
+				depth--
 			}
+			i++
+			continue
+		}
+		if depth > 0 {
+			i++
+			continue
+		}
+		if r == '、' || r == ';' || r == '；' {
+			add(runes[start:i])
+			start = i + 1
+			i++
+			continue
+		}
+		if r == '/' || r == '／' {
 			leftSpace := i > 0 && unicode.IsSpace(runes[i-1])
 			rightSpace := i+1 < len(runes) && unicode.IsSpace(runes[i+1])
-			if r == '/' && !leftSpace && !rightSpace {
+			if r == '／' || leftSpace || rightSpace {
+				add(runes[start:i])
+				start = i + 1
+				i++
 				continue
 			}
-			add(string(runes[start:i]))
-			start = i + 1
+			i++
+			continue
 		}
-		if start < len(runes) {
-			add(string(runes[start:]))
+		if r == '•' {
+			// ARTIST 的单值展示串使用 Navidrome 同款连接符 " • "；读回时也要能拆开。
+			leftSpace := i > 0 && unicode.IsSpace(runes[i-1])
+			rightSpace := i+1 < len(runes) && unicode.IsSpace(runes[i+1])
+			if leftSpace && rightSpace {
+				add(runes[start:i])
+				start = i + 1
+				i++
+				continue
+			}
+			i++
+			continue
 		}
+		if unicode.IsSpace(r) {
+			j := i
+			for j < len(runes) && unicode.IsSpace(runes[j]) {
+				j++
+			}
+			if keywordEnd, ok := matchArtistFeatureKeyword(runes, j); ok {
+				add(runes[start:i])
+				k := keywordEnd
+				for k < len(runes) && unicode.IsSpace(runes[k]) {
+					k++
+				}
+				start = k
+				i = k
+				continue
+			}
+		}
+		i++
 	}
+	add(runes[start:])
 	return out
 }
 

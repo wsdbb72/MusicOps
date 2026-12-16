@@ -260,7 +260,7 @@ func wavTagView(tags wavflac.Tags) map[string]any {
 // the page must be able to show what was written.
 func tagView(tags *flactags.Tags) map[string]any {
 	return map[string]any{
-		"title": tags.Title, "artist": tags.Artists, "album": tags.Album,
+		"title": tags.Title, "artist": fileArtistValues(tags), "album": tags.Album,
 		"albumartist": tags.AlbumArtist, "tracknumber": tags.TrackNumber,
 		"discnumber": firstTagValue(tags.Raw, "DISCNUMBER"),
 		"date":       tags.Date, "genre": tags.Genre,
@@ -430,6 +430,39 @@ func (e *tagWriteError) Error() string { return e.err.Error() }
 func writeFLACTags(path string, updates map[string][]string) error {
 	unlock := lockGenericTagPath(path)
 	defer unlock()
+	// 统一入口兜底：ARTIST 保存为单个展示字符串（" • " 连接），多歌手列表
+	// 写入 ARTISTS 多值标签；ALBUMARTIST 只保留主艺人。Plex 会把重复的
+	// ARTIST 注释用 ";" 拼进 originalTitle，所以不能再用重复 ARTIST 存多歌手。
+	normalized := make(map[string][]string, len(updates)+1)
+	for key, values := range updates {
+		normalized[key] = append([]string(nil), values...)
+	}
+	if artistValues, ok := normalized["ARTIST"]; ok {
+		if len(artistValues) == 0 {
+			normalized["ARTISTS"] = nil
+		} else {
+			artists := normalizedArtistValues(artistValues)
+			if list, okList := normalized["ARTISTS"]; okList && len(list) > 0 {
+				if parsed := normalizedArtistValues(list); len(parsed) > 0 {
+					artists = parsed
+				}
+			}
+			if len(artists) > 0 {
+				normalized["ARTIST"] = []string{artistDisplayCredit(artists)}
+				if len(artists) > 1 {
+					normalized["ARTISTS"] = append([]string(nil), artists...)
+				} else {
+					normalized["ARTISTS"] = nil
+				}
+			}
+		}
+	}
+	if albumArtistValues, ok := normalized["ALBUMARTIST"]; ok && len(albumArtistValues) > 0 {
+		if primary := primaryAlbumArtistValue(albumArtistValues...); primary != "" {
+			normalized["ALBUMARTIST"] = []string{primary}
+		}
+	}
+	updates = normalized
 	if err := checkNotHardlinked(path); err != nil {
 		return &tagWriteError{code: "HARDLINK_EDIT_FORBIDDEN", status: http.StatusConflict, err: err}
 	}
@@ -446,29 +479,23 @@ func writeFLACTags(path string, updates map[string][]string) error {
 			delete(merged, key)
 			switch key {
 			case "ALBUMARTIST":
-				for _, alias := range []string{"ALBUM ARTIST", "ALBUM_ARTIST", "ALBUMARTIST_CREDIT"} {
-					delete(merged, alias)
-				}
+				deleteAlbumArtistAliasTags(merged)
 			case "ARTIST":
 				delete(merged, "ARTISTS")
-				delete(merged, "ARTIST_CREDIT")
+				deleteArtistAliasTags(merged)
 			}
 		} else {
 			merged[key] = append([]string(nil), values...)
 			switch key {
 			case "ALBUMARTIST":
 				if !allTagValuesGarbage("ALBUMARTIST", values) {
-					for _, alias := range []string{"ALBUM ARTIST", "ALBUM_ARTIST", "ALBUMARTIST_CREDIT"} {
-						delete(merged, alias)
-					}
+					deleteAlbumArtistAliasTags(merged)
 				}
 			case "ARTIST":
 				if !allTagValuesGarbage("ARTIST", values) {
-					// The canonical multi-value form lives in ARTIST; drop
-					// legacy single-string aliases that carried the old joined
-					// credit.
-					delete(merged, "ARTISTS")
-					delete(merged, "ARTIST_CREDIT")
+					// The canonical multi-value form lives in ARTISTS and the
+					// display credit lives in ARTIST; drop legacy aliases.
+					deleteArtistAliasTags(merged)
 				}
 			}
 		}

@@ -1584,7 +1584,7 @@ func selectUpgradeTracks(plan downloadPlan, meta qbittorrent.Metainfo, seedDir s
 			tags, err := readFLACTagsPrefix(path)
 			if err != nil || tags.StreamInfo.SampleRate == 0 || tags.StreamInfo.TotalSamples == 0 ||
 				normalizeKey(tags.Album) != normalizeKey(old.Album) || normalizeKey(tags.Title) != normalizeKey(old.Title) ||
-				!playlistArtistsMatch(strings.Split(old.Artist, " / "), tags.Artists) {
+				!playlistArtistsMatch(strings.Split(old.Artist, " / "), fileArtistValues(tags)) {
 				continue
 			}
 			seconds := float64(tags.StreamInfo.TotalSamples) / float64(tags.StreamInfo.SampleRate)
@@ -1617,7 +1617,7 @@ func ingestFileMatchesTrackOnly(plan downloadPlan, source, torrentPath string) b
 	if strings.EqualFold(filepath.Ext(torrentPath), ".flac") {
 		if tags, err := readFLACTagsPrefix(source); err == nil && tags != nil {
 			title = strings.TrimSpace(tags.Title)
-			artists = tags.Artists
+			artists = fileArtistValues(tags)
 			if len(artists) == 0 && strings.TrimSpace(tags.Artist) != "" {
 				artists = []string{tags.Artist}
 			}

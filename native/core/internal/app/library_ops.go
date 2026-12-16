@@ -880,7 +880,9 @@ func desiredTags(view *catalogReleaseView, track catalogReleaseTrack) map[string
 		desired["ALBUM"] = []string{view.Title}
 	}
 	if view.AlbumArtist != "" {
-		desired["ALBUMARTIST"] = canonicalArtistValues([]string{view.AlbumArtist})
+		if primary := primaryAlbumArtistValue(view.AlbumArtist); primary != "" {
+			desired["ALBUMARTIST"] = canonicalArtistValues([]string{primary})
+		}
 	}
 	if view.Date != "" {
 		desired["DATE"] = []string{view.Date}
@@ -894,7 +896,12 @@ func desiredTags(view *catalogReleaseView, track catalogReleaseTrack) map[string
 		desired["TITLE"] = []string{track.Title}
 	}
 	if len(track.Artists) > 0 {
-		desired["ARTIST"] = canonicalArtistValues(track.Artists)
+		if artists := canonicalArtistValues(track.Artists); len(artists) > 0 {
+			desired["ARTIST"] = []string{artistDisplayCredit(artists)}
+			if len(artists) > 1 {
+				desired["ARTISTS"] = artists
+			}
+		}
 	}
 	if track.Position > 0 {
 		desired["TRACKNUMBER"] = []string{strconv.Itoa(track.Position)}
@@ -969,8 +976,12 @@ func planTagWrite(current *flactags.Tags, desired map[string][]string, overwrite
 }
 
 func canonicalArtistValues(values []string) []string {
-	out := make([]string, 0, len(values))
-	for _, value := range values {
+	// 目录/外部来源偶尔把多位歌手拼成一个值（"A、B" / "A / B" /
+	// "A feat. B"）；先按统一分隔符拆成单艺人再规范化，避免写出
+	// 一个包含分隔符的伪歌手。
+	split := normalizedArtistValues(values)
+	out := make([]string, 0, len(split))
+	for _, value := range split {
 		if canonical := artistnorm.Canonical(value); canonical != "" {
 			out = append(out, canonical)
 		}

@@ -363,7 +363,6 @@ func (a *App) stageQobuzAudio(ctx context.Context, plan SearchPlan, track qobuz.
 	syncArtistTagAliases(raw, artists, albumArtist)
 	tags := flactags.Tags{
 		Title:       track.FullTitle(),
-		Artists:     artists,
 		Album:       track.Album,
 		AlbumArtist: albumArtist,
 		Raw:         raw,

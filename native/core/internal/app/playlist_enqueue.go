@@ -1489,7 +1489,7 @@ func playlistRecordingEvidenceContext(parent context.Context, path string) (arti
 	if strings.EqualFold(filepath.Ext(path), ".flac") {
 		if tags, err := readFLACTagsPrefix(path); err == nil {
 			duration, _ = flacDuration(tags.StreamInfo)
-			return tags.Artists, tags.Album, tags.Title, duration
+			return fileArtistValues(tags), tags.Album, tags.Title, duration
 		}
 		return nil, "", "", 0
 	}

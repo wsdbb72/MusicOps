@@ -1115,7 +1115,7 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 	}
 	syncArtistTagAliases(raw, artists, albumArtist)
 	writeTags := flactags.Tags{
-		Title: song.Name, Artists: artists, Album: albumTitle, AlbumArtist: albumArtist,
+		Title: song.Name, Album: albumTitle, AlbumArtist: albumArtist,
 		Raw: raw,
 	}
 	if err := flactags.Write(path, writeTags); err != nil {

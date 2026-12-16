@@ -6,6 +6,7 @@ package app
 //     carbon-olive ink (#1b1f1d), level-meter green (#2f7d5c), clip red (#c8553d).
 //   - Dark: studio slate-pine (#151a18), brushed chassis (#1c2220), warm bone
 //     ink (#eceae4), level-meter green (#47a77e), clip red (#e06b53).
+//
 // Follows system prefers-color-scheme by default, with optional manual override
 // via html[data-theme="light"|"dark"].
 const appCSS = `/* MusicOps — Studio Nameplate Dual-Theme Design System */

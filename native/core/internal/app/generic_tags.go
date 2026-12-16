@@ -277,6 +277,11 @@ func genericFFmpegMetadataArgs(path, tempPath string, updates map[string][]strin
 		}
 		key := genericFFmpegMetadataKey(field)
 		value := strings.Join(values, " / ")
+		if key == "album_artist" {
+			value = primaryAlbumArtistValue(values...)
+		} else if key == "artist" {
+			value = artistDisplayCredit(normalizedArtistValues(values))
+		}
 		args = append(args, "-metadata", key+"="+value)
 	}
 	if strings.EqualFold(filepath.Ext(path), ".mp3") {
@@ -318,32 +323,48 @@ func writeGenericFLACTags(ctx context.Context, path string, updates map[string][
 		merged[strings.ToUpper(strings.TrimSpace(key))] = append([]string(nil), values...)
 	}
 	fields := make([]string, 0, len(updates))
+	if rawArtist, ok := updates["ARTIST"]; ok {
+		artists := normalizedArtistValues(rawArtist)
+		if extra, okExtra := updates["ARTISTS"]; okExtra && len(extra) > 0 {
+			if parsed := normalizedArtistValues(extra); len(parsed) > 0 {
+				artists = parsed
+			}
+		}
+		if len(rawArtist) == 0 {
+			delete(merged, "ARTIST")
+			delete(merged, "ARTISTS")
+		} else if len(artists) > 0 {
+			merged["ARTIST"] = []string{artistDisplayCredit(artists)}
+			if len(artists) > 1 {
+				merged["ARTISTS"] = append([]string(nil), artists...)
+			} else {
+				delete(merged, "ARTISTS")
+			}
+		}
+		deleteArtistAliasTags(merged)
+	}
 	for field, values := range updates {
-		fields = append(fields, strings.ToLower(field))
 		key := genericVorbisTagKey(field)
 		if key == "" {
 			continue
 		}
+		if key == "ARTIST" || key == "ARTISTS" {
+			continue
+		}
+		fields = append(fields, strings.ToLower(field))
 		if len(values) == 0 {
 			delete(merged, key)
 			continue
 		}
-		if key == "ARTIST" {
-			values = normalizedArtistValues(values)
-			if len(values) == 0 {
-				delete(merged, key)
-				continue
+		if key == "ALBUMARTIST" && len(values) > 0 {
+			if primary := primaryAlbumArtistValue(values...); primary != "" {
+				values = []string{primary}
 			}
 		}
 		merged[key] = append([]string(nil), values...)
 		switch key {
 		case "ALBUMARTIST":
-			for _, alias := range []string{"ALBUM ARTIST", "ALBUM_ARTIST", "ALBUMARTIST_CREDIT"} {
-				delete(merged, alias)
-			}
-		case "ARTIST":
-			delete(merged, "ARTISTS")
-			delete(merged, "ARTIST_CREDIT")
+			deleteAlbumArtistAliasTags(merged)
 		}
 	}
 	backup, err := backupFile(path)

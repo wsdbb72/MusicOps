@@ -358,7 +358,10 @@ func isCompilationArtistLabel(value string) bool {
 // sanitizeNonCompilationAlbumArtist 在明确非合辑单曲/专辑入库时，避免上游合辑壳的
 // Various Artists 或 COMPILATION=1 污染单曲歌手目录与 Plex/Navidrome/Roon 归属。
 func sanitizeNonCompilationAlbumArtist(raw map[string][]string, albumArtist, trackArtist, expectedArtist string) string {
-	trimmedAA := strings.TrimSpace(albumArtist)
+	// 源标签或外部来源可能把多位歌手用 " / "、";"、"、" 等拼成一个
+	// ALBUMARTIST 值；这里统一只保留主艺人，避免 Plex/Navidrome 把整串
+	// 识别成一个歌手。
+	trimmedAA := primaryAlbumArtistValue(albumArtist)
 	trimmedTrack := strings.TrimSpace(trackArtist)
 	trimmedExp := strings.TrimSpace(expectedArtist)
 	if isCompilationArtistLabel(trimmedExp) {
@@ -378,7 +381,10 @@ func sanitizeNonCompilationAlbumArtist(raw map[string][]string, albumArtist, tra
 	}
 	if raw != nil && resolved != "" && !isCompilationArtistLabel(resolved) {
 		delete(raw, "COMPILATION")
-		for _, alias := range []string{"ALBUM_ARTIST", "ALBUM ARTIST", "ALBUMARTIST_CREDIT"} {
+		for _, alias := range []string{
+			"ALBUM_ARTIST", "ALBUM ARTIST", "ALBUMARTIST_CREDIT",
+			"ALBUMARTISTS", "ALBUM_ARTISTS", "ALBUMARTISTS_CREDIT", "ALBUMARTISTS_SORT",
+		} {
 			for _, v := range raw[alias] {
 				if isCompilationArtistLabel(v) {
 					delete(raw, alias)
@@ -421,24 +427,76 @@ func normalizedArtistValues(values []string) []string {
 	return out
 }
 
+// artistDisplayCredit joins individual artists into the single display string
+// kept in ARTIST. Plex joins repeated ARTIST comments with ";" into one
+// artist string, so a single human-readable ARTIST plus the standards-based
+// multi-value ARTISTS list (Navidrome/Roon/Plex/Picard convention) keeps all
+// three scanners clean while still exposing every performer individually.
+func artistDisplayCredit(artists []string) string {
+	clean := make([]string, 0, len(artists))
+	for _, artist := range artists {
+		if trimmed := strings.TrimSpace(artist); trimmed != "" {
+			clean = append(clean, trimmed)
+		}
+	}
+	return strings.Join(clean, " • ")
+}
+
+// fileArtistValues returns the discrete performer list from a FLAC file,
+// preferring the multi-value ARTISTS comment and falling back to splitting
+// ARTIST (including legacy repeated values and the " • " display form).
+func fileArtistValues(tags *flactags.Tags) []string {
+	if tags == nil {
+		return nil
+	}
+	if values := normalizedArtistValues(tags.Raw["ARTISTS"]); len(values) > 0 {
+		return values
+	}
+	if values := normalizedArtistValues(tags.Raw["ARTIST"]); len(values) > 0 {
+		return values
+	}
+	return normalizedArtistValues(tags.Artists)
+}
+
 // syncArtistTagAliases keeps Vorbis alias keys consistent with the canonical
-// ARTIST/ALBUMARTIST values. Stale "ALBUM ARTIST"/"ALBUM_ARTIST" aliases from
-// source tags otherwise keep showing an old joined credit in some scanners.
+// ARTIST/ARTISTS/ALBUMARTIST values. Stale "ALBUM ARTIST"/"ALBUM_ARTIST"
+// aliases from source tags otherwise keep showing an old joined credit in
+// some scanners.
 func syncArtistTagAliases(raw map[string][]string, artistValues []string, albumArtist string) {
 	if raw == nil {
 		return
 	}
 	artists := normalizedArtistValues(artistValues)
 	if len(artists) > 0 {
-		raw["ARTIST"] = append([]string(nil), artists...)
-		delete(raw, "ARTISTS")
-		delete(raw, "ARTIST_CREDIT")
-	}
-	if trimmed := strings.TrimSpace(albumArtist); trimmed != "" {
-		raw["ALBUMARTIST"] = []string{trimmed}
-		for _, alias := range []string{"ALBUM ARTIST", "ALBUM_ARTIST", "ALBUMARTIST_CREDIT"} {
-			delete(raw, alias)
+		raw["ARTIST"] = []string{artistDisplayCredit(artists)}
+		if len(artists) > 1 {
+			raw["ARTISTS"] = append([]string(nil), artists...)
+		} else {
+			delete(raw, "ARTISTS")
 		}
+		deleteArtistAliasTags(raw)
+	}
+	if trimmed := primaryAlbumArtistValue(albumArtist); trimmed != "" {
+		raw["ALBUMARTIST"] = []string{trimmed}
+		deleteAlbumArtistAliasTags(raw)
+	}
+}
+
+// deleteArtistAliasTags 清理非标准或旧工具写入的艺人别名标签，避免
+// Plex/Navidrome 读取到与 ARTIST/ARTISTS 冲突的旧值。
+func deleteArtistAliasTags(raw map[string][]string) {
+	for _, alias := range []string{"ARTIST_CREDIT", "ARTISTS_CREDIT", "ARTISTS_SORT"} {
+		delete(raw, alias)
+	}
+}
+
+// deleteAlbumArtistAliasTags 清理专辑艺人别名标签；ALBUMARTIST 只保留主艺人。
+func deleteAlbumArtistAliasTags(raw map[string][]string) {
+	for _, alias := range []string{
+		"ALBUM ARTIST", "ALBUM_ARTIST", "ALBUMARTIST_CREDIT",
+		"ALBUMARTISTS", "ALBUM_ARTISTS", "ALBUMARTISTS_CREDIT", "ALBUMARTISTS_SORT",
+	} {
+		delete(raw, alias)
 	}
 }
 

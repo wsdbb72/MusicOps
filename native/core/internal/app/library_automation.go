@@ -982,7 +982,7 @@ func scanAutomationFile(ctx context.Context, input libraryAutomationScanInput) l
 			entry.Duration, _ = flacDuration(tags.StreamInfo)
 			entry.Artist = strings.TrimSpace(tags.Artist)
 			entry.AlbumArtist = strings.TrimSpace(tags.AlbumArtist)
-			entry.Artists = append([]string(nil), tags.Artists...)
+			entry.Artists = append([]string(nil), fileArtistValues(tags)...)
 			entry.Album = strings.TrimSpace(tags.Album)
 			entry.Title = strings.TrimSpace(tags.Title)
 			entry.TrackTotal = flacTrackTotal(tags)

@@ -1,3 +1,11 @@
+MusicOps 1.0.89
+
+- **多歌手标签标准化（`ARTIST` 展示串 + `ARTISTS` 多值）**：
+  - FLAC/Vorbis 统一写入：`ARTIST` 存单个展示字符串（`" • "` 连接，避免 Plex 把重复 `ARTIST` 注释用 `;` 拼进 `originalTitle`）；多歌手时写入多值 `ARTISTS` 标签（Picard/Navidrome/Roon 约定）；`ALBUMARTIST` 只保留主艺人，避免 `A、B` 被识别成单个歌手。
+  - `netease_album.go`：重写 `splitPlaylistArtists`，支持括号内不拆、`、;；／`、带空格 `/`、`feat./ft./featuring`（含 `feat.初音ミク`）、带空格 `•` 拆分；`syncArtistTagAliases`、`writeFLACTags`、`writeGenericFLACTags` 同步清理 `ARTIST_CREDIT`/`ARTISTS_CREDIT`/`ARTISTS_SORT`/`ALBUM ARTIST`/`ALBUM_ARTIST`/`ALBUMARTIST_CREDIT`/`ALBUMARTISTS`/`ALBUM_ARTISTS`/`ALBUMARTISTS_CREDIT`/`ALBUMARTISTS_SORT` 等旧别名。
+  - 各来源（网易云/Qobuz/流媒体引擎）不再用重复 `ARTIST` 写多歌手，读取统一走 `fileArtistValues` 兼容多值 `ARTISTS`。
+  - 回归测试覆盖多歌手拆分、规范化写入与别名清理。
+
 MusicOps 1.0.88
 
 - **全量审阅回归修复（标签与刮削）**：

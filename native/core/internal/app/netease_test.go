@@ -97,8 +97,8 @@ func TestNeteaseStreamKeepsLosslessAudio(t *testing.T) {
 		t.Fatal(path)
 	}
 	tags := readTags(t, path)
-	if tags.Title != "夏恋慕" || tags.Album != "夏恋慕" || len(tags.Artists) != 2 {
-		t.Fatalf("%q %q %v", tags.Title, tags.Album, tags.Artists)
+	if tags.Title != "夏恋慕" || tags.Album != "夏恋慕" || len(fileArtistValues(tags)) != 2 || len(tags.Raw["ARTIST"]) != 1 {
+		t.Fatalf("%q %q artist=%q artists=%v", tags.Title, tags.Album, tags.Raw["ARTIST"], fileArtistValues(tags))
 	}
 }
 
@@ -134,8 +134,8 @@ func TestNeteaseStreamConvertsLossyFallback(t *testing.T) {
 		t.Fatalf("lossy provenance missing from %s", path)
 	}
 	tags := readTags(t, path)
-	if tags.Title != "夏恋慕" || tags.Album != "夏恋慕" || len(tags.Artists) != 2 {
-		t.Fatalf("%q %q %v", tags.Title, tags.Album, tags.Artists)
+	if tags.Title != "夏恋慕" || tags.Album != "夏恋慕" || len(fileArtistValues(tags)) != 2 || len(tags.Raw["ARTIST"]) != 1 {
+		t.Fatalf("%q %q artist=%q artists=%v", tags.Title, tags.Album, tags.Raw["ARTIST"], fileArtistValues(tags))
 	}
 	if comment := strings.Join(tags.Raw["COMMENT"], "\n"); !strings.Contains(comment, "source=netease-lossy") {
 		t.Fatalf("lossy provenance tag missing: %q", comment)

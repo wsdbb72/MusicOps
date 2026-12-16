@@ -1,3 +1,8 @@
+MusicOps 1.0.90
+
+- **多歌手展示分隔符修正**：`ARTIST` 单值展示串由 `" • "` 改为 `" / "`。Plex/OpAmp 的 `line_credits` 解析器支持 `/`、`&`、`,`、`;`，不支持 `•`；改用 `" / "` 后 Plex 曲目/专辑艺人可在 OpAmp 中拆成多个可点击的独立歌手并正确进入歌手主页；`ARTISTS` 多值标签保持离散歌手列表供 Navidrome/Roon 使用。`splitPlaylistArtists` 仍兼容旧版 `" • "` 字符串读回。
+- **回归测试**：更新多歌手展示串断言。
+
 MusicOps 1.0.89
 
 - **多歌手标签标准化（`ARTIST` 展示串 + `ARTISTS` 多值）**：

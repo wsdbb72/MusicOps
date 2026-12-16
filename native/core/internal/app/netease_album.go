@@ -431,7 +431,7 @@ func splitPlaylistArtists(raw string) []string {
 			continue
 		}
 		if r == '•' {
-			// ARTIST 的单值展示串使用 Navidrome 同款连接符 " • "；读回时也要能拆开。
+			// 旧版 1.0.89 的 ARTIST 单值展示串可能用 " • " 连接，读回时仍要兼容拆开。
 			leftSpace := i > 0 && unicode.IsSpace(runes[i-1])
 			rightSpace := i+1 < len(runes) && unicode.IsSpace(runes[i+1])
 			if leftSpace && rightSpace {

@@ -439,12 +439,12 @@ func artistDisplayCredit(artists []string) string {
 			clean = append(clean, trimmed)
 		}
 	}
-	return strings.Join(clean, " • ")
+	return strings.Join(clean, " / ")
 }
 
 // fileArtistValues returns the discrete performer list from a FLAC file,
 // preferring the multi-value ARTISTS comment and falling back to splitting
-// ARTIST (including legacy repeated values and the " • " display form).
+// ARTIST (including legacy repeated values and the " / " display form).
 func fileArtistValues(tags *flactags.Tags) []string {
 	if tags == nil {
 		return nil

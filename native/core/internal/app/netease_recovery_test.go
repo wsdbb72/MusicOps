@@ -246,8 +246,11 @@ func TestNeteaseRecoveredTagsKeepFullLongMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tags.Artists) != 5 || tags.Title != longTitle || tags.Album != longAlbum || tags.AlbumArtist != longArtist {
-		t.Fatalf("long metadata was truncated: title=%q album=%q album_artist=%q", tags.Title, tags.Album, tags.AlbumArtist)
+	// The credited artists keep every name from the long original credit,
+	// while ALBUMARTIST carries only the primary artist so Plex/Navidrome do
+	// not merge the collaboration under one slash-joined artist name.
+	if len(tags.Artists) != 5 || tags.Title != longTitle || tags.Album != longAlbum || tags.AlbumArtist != "Anne-Sophie Mutter" {
+		t.Fatalf("long metadata was truncated or album artist not primary: title=%q album=%q album_artist=%q", tags.Title, tags.Album, tags.AlbumArtist)
 	}
 	if strings.Join(tags.Artists, " / ") != longArtist {
 		t.Fatalf("credited artists=%q want=%q", strings.Join(tags.Artists, " / "), longArtist)

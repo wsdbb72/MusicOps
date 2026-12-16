@@ -127,7 +127,7 @@ func probeGenericAudio(ctx context.Context, path string) (genericAudioInfo, erro
 
 func finalizeGenericAudioInfo(info *genericAudioInfo, path string) error {
 	rawArtist := firstNonEmpty(info.Tags["artist"], info.Tags["artists"])
-	rawAlbumArtist := firstNonEmpty(info.Tags["album_artist"], info.Tags["albumartist"], info.Tags["album artist"])
+	rawAlbumArtist := firstNonEmpty(info.Tags["albumartist"], info.Tags["album_artist"], info.Tags["album artist"])
 	rawAlbum := info.Tags["album"]
 	rawTitle := info.Tags["title"]
 	info.Date = firstNonEmpty(info.Tags["date"], info.Tags["year"])
@@ -621,7 +621,7 @@ func genericFieldEmpty(info genericAudioInfo, field string) bool {
 		if info.TagWriteUnsupported {
 			return false
 		}
-		raw := firstNonEmpty(info.Tags["album_artist"], info.Tags["albumartist"], info.Tags["album artist"])
+		raw := firstNonEmpty(info.Tags["albumartist"], info.Tags["album_artist"], info.Tags["album artist"])
 		return isGarbageTagValue("ALBUMARTIST", raw)
 	case "DATE":
 		if info.TagWriteUnsupported {

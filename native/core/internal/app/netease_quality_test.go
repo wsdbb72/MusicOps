@@ -150,3 +150,132 @@ func TestFLACHighBandRelativeDBDetectsBandLimitedAndRealHighFreq(t *testing.T) {
 		t.Fatalf("genuine high-frequency content should pass threshold, got %.1f dB", realDB)
 	}
 }
+
+func TestNeteaseUnverifiedHiResFallsBackToLossless(t *testing.T) {
+	vaultKey(t)
+	app := newApp(t)
+	saveNeteaseTestCookie(t, app)
+	hiRes := append(syntheticFLACAtRate(t, 96000, 24, 96000*5), make([]byte, 4096)...)
+	real44 := append(syntheticFLAC(t, false), make([]byte, 4096)...)
+	levels := []string{}
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/song/enhance/player/url/v1":
+			level := r.URL.Query().Get("level")
+			levels = append(levels, level)
+			url := ""
+			if level == "hires" {
+				url = srv.URL + "/hires.flac"
+			} else if level == "lossless" {
+				url = srv.URL + "/real-44.flac"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": []map[string]any{{"id": 11, "url": url, "type": "flac", "code": 200, "level": level}}})
+		case "/hires.flac":
+			_, _ = w.Write(hiRes)
+		case "/real-44.flac":
+			_, _ = w.Write(real44)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	app.neteaseBases = map[string]string{"api": srv.URL}
+	prevAnalyzer := neteaseSpectrumAnalyzer
+	neteaseSpectrumAnalyzer = func(context.Context, []byte) (neteaseSpectrumReport, error) {
+		return neteaseSpectrumReport{SampleRate: 96000}, os.ErrDeadlineExceeded
+	}
+	t.Cleanup(func() { neteaseSpectrumAnalyzer = prevAnalyzer })
+
+	song := &neteaseSong{ID: 11, Name: "Unverified Song", Artists: []string{"Artist"}, Album: "Album", CatalogVerified: true}
+	path, note, class, handled := app.stageNeteaseSong(context.Background(), SearchPlan{RootJobID: "hi-res-unverified", ExpectedTitle: "Unverified Song", ExpectedArtist: "Artist"}, song)
+	if !handled || class != downloadpolicy.ClassDownload || path == "" {
+		t.Fatalf("handled=%v class=%q note=%q path=%q", handled, class, note, path)
+	}
+	if !strings.Contains(note, "跳过") || !strings.Contains(note, "44.1kHz") {
+		t.Fatalf("expected fallback note for unverified hi-res, got %q", note)
+	}
+	if len(levels) < 2 || levels[0] != "hires" || levels[1] != "lossless" {
+		t.Fatalf("expected hires then lossless, got %v", levels)
+	}
+}
+
+func TestNeteaseHiResDownloadFailureContinuesToLossless(t *testing.T) {
+	vaultKey(t)
+	app := newApp(t)
+	saveNeteaseTestCookie(t, app)
+	real44 := append(syntheticFLAC(t, false), make([]byte, 4096)...)
+	levels := []string{}
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/song/enhance/player/url/v1":
+			level := r.URL.Query().Get("level")
+			levels = append(levels, level)
+			url := ""
+			if level == "hires" {
+				url = srv.URL + "/hires-broken.flac"
+			} else if level == "lossless" {
+				url = srv.URL + "/real-44.flac"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": []map[string]any{{"id": 12, "url": url, "type": "flac", "code": 200, "level": level}}})
+		case "/hires-broken.flac":
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+		case "/real-44.flac":
+			_, _ = w.Write(real44)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	app.neteaseBases = map[string]string{"api": srv.URL}
+
+	song := &neteaseSong{ID: 12, Name: "Layer Retry", Artists: []string{"Artist"}, Album: "Album", CatalogVerified: true}
+	path, note, class, handled := app.stageNeteaseSong(context.Background(), SearchPlan{RootJobID: "hi-res-layer-retry", ExpectedTitle: "Layer Retry", ExpectedArtist: "Artist"}, song)
+	if !handled || class != downloadpolicy.ClassDownload || path == "" {
+		t.Fatalf("handled=%v class=%q note=%q path=%q", handled, class, note, path)
+	}
+	if len(levels) < 2 || levels[0] != "hires" || levels[1] != "lossless" {
+		t.Fatalf("expected download failure on hires to continue to lossless, got %v", levels)
+	}
+}
+
+func TestNeteaseCorruptHiResFallsBackToLossless(t *testing.T) {
+	vaultKey(t)
+	app := newApp(t)
+	saveNeteaseTestCookie(t, app)
+	corrupt := append([]byte("fLaC\x00\x00\x00\x00"), make([]byte, 4096)...)
+	real44 := append(syntheticFLAC(t, false), make([]byte, 4096)...)
+	levels := []string{}
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/song/enhance/player/url/v1":
+			level := r.URL.Query().Get("level")
+			levels = append(levels, level)
+			url := ""
+			if level == "hires" {
+				url = srv.URL + "/corrupt.flac"
+			} else if level == "lossless" {
+				url = srv.URL + "/real-44.flac"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": []map[string]any{{"id": 13, "url": url, "type": "flac", "code": 200, "level": level}}})
+		case "/corrupt.flac":
+			_, _ = w.Write(corrupt)
+		case "/real-44.flac":
+			_, _ = w.Write(real44)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	app.neteaseBases = map[string]string{"api": srv.URL}
+	song := &neteaseSong{ID: 13, Name: "Corrupt HiRes", Artists: []string{"Artist"}, Album: "Album", CatalogVerified: true}
+	path, note, class, handled := app.stageNeteaseSong(context.Background(), SearchPlan{RootJobID: "hi-res-corrupt", ExpectedTitle: "Corrupt HiRes", ExpectedArtist: "Artist"}, song)
+	if !handled || class != downloadpolicy.ClassDownload || path == "" {
+		t.Fatalf("handled=%v class=%q note=%q path=%q", handled, class, note, path)
+	}
+	if len(levels) < 2 || levels[0] != "hires" || levels[1] != "lossless" {
+		t.Fatalf("expected corrupt hires to fall back to lossless, got %v", levels)
+	}
+}

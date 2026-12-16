@@ -86,11 +86,11 @@ func (a *App) ingestPlaylistStream(ctx context.Context, job workflow.Job, plan S
 	id := audioRequestID(job.RootID, position)
 	targetPath := playlistStreamTargetPath(plan)
 	result, err := audiorelease.Release(ctx, a.engine, audiorelease.Request{
-		RequestID: id, RootID: job.RootID, Track: position, Artist: publishComponent(plan.ExpectedArtist), FolderArtist: func() string {
+		RequestID: id, RootID: job.RootID, Track: position, Artist: publishComponent(primaryAlbumArtistValue(plan.ExpectedArtist)), FolderArtist: func() string {
 			if strings.TrimSpace(plan.AlbumArtist) == "" {
 				return ""
 			}
-			return publishComponent(plan.AlbumArtist)
+			return publishComponent(primaryAlbumArtistValue(plan.AlbumArtist))
 		}(), Album: publishComponent(plan.ExpectedTitle), Title: publishComponent(diskTitle),
 		SourceName: name, Incoming: root, Library: a.libraryDir(), Decoder: audiorelease.SystemDecoder(), InternalDownload: true,
 		ReplacePath: playlistStreamAuthorizedReplacement(plan), TargetPath: targetPath,

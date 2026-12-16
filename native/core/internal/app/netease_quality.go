@@ -31,11 +31,12 @@ type neteaseSpectrumReport struct {
 var neteaseSpectrumAnalyzer = analyzeNeteaseFLACSpectrum
 
 // classifyNeteaseFLACQuality 返回是否属于需要弃用的假 Hi-Res（升频/AI 扩频）。
-// 44.1kHz 及以下的无损直接接受；无法分析（缺 ffmpeg/解码失败）时保守放行。
+// 44.1kHz 及以下的无损直接接受；高于 44.1kHz 的文件在缺少解码器、解码失败或
+// 未完成频谱分析时按“未验证”处理并拒绝，避免把未校验的 Hi-Res 当成真无损入库。
 func classifyNeteaseFLACQuality(ctx context.Context, data []byte) (fake bool, reason string, sampleRate uint32, bits int) {
 	tags, err := flactags.ReadBytes(data)
 	if err != nil {
-		return false, "", 0, 0
+		return true, "网易云返回的 FLAC 标签解析失败，无法验证音质：" + err.Error(), 0, 0
 	}
 	sampleRate = tags.StreamInfo.SampleRate
 	bits = tags.StreamInfo.BitsPerSample
@@ -44,10 +45,17 @@ func classifyNeteaseFLACQuality(ctx context.Context, data []byte) (fake bool, re
 	}
 	report, err := neteaseSpectrumAnalyzer(ctx, data)
 	if err != nil {
-		return false, "", sampleRate, bits
+		return true, fmt.Sprintf("Hi-Res（%dHz）频谱无法验证（%s）", sampleRate, err.Error()), sampleRate, bits
 	}
 	if report.FakeHiRes {
-		return true, report.Reason, sampleRate, bits
+		reason := strings.TrimSpace(report.Reason)
+		if reason == "" {
+			reason = fmt.Sprintf("Hi-Res（%dHz）频谱不符合真无损特征", sampleRate)
+		}
+		return true, reason, sampleRate, bits
+	}
+	if !report.Analyzed {
+		return true, fmt.Sprintf("Hi-Res（%dHz）频谱未完成分析，按未验证处理", sampleRate), sampleRate, bits
 	}
 	return false, "", sampleRate, bits
 }
@@ -82,44 +90,77 @@ func analyzeNeteaseFLACSpectrum(ctx context.Context, data []byte) (neteaseSpectr
 	if tags.StreamInfo.SampleRate > 0 && tags.StreamInfo.TotalSamples > 0 {
 		duration = float64(tags.StreamInfo.TotalSamples) / float64(tags.StreamInfo.SampleRate)
 	}
-	start, take := 0.0, 15.0
-	if duration > 40 {
-		start = duration * 0.35
-	} else if duration > take {
-		start = (duration - take) / 2
-	} else if duration > 0 {
-		take = duration
+	// 取前/中/后三段窗口并取最高高频能量：单段静音或过渡段会误杀真 Hi-Res。
+	starts := spectrumWindowStarts(duration)
+	maxDB := math.Inf(-1)
+	analyzed := 0
+	var lastErr error
+	for _, start := range starts {
+		take := 10.0
+		if duration > 0 && start+take > duration {
+			take = duration - start
+		}
+		if duration > 0 && take < 0.2 {
+			continue
+		}
+		highDB, err := flacSpectrumWindowDB(ctx, ffmpegPath, tmpPath, report.SampleRate, start, take)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		analyzed++
+		if highDB > maxDB {
+			maxDB = highDB
+		}
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	if analyzed == 0 {
+		if lastErr != nil {
+			return report, lastErr
+		}
+		return report, errors.New("音频太短，无法进行频谱分析")
+	}
+	report.Analyzed = true
+	report.Above22kDB = maxDB
+	// 真正的 Hi-Res 在 22.05kHz 以上会有可测量的连续音乐内容；阈值取 -65dB，
+	// 低于该值基本是 44.1kHz 升频/带限后的底噪或 AI 扩频填充，直接回退 44.1kHz。
+	if maxDB < -65 {
+		report.FakeHiRes = true
+		report.Reason = fmt.Sprintf("Hi-Res（%dHz）22.05kHz 以上频谱能量仅 %.1fdB，疑似升频/AI 扩频", report.SampleRate, maxDB)
+	}
+	return report, nil
+}
+
+// spectrumWindowStarts 返回用于频谱分析的时间起点（秒）。
+func spectrumWindowStarts(duration float64) []float64 {
+	if duration <= 0 || duration <= 20 {
+		return []float64{0}
+	}
+	late := duration * 0.8
+	if duration-late < 1 {
+		late = duration - 1
+	}
+	return []float64{duration * 0.1, duration * 0.45, late}
+}
+
+func flacSpectrumWindowDB(ctx context.Context, ffmpegPath, flacPath string, sampleRate uint32, start, take float64) (float64, error) {
+	runCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, ffmpegPath, "-nostdin", "-v", "error",
 		"-ss", strconv.FormatFloat(start, 'f', 3, 64), "-t", strconv.FormatFloat(take, 'f', 3, 64),
-		"-i", tmpPath, "-map", "0:a:0", "-ac", "1", "-ar", strconv.Itoa(int(report.SampleRate)),
+		"-i", flacPath, "-map", "0:a:0", "-ac", "1", "-ar", strconv.Itoa(int(sampleRate)),
 		"-f", "s16le", "-")
 	out, err := cmd.Output()
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			return report, fmt.Errorf("ffmpeg 解码失败: %v %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+			return 0, fmt.Errorf("ffmpeg 解码失败: %v %s", err, strings.TrimSpace(string(exitErr.Stderr)))
 		}
-		return report, err
+		return 0, err
 	}
 	if len(out) < 8192 {
-		return report, errors.New("音频太短，无法进行频谱分析")
+		return 0, errors.New("音频太短，无法进行频谱分析")
 	}
-	highDB, err := flacHighBandRelativeDB(out, float64(report.SampleRate))
-	if err != nil {
-		return report, err
-	}
-	report.Analyzed = true
-	report.Above22kDB = highDB
-	// 真正的 Hi-Res 在 22.05kHz 以上会有可测量的连续音乐内容；阈值取 -65dB，
-	// 低于该值基本是 44.1kHz 升频/带限后的底噪或 AI 扩频填充，直接回退 44.1kHz。
-	if highDB < -65 {
-		report.FakeHiRes = true
-		report.Reason = fmt.Sprintf("Hi-Res（%dHz）22.05kHz 以上频谱能量仅 %.1fdB，疑似升频/AI 扩频", report.SampleRate, highDB)
-	}
-	return report, nil
+	return flacHighBandRelativeDB(out, float64(sampleRate))
 }
 
 func flacHighBandRelativeDB(pcm []byte, sampleRate float64) (float64, error) {

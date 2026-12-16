@@ -48,10 +48,26 @@ func (a *App) scrapePlaylistIncoming(ctx context.Context, incoming, name, artist
 		result := &playlistScrapeResult{Artwork: "retained"}
 		if candidate == src {
 			updates := tags.Raw
-			artistValues := normalizedArtistValues([]string{artist})
+			plannedArtists := normalizedArtistValues([]string{artist})
+			// 源 FLAC 已有有效 ARTIST 时保留曲目自身的多歌手信息（只做规范化拆分），
+			// 仅在缺失时用计划级艺人补齐；避免整专/多歌手文件被统一改写成同一艺人。
+			artistValues := normalizedArtistValues(updates["ARTIST"])
+			if len(artistValues) == 0 {
+				artistValues = plannedArtists
+			}
 			resolvedAlbumArtist := ""
 			if strings.TrimSpace(albumArtist) != "" {
 				resolvedAlbumArtist = primaryAlbumArtistValue(albumArtist)
+			}
+			if !hotSlowTags {
+				if existing := primaryAlbumArtistValue(
+					firstValue(updates["ALBUMARTIST"]),
+					firstValue(updates["ALBUM ARTIST"]),
+					firstValue(updates["ALBUM_ARTIST"]),
+					firstValue(updates["ALBUMARTIST_CREDIT"]),
+				); existing != "" {
+					resolvedAlbumArtist = existing
+				}
 			}
 			updatesByField := map[string][]string{"TITLE": {title}, "ALBUM": {album}, "TRACKNUMBER": {strconv.Itoa(track)}}
 			if len(artistValues) > 0 {

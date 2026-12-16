@@ -513,7 +513,7 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	artist := strings.TrimSpace(body.Artist)
 	if artist == "" {
-		artist = strings.TrimSpace(firstNonEmpty(current.Artist, strings.Join(current.Artists, "")))
+		artist = strings.TrimSpace(firstNonEmpty(current.Artist, strings.Join(current.Artists, " / ")))
 	}
 	album := strings.TrimSpace(body.Album)
 	if album == "" {

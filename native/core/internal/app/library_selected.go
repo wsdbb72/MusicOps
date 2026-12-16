@@ -371,9 +371,9 @@ func sanitizeNonCompilationAlbumArtist(raw map[string][]string, albumArtist, tra
 	if resolved == "" || (trimmedExp != "" && isCompilationArtistLabel(resolved)) {
 		switch {
 		case trimmedTrack != "" && !isCompilationArtistLabel(trimmedTrack):
-			resolved = trimmedTrack
+			resolved = primaryAlbumArtistValue(trimmedTrack)
 		case trimmedExp != "" && !isCompilationArtistLabel(trimmedExp):
-			resolved = trimmedExp
+			resolved = primaryAlbumArtistValue(trimmedExp)
 		}
 	}
 	if raw != nil && resolved != "" && !isCompilationArtistLabel(resolved) {

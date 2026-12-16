@@ -877,11 +877,16 @@ type neteaseFetchFailure struct {
 func (a *App) fetchNeteaseBestAudio(ctx context.Context, song *neteaseSong) ([]byte, string, *neteaseFetchFailure) {
 	fakeSkipped := ""
 	var pendingLossy []byte
+	var layerFailure *neteaseFetchFailure
 	for _, level := range []string{"hires", "lossless"} {
 		ep, found, err := a.neteaseV1URLAtLevel(ctx, song, level)
 		if err != nil {
-			if classifyNeteaseFailure(err) != downloadpolicy.ClassNoResult {
-				return nil, "", &neteaseFetchFailure{note: "netease 取不到音源地址（" + err.Error() + "）", class: classifyNeteaseFailure(err)}
+			class := classifyNeteaseFailure(err)
+			if class == downloadpolicy.ClassAuth || class == downloadpolicy.ClassRateLimited {
+				return nil, "", &neteaseFetchFailure{note: "netease 取不到音源地址（" + err.Error() + "）", class: class}
+			}
+			if class != downloadpolicy.ClassNoResult {
+				layerFailure = &neteaseFetchFailure{note: "netease 取不到音源地址（" + err.Error() + "）", class: class}
 			}
 			continue
 		}
@@ -893,10 +898,17 @@ func (a *App) fetchNeteaseBestAudio(ctx context.Context, song *neteaseSong) ([]b
 		}
 		body, err := a.neteaseDownload(ctx, ep.URL)
 		if err != nil {
-			return nil, "", &neteaseFetchFailure{note: "netease 没有取到音频（" + err.Error() + "）", class: classifyNeteaseFailure(err)}
+			class := classifyNeteaseFailure(err)
+			if class == downloadpolicy.ClassAuth || class == downloadpolicy.ClassRateLimited {
+				return nil, "", &neteaseFetchFailure{note: "netease 没有取到音频（" + err.Error() + "）", class: class}
+			}
+			// 单层 CDN 抖动不应让整首歌直接降级：记录失败并继续下一无损层。
+			layerFailure = &neteaseFetchFailure{note: "netease 没有取到音频（" + err.Error() + "）", class: class}
+			continue
 		}
 		if len(body) < 1024 || !isKnownAudio(body) {
-			return nil, "", &neteaseFetchFailure{note: "netease 返回的内容不是可识别音频", class: downloadpolicy.ClassNoResult}
+			layerFailure = &neteaseFetchFailure{note: "netease 返回的内容不是可识别音频", class: downloadpolicy.ClassNoResult}
+			continue
 		}
 		if !isFLACBytes(body) {
 			if pendingLossy == nil {
@@ -906,15 +918,20 @@ func (a *App) fetchNeteaseBestAudio(ctx context.Context, song *neteaseSong) ([]b
 		}
 		fake, reason, sampleRate, bits := classifyNeteaseFLACQuality(ctx, body)
 		if fake {
+			if ctx.Err() != nil {
+				return nil, "", &neteaseFetchFailure{note: "netease 音源核验已取消", class: downloadpolicy.ClassNetwork}
+			}
 			fakeSkipped = reason
 			continue
 		}
 		qualityNote := "已取到 44.1kHz 无损音频并通过校验"
 		if sampleRate > 44100 {
 			qualityNote = fmt.Sprintf("已取到 Hi-Res 无损音频（%dHz/%dbit）并通过校验", sampleRate, bits)
+		} else if sampleRate != 44100 {
+			qualityNote = fmt.Sprintf("已取到 %s 无损音频并通过校验", neteaseRateLabel(sampleRate))
 		}
 		if fakeSkipped != "" {
-			qualityNote = "已跳过" + fakeSkipped + "，回退 44.1kHz 无损音频并通过校验"
+			qualityNote = "已跳过" + fakeSkipped + "，回退 " + neteaseRateLabel(sampleRate) + " 无损音频并通过校验"
 		}
 		return body, qualityNote, nil
 	}
@@ -927,10 +944,16 @@ func (a *App) fetchNeteaseBestAudio(ctx context.Context, song *neteaseSong) ([]b
 	}
 	mediaURL, _, err := a.neteaseLossyURL(ctx, song)
 	if err != nil {
+		if layerFailure != nil {
+			return nil, "", layerFailure
+		}
 		return nil, "", &neteaseFetchFailure{note: "netease 取不到音源地址（" + err.Error() + "）", class: classifyNeteaseFailure(err)}
 	}
 	body, err := a.neteaseDownload(ctx, mediaURL)
 	if err != nil {
+		if layerFailure != nil {
+			return nil, "", layerFailure
+		}
 		return nil, "", &neteaseFetchFailure{note: "netease 没有取到音频（" + err.Error() + "）", class: classifyNeteaseFailure(err)}
 	}
 	if len(body) < 1024 || !isKnownAudio(body) {
@@ -941,6 +964,28 @@ func (a *App) fetchNeteaseBestAudio(ctx context.Context, song *neteaseSong) ([]b
 		note = "已跳过" + fakeSkipped + "，" + note
 	}
 	return body, note, nil
+}
+
+// neteaseRateLabel 把采样率格式化成入库说明里易读的标签。
+func neteaseRateLabel(rate uint32) string {
+	switch rate {
+	case 44100:
+		return "44.1kHz"
+	case 48000:
+		return "48kHz"
+	case 88200:
+		return "88.2kHz"
+	case 96000:
+		return "96kHz"
+	case 176400:
+		return "176.4kHz"
+	case 192000:
+		return "192kHz"
+	}
+	if rate > 0 && rate%1000 == 0 {
+		return fmt.Sprintf("%dkHz", rate/1000)
+	}
+	return fmt.Sprintf("%.1fkHz", float64(rate)/1000)
 }
 
 func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *neteaseSong) (string, string, string, bool) {
@@ -1065,7 +1110,7 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 	if song.TrackNumber > 0 {
 		setRawTagIfMissing(raw, "TRACKNUMBER", strconv.Itoa(song.TrackNumber))
 	}
-	if song.PublishTime > 0 && len(raw["YEAR"]) == 0 {
+	if song.PublishTime > 0 && len(raw["DATE"]) == 0 && len(raw["YEAR"]) == 0 {
 		setRawTagIfMissing(raw, "DATE", time.UnixMilli(song.PublishTime).UTC().Format("2006-01-02"))
 	}
 	syncArtistTagAliases(raw, artists, albumArtist)

@@ -1,3 +1,19 @@
+MusicOps 1.0.88
+
+- **全量审阅回归修复（标签与刮削）**：
+  - `playlist_scrape.go`：歌单/整专刮削暂存写标签时保留源 FLAC 已有的有效 `ARTIST`/`ALBUMARTIST`（仅做多歌手规范化与别名清理），仅在缺失时用计划艺人补齐，修复 1.0.87 导致整专每首歌被统一改写成同一歌手的回归。
+  - 入库目录取主艺人（`download.go` / `playlist_stream.go`），不再生成 `A _ B` 合并歌手目录；非合辑 ALBUMARTIST 清洗也归一为主艺人（`library_selected.go`）。
+  - `scrape_batch.go`：仅需补歌词 sidecar（标签无变化且无内嵌封面）时不再提前返回 `unchanged`；多艺人回退拼接改用 ` / ` 分隔。
+  - `media.go`：`writeFLACTags` 统一加路径锁避免并发读-改-写互相覆盖；删除 `ARTIST`/`ALBUMARTIST` 时同步清理 `ARTISTS`/`ARTIST_CREDIT`/`ALBUM ARTIST`/`ALBUM_ARTIST`/`ALBUMARTIST_CREDIT` 别名；`generic_tags.go` 优先读取规范的 `albumartist` 键；网易云 `DATE` 写入判断同时检查 `YEAR`/`DATE`。
+- **网易云 Hi-Res 真伪校验加固**（`netease_quality.go` / `netease.go` / `streamengine.go`）：
+  - 高于 44.1kHz 的 FLAC 在解析失败、频谱分析失败/未完成或任务取消时按“未验证”拒绝并回退 `lossless`，不再把无法验证的 Hi-Res 当无损入库；被取消的核验直接终止流程。
+  - 多窗口（前/中/后三段）频谱分析并取最高高频能量，降低安静段误杀；`hires` 单层下载失败、返回非音频或 FLAC 损坏时继续尝试 `lossless`，仅鉴权/限流错误立即终止。
+  - 内置网易云下载引擎回退路径同样执行频谱校验；回落说明按实际采样率输出（44.1kHz/48kHz/96kHz 等）。
+- **AI 翻译接口加固**（`ai_translate.go`）：
+  - 按上游错误类型返回明确状态码与 code（`AI_AUTH_FAILED` / `429 AI_RATE_LIMITED` / `503 AI_UNAVAILABLE` 等）；批量失败仅在契约/输出格式类错误时回退逐条，鉴权、限流、瞬态错误不再放大请求。
+  - 多行文本（歌词等）强制走单条保留换行结构；按 `MaxOutputTokens` 预算拆分批量；新增 3 并发槽位限制与 6 小时/512 条结果缓存；空译文报错，提示词声明待翻译文本为不可信数据，限制 `target_language` 长度。
+- **回归测试**：新增 AI 翻译（限流不扇出、多行单条、缓存命中）、网易云 Hi-Res（未验证/损坏 FLAC/单层下载失败回退）、歌单刮削保留源 ARTIST 等用例。
+
 MusicOps 1.0.87
 
 - **多歌手作品标签规范化**（`internal/app/netease.go` / `streamengine.go` / `qobuz.go` / `netease_recovery.go` / `catalog.go` / `library_selected.go` / `playlist_scrape.go`）：

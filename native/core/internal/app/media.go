@@ -428,6 +428,8 @@ func (e *tagWriteError) Error() string { return e.err.Error() }
 // read-back check. updates maps canonical Vorbis keys to values; a nil
 // or empty value deletes the key.
 func writeFLACTags(path string, updates map[string][]string) error {
+	unlock := lockGenericTagPath(path)
+	defer unlock()
 	if err := checkNotHardlinked(path); err != nil {
 		return &tagWriteError{code: "HARDLINK_EDIT_FORBIDDEN", status: http.StatusConflict, err: err}
 	}
@@ -442,6 +444,15 @@ func writeFLACTags(path string, updates map[string][]string) error {
 	for key, values := range updates {
 		if len(values) == 0 {
 			delete(merged, key)
+			switch key {
+			case "ALBUMARTIST":
+				for _, alias := range []string{"ALBUM ARTIST", "ALBUM_ARTIST", "ALBUMARTIST_CREDIT"} {
+					delete(merged, alias)
+				}
+			case "ARTIST":
+				delete(merged, "ARTISTS")
+				delete(merged, "ARTIST_CREDIT")
+			}
 		} else {
 			merged[key] = append([]string(nil), values...)
 			switch key {

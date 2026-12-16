@@ -1655,7 +1655,8 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 	}
 	planArtist := strings.TrimSpace(plan.ExpectedArtist)
 	planAlbum := strings.TrimSpace(plan.ExpectedTitle)
-	artist := planArtist
+	rawArtist := planArtist
+	artist := primaryAlbumArtistValue(planArtist)
 	if artist == "" {
 		artist = "Unknown Artist"
 	}
@@ -1750,7 +1751,10 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		if title == "" {
 			title = fmt.Sprintf("Track %d", track)
 		}
-		trackArtist, trackAlbum := artist, album
+		trackArtist, trackAlbum := rawArtist, album
+		if strings.TrimSpace(trackArtist) == "" {
+			trackArtist = artist
+		}
 		source, err := archiveJoin(seedDir, f.Path)
 		if err != nil {
 			rollbackReceipts()
@@ -1818,7 +1822,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		}
 		result, err := audiorelease.Release(ctx, a.engine, audiorelease.Request{
 			RequestID: audioRequestID(plan.RootJobID, position), RootID: plan.RootJobID,
-			Artist: publishComponent(trackArtist), FolderArtist: func() string {
+			Artist: publishComponent(primaryAlbumArtistValue(trackArtist)), FolderArtist: func() string {
 				if strings.TrimSpace(publishedAlbumArtist) == "" {
 					return ""
 				}

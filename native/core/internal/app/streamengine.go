@@ -238,6 +238,13 @@ func (a *App) stageConfiguredStreamSong(ctx context.Context, base, source string
 	if !isKnownAudio(body) {
 		return "", source + " 返回的内容没有通过音频校验（候选 " + song.ID + "）", downloadpolicy.ClassNoResult
 	}
+	// 内置网易云引擎同样可能返回升频/AI 扩频的“Hi-Res”，与内置 API 路径共用同一套
+	// 频谱校验，避免绕过质量门槛。
+	if strings.EqualFold(source, "netease") && isFLACBytes(body) {
+		if fake, reason, _, _ := classifyNeteaseFLACQuality(ctx, body); fake {
+			return "", source + " 音质校验未通过：" + reason + "（候选 " + song.ID + "）", downloadpolicy.ClassNoResult
+		}
+	}
 	if !isFLACBytes(body) {
 		// Playlist fallbacks may only offer a trusted lossy stream. The title,
 		// artist and playlist duration have already been matched, the decoded

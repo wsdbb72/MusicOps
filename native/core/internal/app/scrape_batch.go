@@ -288,7 +288,7 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 			result.Status, result.Code, result.Note = "skipped", "AUDIO_UNREADABLE", "读不到音频时长，无法与目录核对"
 			continue
 		}
-		artist := strings.TrimSpace(firstNonEmpty(tags.Artist, strings.Join(tags.Artists, "")))
+		artist := strings.TrimSpace(firstNonEmpty(tags.Artist, strings.Join(tags.Artists, " / ")))
 		album := strings.TrimSpace(tags.Album)
 		title := strings.TrimSpace(tags.Title)
 		inferredArtist, inferredAlbum, inferredTitle := scrapeIdentityFromPath(full)
@@ -516,7 +516,7 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
-			if len(updates) == 0 && cover == nil {
+			if len(updates) == 0 && cover == nil && lyricsText == "" {
 				result.Status, result.UnchangedFields = "unchanged", completion.Unchanged
 				continue
 			}

@@ -156,3 +156,32 @@ func TestPlaylistScrapeNormalizesMultiArtistCredits(t *testing.T) {
 		t.Fatalf("ALBUMARTIST=%q", tags.Raw["ALBUMARTIST"])
 	}
 }
+
+func TestPlaylistScrapePreservesSourceTrackArtists(t *testing.T) {
+	application := newApp(t)
+	dir := t.TempDir()
+	name := "01 Song.flac"
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, syntheticFLAC(t, false), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := flactags.Write(path, flactags.Tags{
+		Title: "Song", Artists: []string{"Original A", "Original B"}, Album: "Album", AlbumArtist: "Original A",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	staged, _, _, err := application.scrapePlaylistIncoming(context.Background(), dir, name, "Planned X", "Planned AA", "Album", "Song", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags, err := flactags.ReadFile(filepath.Join(dir, staged))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tags.Artists) != 2 || tags.Artists[0] != "Original A" || tags.Artists[1] != "Original B" {
+		t.Fatalf("source ARTIST was overwritten: %q", tags.Artists)
+	}
+	if len(tags.Raw["ALBUMARTIST"]) != 1 || tags.Raw["ALBUMARTIST"][0] != "Original A" {
+		t.Fatalf("source ALBUMARTIST was overwritten: %q", tags.Raw["ALBUMARTIST"])
+	}
+}

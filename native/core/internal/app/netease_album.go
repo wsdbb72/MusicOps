@@ -389,6 +389,13 @@ func splitPlaylistArtists(raw string) []string {
 	start := 0
 	for i := 0; i < len(runes); {
 		r := runes[i]
+		// 调用方会先把逗号、&、" / " 等归一再换成 \n；换行本身就是拆分边界。
+		if r == '\n' || r == '\r' {
+			add(runes[start:i])
+			start = i + 1
+			i++
+			continue
+		}
 		switch r {
 		case '(', '（', '[', '【', '{':
 			depth++

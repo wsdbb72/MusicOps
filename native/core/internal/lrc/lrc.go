@@ -361,12 +361,28 @@ func WriteSidecarRaw(audioPath, content string) error {
 var linkFile = os.Link
 
 func linkUnsupported(err error) bool {
-	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) ||
-		errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EXDEV)
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) ||
+		errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EXDEV) {
+		return true
+	}
+	// Windows FAT/exFAT/SMB 上 os.Link 返回原始 Win32 Errno（ERROR_INVALID_FUNCTION=1、
+	// ERROR_NOT_SUPPORTED=50、ERROR_ACCESS_DENIED=5），Go 的虚拟 errno 常量无法用
+	// errors.Is 匹配；直接按数值比较，跨平台编译安全。
+	for _, code := range []syscall.Errno{1, 50, 5} {
+		if errors.Is(err, code) {
+			return true
+		}
+	}
+	return false
 }
 
-// publishNoOverwrite 原子发布到不存在目标。优先 hard link；文件系统不支持硬链接时
-// 回退到 O_CREATE|O_EXCL 占位，冲突仍返回 os.ErrExist，绝不覆盖已有文件。
+// publishNoOverwrite 发布到不存在的目标。优先 hard link，发布是原子的；文件系统
+// 不支持硬链接时回退到 O_CREATE|O_EXCL 占位，冲突仍返回 os.ErrExist，绝不覆盖
+// 已有文件。回退路径只保证“不覆盖”，不保证读者看不到写入过程中的中间内容。
 func publishNoOverwrite(tmpName, path, content string) error {
 	err := linkFile(tmpName, path)
 	if err == nil {

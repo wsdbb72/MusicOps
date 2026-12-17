@@ -26,6 +26,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
 	"github.com/wsdbb72/MusicOps/native/core/internal/musicbrainz"
+	"github.com/wsdbb72/MusicOps/native/core/internal/qbittorrent"
 	"github.com/wsdbb72/MusicOps/native/core/internal/textnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
 )
@@ -531,7 +532,7 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 	if trimmed := strings.TrimSpace(body.CatalogBaseURL); trimmed != "" {
 		base, baseErr := a.catalogOverrideBase(trimmed)
 		if baseErr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": baseErr.Error()})
 			return
 		}
 		client = musicbrainz.NewClient()
@@ -1572,18 +1573,107 @@ func imageBytes(body []byte) bool {
 	return err == nil
 }
 
-// catalogOverrideBase 校验请求体里的 catalog_base_url 覆盖。生产不接受任何
-// 请求体覆盖，避免被用来探测或访问任意本机端口；测试 App 通过 seam 放行
-// loopback HTTP 测试服务。
+// catalogBaseEnv 是可选的服务端白名单环境变量（多个地址用逗号分隔），
+// 用于允许 WebUI 将 catalog_base_url 指向已配置的本机 MusicBrainz 服务。
+const catalogBaseEnv = "MUSICOPS_CATALOG_BASE_URL"
+
+// normalizeCatalogBaseURL 规范化目录根地址：不能带凭据、查询、fragment 或路径；
+// HTTP 仅允许本机回环或本机/内网服务，公网地址必须使用 HTTPS。
+func normalizeCatalogBaseURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Opaque != "" {
+		return "", errors.New("目录地址无效：须为包含主机名的 HTTP(S) 根地址")
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", errors.New("目录地址不得包含凭据、查询参数或 fragment")
+	}
+	if parsed.Path != "" && parsed.Path != "/" {
+		return "", errors.New("目录地址只填服务根地址，不带路径")
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", errors.New("目录地址仅支持 http 或 https")
+	}
+	host := parsed.Hostname()
+	if host == "" {
+		return "", errors.New("目录地址缺少主机名")
+	}
+	normalized := scheme + "://" + strings.ToLower(parsed.Host)
+	if scheme == "http" && !loopbackURL(normalized) && !qbittorrent.LocalServiceHost(host) {
+		return "", errors.New("目录地址使用 HTTP 时仅允许本机或内网服务，公网地址须使用 HTTPS")
+	}
+	return normalized, nil
+}
+
+// configuredCatalogBases 返回服务端显式配置的本地 MusicBrainz 白名单：
+// 设置项 app/settings/library 的 catalog_base_url 与 MUSICOPS_CATALOG_BASE_URL。
+func (a *App) configuredCatalogBases() []string {
+	out := []string{}
+	seen := map[string]bool{}
+	add := func(raw string) {
+		normalized, err := normalizeCatalogBaseURL(raw)
+		if err != nil || normalized == "" || seen[normalized] {
+			return
+		}
+		seen[normalized] = true
+		out = append(out, normalized)
+	}
+	if a != nil && a.engine != nil {
+		if settings, err := a.loadLibrarySettings(); err == nil {
+			add(settings.CatalogBaseURL)
+		}
+	}
+	for _, part := range strings.Split(os.Getenv(catalogBaseEnv), ",") {
+		add(part)
+	}
+	return out
+}
+
+// effectiveCatalogBaseURL returns the configured local MusicBrainz origin (saved
+// setting first, then the first valid environment entry) for the WebUI field.
+func (a *App) effectiveCatalogBaseURL() string {
+	if a != nil && a.engine != nil {
+		if settings, err := a.loadLibrarySettings(); err == nil {
+			if normalized, err := normalizeCatalogBaseURL(settings.CatalogBaseURL); err == nil && normalized != "" {
+				return normalized
+			}
+		}
+	}
+	for _, part := range strings.Split(os.Getenv(catalogBaseEnv), ",") {
+		if normalized, err := normalizeCatalogBaseURL(part); err == nil && normalized != "" {
+			return normalized
+		}
+	}
+	return ""
+}
+
+// catalogOverrideBase 校验请求体里的 catalog_base_url 覆盖。只有服务端已配置
+// 的白名单地址（或测试 App 的 loopback seam）才允许；未配置或地址不一致时返回
+// 明确中文错误，由调用方写入响应 error 字段，不再静默 400。
 func (a *App) catalogOverrideBase(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", nil
 	}
-	if a != nil && a.allowCatalogLoopbackOverride && loopbackURL(raw) {
-		return strings.TrimRight(raw, "/"), nil
+	normalized, err := normalizeCatalogBaseURL(raw)
+	if err != nil {
+		return "", err
 	}
-	return "", errors.New("目录地址覆盖仅限测试环境的本机回环地址")
+	if a != nil && a.allowCatalogLoopbackOverride && loopbackURL(normalized) {
+		return normalized, nil
+	}
+	if a != nil {
+		for _, allowed := range a.configuredCatalogBases() {
+			if normalized == allowed {
+				return normalized, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("目录地址未被允许：请留空使用官方 MusicBrainz，或先在「设置 → 音乐库」保存同一个本机 MusicBrainz 地址（也可用环境变量 %s 配置白名单）", catalogBaseEnv)
 }
 
 func loopbackURL(raw string) bool {

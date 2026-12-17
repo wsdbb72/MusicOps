@@ -155,7 +155,7 @@ func TestDiscogsReleaseDetailDoesNotConfirmIdentity(t *testing.T) {
 		_, _ = io.WriteString(w, `{"results":[{"title":"Some Artist - First Album","id":42}]}`)
 	}))
 	defer server.Close()
-	hits, _, ok := application.discogsSearch(server.URL, "Some Artist", "First Album")
+	hits, _, ok := application.discogsSearchWithToken(server.URL, "Some Artist", "First Album", "discogs-token-123")
 	if !ok || len(hits) != 1 || hits[0].IdentityConfirmed || hits[0].TrackCount != 2 || hits[0].Year != "1999" || hits[0].Format != "CD" {
 		t.Fatal(hits, ok)
 	}

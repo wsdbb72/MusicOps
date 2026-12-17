@@ -45,9 +45,13 @@ func IsWindows(goos string) bool {
 	return strings.EqualFold(strings.TrimSpace(goos), "windows")
 }
 
-// ValidateComponentForOS validates one component for an explicit GOOS. Windows
-// rejects reserved device names, forbidden characters and trailing dots/spaces;
-// POSIX only rejects empty/dot names, "/", NUL, invalid UTF-8 and control NUL.
+// ValidateComponentForOS validates one component for an explicit GOOS. All
+// platforms reject empty/dot names, separators (/ and \), invalid UTF-8 and
+// ASCII control characters (0x00-0x1F, 0x7F); backslash and controls are
+// rejected on POSIX too because exported files may later be read on Windows or
+// over SMB/NAS, where they would become path separators or invisible names.
+// Windows additionally rejects reserved device names, forbidden characters and
+// trailing dots/spaces; POSIX still allows :?*<>| etc.
 func ValidateComponentForOS(name, goos string) error {
 	if !utf8.ValidString(name) {
 		return errUnsafe
@@ -58,11 +62,13 @@ func ValidateComponentForOS(name, goos string) error {
 	if len(name) > 255 {
 		return errUnsafe
 	}
-	if strings.ContainsRune(name, 0) {
+	if strings.ContainsAny(name, "/\\") {
 		return errUnsafe
 	}
-	if strings.ContainsRune(name, '/') {
-		return errUnsafe
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return errUnsafe
+		}
 	}
 	if !IsWindows(goos) {
 		return nil
@@ -72,11 +78,6 @@ func ValidateComponentForOS(name, goos string) error {
 	}
 	if strings.ContainsAny(name, `<>:"\|?*`) {
 		return errUnsafe
-	}
-	for _, r := range name {
-		if r < 0x20 {
-			return errUnsafe
-		}
 	}
 	stem := name
 	if i := strings.IndexByte(name, '.'); i >= 0 {

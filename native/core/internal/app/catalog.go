@@ -161,6 +161,12 @@ func (a *App) identifyCatalog(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
+	if strings.TrimSpace(body.DiscogsBaseURL) != "" {
+		if _, err := a.discogsOverrideBase(body.DiscogsBaseURL); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": err.Error()})
+			return
+		}
+	}
 	resp, err := identifyCatalogLookup(r.Context(), catalogClient, a.engine, body, catalogBudget, catalogTTL)
 	if err != nil {
 		status, code := http.StatusBadGateway, "CATALOG_UNAVAILABLE"

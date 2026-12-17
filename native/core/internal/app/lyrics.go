@@ -49,8 +49,10 @@ import (
 // the addresses, paths, header name and whether a value is saved.
 var lyricsSettingsKey = []byte("app/settings/lyrics")
 
-// lyricsAuthRef is the Vault reference for the lyrics authorization
-// value, host-bound to the lyrics service hostname.
+// lyricsAuthRef is the legacy Vault reference for the lyrics authorization
+// value from versions that bound it to the service hostname only. New
+// credentials use lyricsAuthRefFor, keyed by host:port, and reads migrate the
+// legacy record to the host:port ref.
 const lyricsAuthRef = "vault://lyrics/default/authorization"
 
 // lyricsSettings mirrors Python's lyrics.primary configuration.
@@ -100,8 +102,15 @@ func decodeLyricsSettings(found bool, raw []byte) (lyricsSettings, error) {
 	return out, nil
 }
 
-// updateLyricsSettings 在 CAS 重试中基于最新文档应用修改，避免并发保存覆盖字段。
+// updateLyricsSettings 在 CAS 重试中基于最新文档应用修改，避免并发保存覆盖字段；
+// 与 saveLyrics 共用设置 key 锁，保证 Vault 主机选择与最终设置一致。
 func (a *App) updateLyricsSettings(mutate func(*lyricsSettings) error) (lyricsSettings, error) {
+	unlock := a.lockKey("settings:" + string(lyricsSettingsKey))
+	defer unlock()
+	return a.updateLyricsSettingsLocked(mutate)
+}
+
+func (a *App) updateLyricsSettingsLocked(mutate func(*lyricsSettings) error) (lyricsSettings, error) {
 	var saved lyricsSettings
 	_, err := updateTypedSetting(a, lyricsSettingsKey, decodeLyricsSettings, func(v *lyricsSettings) error {
 		if err := mutate(v); err != nil {
@@ -146,7 +155,7 @@ func cleanLyricsServiceURL(raw string) (cleaned string, host string, isHTTPS boo
 	return "", "", false, false
 }
 
-// lyricsServiceHost returns the host a saved credential is bound to. It
+// lyricsServiceHost returns the hostname of a valid saved lyrics service. It
 // mirrors validateLyricsSettings: HTTPS anywhere, HTTP only on loopback or
 // local/Docker-internal service hosts.
 func lyricsServiceHost(base string) string {
@@ -155,6 +164,52 @@ func lyricsServiceHost(base string) string {
 		return ""
 	}
 	return host
+}
+
+// lyricsAuthRefFor builds the Vault reference for one lyrics service origin.
+// The reference hash includes the URL authority (host:port), following
+// qbtLoginRef, so a credential saved for one port is never reused for another
+// port on the same host. The Vault bound-host argument stays the plain hostname
+// because Vault bindings only accept explicit host names or IPs.
+func lyricsAuthRefFor(baseURL string) (ref, host string, err error) {
+	cleaned, hostname, _, ok := cleanLyricsServiceURL(baseURL)
+	if !ok || cleaned == "" || strings.TrimSpace(hostname) == "" {
+		return "", "", errors.New("歌词服务地址无效")
+	}
+	parsed, err := url.Parse(cleaned)
+	if err != nil || parsed.Host == "" {
+		return "", "", errors.New("歌词服务地址无效")
+	}
+	return vaultUserRef("lyrics", strings.ToLower(parsed.Host)), strings.ToLower(hostname), nil
+}
+
+// lyricsAuthForBase reads the saved authorization for baseURL. It first checks
+// the host:port reference, then falls back to the legacy host-only reference
+// and migrates a legacy record to the host:port reference. Never call this
+// for a request-body override value.
+func (a *App) lyricsAuthForBase(baseURL string) (string, bool) {
+	if a == nil || a.vault == nil {
+		return "", false
+	}
+	ref, host, err := lyricsAuthRefFor(baseURL)
+	if err != nil {
+		return "", false
+	}
+	if raw, found, err := a.vault.Get(ref, host); err == nil && found && strings.TrimSpace(raw) != "" {
+		return raw, true
+	}
+	legacy, found, err := a.vault.Get(lyricsAuthRef, host)
+	if err != nil || !found || strings.TrimSpace(legacy) == "" {
+		return "", false
+	}
+	if _, err := a.vault.Set(ref, legacy, host); err != nil {
+		return "", false
+	}
+	// 迁移完成后删除旧的 host-only 记录，避免以后同主机换端口时再次命中旧凭据。
+	if _, err := a.vault.Delete(lyricsAuthRef); err != nil {
+		return "", false
+	}
+	return legacy, true
 }
 
 func validateLyricsSettings(in lyricsSettings) error {
@@ -176,20 +231,19 @@ func validateLyricsSettings(in lyricsSettings) error {
 }
 
 // lyricsAuthSaved reports whether a lyrics authorization value is stored
-// for the saved service host, and its vault revision.
+// for the saved service host:port, and its vault revision.
 func (a *App) lyricsAuthSaved(settings lyricsSettings) (bool, int) {
 	if a.vault == nil || settings.BaseURL == "" {
 		return false, 0
 	}
-	host := lyricsServiceHost(settings.BaseURL)
-	if host == "" {
+	ref, _, err := lyricsAuthRefFor(settings.BaseURL)
+	if err != nil {
 		return false, 0
 	}
-	_, found, err := a.vault.Get(lyricsAuthRef, host)
-	if err != nil || !found {
+	if _, found := a.lyricsAuthForBase(settings.BaseURL); !found {
 		return false, 0
 	}
-	return true, a.vault.Revision(lyricsAuthRef)
+	return true, a.vault.Revision(ref)
 }
 
 // lyricsSettingsHandler returns the saved lyrics configuration and auth state.
@@ -225,6 +279,8 @@ func (a *App) saveLyrics(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
+	unlock := a.lockKey("settings:" + string(lyricsSettingsKey))
+	defer unlock()
 	previous, err := a.loadLyricsSettings()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
@@ -253,22 +309,35 @@ func (a *App) saveLyrics(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": err.Error()})
 		return
 	}
+	urlChanged := false
+	if prevCleaned, _, _, prevOK := cleanLyricsServiceURL(previous.BaseURL); prevOK {
+		if nextCleaned, _, _, nextOK := cleanLyricsServiceURL(next.BaseURL); nextOK && prevCleaned != nextCleaned {
+			urlChanged = true
+		}
+	} else if strings.TrimSpace(previous.BaseURL) != strings.TrimSpace(next.BaseURL) {
+		urlChanged = true
+	}
 	if a.vault == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}
+	var authRef, authHost, prevAuth string
+	var prevAuthFound, authUpdated bool
 	if body.Authorization != "" {
-		host := lyricsServiceHost(next.BaseURL)
-		if host == "" {
+		ref, host, refErr := lyricsAuthRefFor(next.BaseURL)
+		if refErr != nil || host == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "保存鉴权值需要先填歌词服务地址"})
 			return
 		}
-		if _, err := a.vault.Set(lyricsAuthRef, body.Authorization, host); err != nil {
+		authRef, authHost = ref, host
+		prevAuth, prevAuthFound, _ = a.vault.Get(authRef, authHost)
+		if _, err := a.vault.Set(authRef, body.Authorization, authHost); err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
 		}
+		authUpdated = true
 	}
-	saved, err := a.updateLyricsSettings(func(cur *lyricsSettings) error {
+	saved, err := a.updateLyricsSettingsLocked(func(cur *lyricsSettings) error {
 		if body.BaseURL != "" {
 			cur.BaseURL = strings.TrimSpace(body.BaseURL)
 		}
@@ -290,12 +359,24 @@ func (a *App) saveLyrics(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
+		if authUpdated {
+			if prevAuthFound {
+				_, _ = a.vault.Set(authRef, prevAuth, authHost)
+			} else {
+				_, _ = a.vault.Delete(authRef)
+			}
+		}
 		if message, invalid := settingsValidationMessage(err); invalid {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": message})
 			return
 		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
+	}
+	if authUpdated || urlChanged {
+		// 新版本凭据已按 host:port 保存（或用户主动改址），清理旧 host-only 记录，
+		// 避免后续换端口时旧凭据被迁移到新地址继续发送。
+		_, _ = a.vault.Delete(lyricsAuthRef)
 	}
 	authSaved, revision := a.lyricsAuthSaved(saved)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "lyrics": map[string]any{
@@ -422,22 +503,27 @@ func (a *App) testLyrics(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}
+	savedCleaned, _, _, savedOK := cleanLyricsServiceURL(saved.BaseURL)
 	baseURL := saved.BaseURL
-	if body.BaseURL != "" {
+	override := strings.TrimSpace(body.BaseURL) != ""
+	if override {
 		baseURL = strings.TrimSpace(body.BaseURL)
 	}
-	cleanedURL, host, isHTTPS, ok := cleanLyricsServiceURL(baseURL)
+	cleanedURL, _, isHTTPS, ok := cleanLyricsServiceURL(baseURL)
 	if !ok || cleanedURL == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "歌词服务地址须为干净的 HTTPS 地址（本机或内网容器可用 HTTP）"})
 		return
 	}
-	if body.BaseURL != "" && body.BaseURL != saved.BaseURL && body.Authorization == "" && isHTTPS {
+	// 只要请求体显式给出与已保存地址不同的覆盖地址，就必须重新提供鉴权值，
+	// 不再因为 HTTP 本机地址放行，也不复用旧地址（含同主机不同端口）的凭据。
+	addressChanged := override && (!savedOK || cleanedURL != savedCleaned)
+	if addressChanged && body.Authorization == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "地址已改变，请填写鉴权值"})
 		return
 	}
 	authorization := body.Authorization
-	if authorization == "" && a.vault != nil {
-		if stored, found, err := a.vault.Get(lyricsAuthRef, host); err == nil && found && stored != "" {
+	if authorization == "" && !addressChanged && a.vault != nil {
+		if stored, found := a.lyricsAuthForBase(saved.BaseURL); found {
 			authorization = stored
 		}
 	}
@@ -591,8 +677,23 @@ func (a *App) testDiscogs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
+	baseURL := discogsDefaultBase
+	override := strings.TrimSpace(body.BaseURL) != ""
+	if override {
+		allowed, err := a.discogsOverrideBase(body.BaseURL)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": err.Error()})
+			return
+		}
+		baseURL = allowed
+	}
 	token := body.Token
 	if token == "" {
+		if override {
+			// 覆盖地址不会读取或发送 Vault 中已保存的 Token。
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "使用覆盖地址测试时必须显式填写 Token，不会读取或发送已保存的 Token"})
+			return
+		}
 		if a.vault == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
@@ -604,14 +705,6 @@ func (a *App) testDiscogs(w http.ResponseWriter, r *http.Request) {
 		}
 		token = stored
 	}
-	baseURL := "https://api.discogs.com"
-	if trimmed := strings.TrimSpace(body.BaseURL); trimmed != "" {
-		if !loopbackURL(trimmed) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "测试地址仅允许本机回环地址"})
-			return
-		}
-		baseURL = trimmed
-	}
 	endpoint := strings.TrimSuffix(baseURL, "/") + "/database/search"
 	query := url.Values{}
 	query.Set("q", "test")
@@ -622,7 +715,9 @@ func (a *App) testDiscogs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "DISCOGS_UNAVAILABLE", "error": err.Error()})
 		return
 	}
-	req.Header.Set("Authorization", "Discogs token="+token)
+	if token != "" {
+		req.Header.Set("Authorization", "Discogs token="+token)
+	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := noRedirectClient.Do(req)
 	if err != nil {

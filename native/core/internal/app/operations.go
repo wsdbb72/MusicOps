@@ -404,7 +404,7 @@ func (a *App) library(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "entries": entries, "count": len(entries)})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "entries": entries, "count": len(entries), "catalog_base_url": a.effectiveCatalogBaseURL()})
 }
 
 // logs lists recent task activity: the real run record, newest first in

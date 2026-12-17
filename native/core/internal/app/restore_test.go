@@ -327,11 +327,12 @@ func TestDiscogsSearchStaysUnconfirmed(t *testing.T) {
 	fake := newFakeMusicBrainz(t, catalogSearchJSON, catalogDetailJSON, http.StatusOK)
 	clock := &catalogFakeClock{t: time.Date(2026, 11, 9, 5, 0, 0, 0, time.UTC)}
 	withCatalogClient(t, newCatalogTestClient(t, fake, clock.Now))
+	application.allowDiscogsLoopbackOverride = true
 	body := catalogBody(catalogTrack("Opening", 200))
 	body["discogs_base_url"] = discogs.URL
 	status, decoded := callIdentify(t, application, body)
-	if status != http.StatusOK || sawAuth != "Discogs token=discogs-token-123" {
-		t.Fatal(status, sawAuth, decoded)
+	if status != http.StatusOK || sawAuth != "" {
+		t.Fatalf("override must not send the saved Vault token: status=%d auth=%q body=%v", status, sawAuth, decoded)
 	}
 	hits, _ := decoded["discogs"].([]any)
 	if len(hits) != 1 || hits[0].(map[string]any)["identity_confirmed"] != false {

@@ -106,8 +106,15 @@ func validateAISettings(settings aiSettings) error {
 	return nil
 }
 
-// updateAISettings 在 CAS 重试中基于最新文档应用修改并校验，避免并发保存互相覆盖。
+// updateAISettings 在 CAS 重试中基于最新文档应用修改并校验，避免并发保存互相覆盖；
+// 与 saveAI 共用设置 key 锁，保证 Vault 主机选择与最终设置一致。
 func (a *App) updateAISettings(mutate func(*aiSettings) error) (aiSettings, error) {
+	unlock := a.lockKey("settings:" + string(aiSettingsKey))
+	defer unlock()
+	return a.updateAISettingsLocked(mutate)
+}
+
+func (a *App) updateAISettingsLocked(mutate func(*aiSettings) error) (aiSettings, error) {
 	var saved aiSettings
 	_, err := updateTypedSetting(a, aiSettingsKey, decodeAISettings, func(v *aiSettings) error {
 		if err := mutate(v); err != nil {
@@ -182,6 +189,8 @@ func (a *App) saveAI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
+	unlock := a.lockKey("settings:" + string(aiSettingsKey))
+	defer unlock()
 	previous, err := a.loadAISettings()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
@@ -252,7 +261,7 @@ func (a *App) saveAI(w http.ResponseWriter, r *http.Request) {
 		keyChanged = true
 	}
 	var latestChanged bool
-	saved, err := a.updateAISettings(func(cur *aiSettings) error {
+	saved, err := a.updateAISettingsLocked(func(cur *aiSettings) error {
 		before := *cur
 		if body.Enabled != nil {
 			cur.Enabled = *body.Enabled

@@ -1,6 +1,7 @@
 package lrc
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -9,7 +10,10 @@ import (
 )
 
 func TestWriteSidecarFallsBackWhenHardLinkUnsupported(t *testing.T) {
-	for _, unsupported := range []error{syscall.EPERM, syscall.ENOTSUP, syscall.ENOSYS, syscall.EXDEV} {
+	for _, unsupported := range []error{
+		syscall.EPERM, syscall.ENOTSUP, syscall.ENOSYS, syscall.EXDEV,
+		errors.ErrUnsupported, os.ErrPermission, syscall.Errno(1), syscall.Errno(50), syscall.Errno(5),
+	} {
 		previous := linkFile
 		linkFile = func(string, string) error { return unsupported }
 		dir := t.TempDir()

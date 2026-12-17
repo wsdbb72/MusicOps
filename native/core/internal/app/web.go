@@ -34,6 +34,7 @@ const appJS = `(function () {
   var lyricsSettings = null;
   var discogsSettings = null;
   var librarySettings = null;
+  var catalogAllowedBase = "";
   var migrationReport = null;
   var logEvents = [];
   var serverSettings = null;
@@ -1284,6 +1285,9 @@ const appJS = `(function () {
       '<h2>临时下载与处理目录</h2><p class="meta">有独立 SSD 时填这里：下载、上传、整理副本和做种副本落在该目录，验证后的成品才写到音乐库。临时缓存上限只限制下载与整理副本；永久做种原件不计入该上限，也不会自动清理。留空沿用状态目录。只影响之后开始的任务，已在进行的任务沿用原路径；不能与音乐库重叠。</p>' +
       '<label>临时目录<input type="text" id="library-work-dir" value="' + escapeText(librarySettings.work_dir || "") + '" placeholder="留空用默认：状态目录"></label>' +
       '<p class="meta">当前生效：' + escapeText(librarySettings.effective_work_dir || "") + '</p>' +
+      '<h2>本机 MusicBrainz 目录（可选）</h2><p class="meta">填写本机或内网 MusicBrainz 根地址（如 http://127.0.0.1:5000）并保存后，才允许在定向刮削与歌词补写的「目录地址」中使用同一个地址；留空时始终使用官方 MusicBrainz。HTTP 仅允许本机或内网地址。</p>' +
+      '<label>允许的本机 MusicBrainz 地址<input type="text" id="library-catalog-url" value="' + escapeText(librarySettings.catalog_base_url || "") + '" placeholder="http://127.0.0.1:5000（留空不使用）"></label>' +
+      '<p class="meta">当前生效：' + escapeText(librarySettings.effective_catalog_base_url || "未配置") + '</p>' +
       '<p><button type="button" id="save-library" class="primary">保存</button></p></article>';
   }
   function serversCard() {
@@ -1968,9 +1972,11 @@ const appJS = `(function () {
     try {
       var body = await postSetting("/v1/settings/library", {
         library_dir: document.getElementById("library-dir").value.trim(),
-        work_dir: document.getElementById("library-work-dir").value.trim()
+        work_dir: document.getElementById("library-work-dir").value.trim(),
+        catalog_base_url: document.getElementById("library-catalog-url").value.trim()
       });
       librarySettings = body.library;
+      catalogAllowedBase = (body.library && body.library.effective_catalog_base_url) || "";
       setStatus("ok", "已保存。");
       renderSettings();
     } catch (err) {
@@ -2522,7 +2528,7 @@ const appJS = `(function () {
         '<details class="advanced-fold"><summary>单曲手动刮削与覆盖</summary><div class="advanced-fold-body">' +
         '<label>文件路径<input type="text" id="meta-path" placeholder="库内 .flac"></label>' +
         '<label>艺人<input type="text" id="meta-artist"></label><label>专辑<input type="text" id="meta-album"></label><label>曲名<input type="text" id="meta-title"></label>' +
-        '<label>目录地址<input type="text" id="meta-catalog" placeholder="本机 MusicBrainz"></label>' +
+        '<label>目录地址（本机 MusicBrainz，须先在设置中保存同一地址）<input type="text" id="meta-catalog" value="' + escapeText(catalogAllowedBase || "") + '" placeholder="留空使用官方 MusicBrainz"></label>' +
         '<label>歌词地址<input type="text" id="meta-lyrics" placeholder="留空用默认服务"></label>' +
         '<label>封面地址<input type="text" id="meta-cover" placeholder="留空用默认服务"></label>' +
         '<label>封面写入<select id="meta-cover-mode"><option value="sidecar">内嵌并保留同名 jpg</option><option value="embedded">只写入 FLAC 内嵌图片</option></select></label>' +
@@ -3671,6 +3677,7 @@ const appJS = `(function () {
         if (seq !== loadSeq) return;
         if (libRes[0] && libRes[0].ok) libraryAutomation = libRes[0];
         if (libRes[1] && Array.isArray(libRes[1].entries)) libraryRows = libRes[1].entries;
+        if (libRes[1]) catalogAllowedBase = libRes[1].catalog_base_url || "";
         if (libRes[2] && Array.isArray(libRes[2].receipts)) transcodeRows = libRes[2].receipts;
         if (libRes[3] && libRes[3].ok) {
           duplicateScanStatus = libRes[3].status || duplicateScanStatus;

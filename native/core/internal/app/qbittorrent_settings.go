@@ -75,8 +75,15 @@ func decodeQBittorrentSettings(found bool, raw []byte) (qbittorrentSettings, err
 	return out, nil
 }
 
-// updateQBittorrentSettings 在 CAS 重试中基于最新文档应用修改。
+// updateQBittorrentSettings 在 CAS 重试中基于最新文档应用修改；与 saveQBittorrent
+// 共用设置 key 锁，保证 Vault 主机选择与最终设置一致。
 func (a *App) updateQBittorrentSettings(mutate func(*qbittorrentSettings) error) (qbittorrentSettings, error) {
+	unlock := a.lockKey("settings:" + string(qbittorrentSettingsKey))
+	defer unlock()
+	return a.updateQBittorrentSettingsLocked(mutate)
+}
+
+func (a *App) updateQBittorrentSettingsLocked(mutate func(*qbittorrentSettings) error) (qbittorrentSettings, error) {
 	var saved qbittorrentSettings
 	_, err := updateTypedSetting(a, qbittorrentSettingsKey, decodeQBittorrentSettings, func(v *qbittorrentSettings) error {
 		if err := mutate(v); err != nil {
@@ -208,6 +215,8 @@ func (a *App) saveQBittorrent(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
+	unlock := a.lockKey("settings:" + string(qbittorrentSettingsKey))
+	defer unlock()
 	previous, err := a.loadQBittorrentSettings()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
@@ -248,23 +257,28 @@ func (a *App) saveQBittorrent(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}
+	var loginRef, loginHost, prevLoginRaw string
+	var prevLoginFound, loginUpdated bool
 	if body.Username != "" {
 		ref, host, err := qbtLoginRef(next.BaseURL)
 		if err != nil || host == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "保存登录需要先填 qBittorrent 地址"})
 			return
 		}
+		loginRef, loginHost = ref, host
 		encoded, err := json.Marshal(qbtLogin{Username: body.Username, Password: body.Password})
 		if err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
 		}
-		if _, err := a.vault.Set(ref, string(encoded), host); err != nil {
+		prevLoginRaw, prevLoginFound, _ = a.vault.Get(loginRef, loginHost)
+		if _, err := a.vault.Set(loginRef, string(encoded), loginHost); err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
 		}
+		loginUpdated = true
 	}
-	saved, err := a.updateQBittorrentSettings(func(cur *qbittorrentSettings) error {
+	saved, err := a.updateQBittorrentSettingsLocked(func(cur *qbittorrentSettings) error {
 		if body.BaseURL != "" {
 			origin, err := qbittorrent.ValidateBaseURL(body.BaseURL)
 			if err != nil {
@@ -292,6 +306,13 @@ func (a *App) saveQBittorrent(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
+		if loginUpdated {
+			if prevLoginFound {
+				_, _ = a.vault.Set(loginRef, prevLoginRaw, loginHost)
+			} else {
+				_, _ = a.vault.Delete(loginRef)
+			}
+		}
 		if message, invalid := settingsValidationMessage(err); invalid {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": message})
 			return

@@ -362,18 +362,15 @@ func hostOf(base string) string {
 	return parsed.Hostname()
 }
 
-// lyricsAuth reads the saved authorization value. The value is sent raw: the
-// service compares the header verbatim and does not expect a Bearer prefix.
+// lyricsAuth reads the saved authorization value for the saved service
+// origin (host:port). The value is sent raw: the service compares the header
+// verbatim and does not expect a Bearer prefix.
 func (a *App) lyricsAuth(settings lyricsSettings) (string, string) {
-	if a.vault == nil {
+	if a.vault == nil || settings.BaseURL == "" {
 		return "", ""
 	}
-	host := hostOf(settings.BaseURL)
-	if host == "" {
-		return "", ""
-	}
-	raw, ok, err := a.vault.Get(lyricsAuthRef, host)
-	if err != nil || !ok || strings.TrimSpace(raw) == "" {
+	raw, ok := a.lyricsAuthForBase(settings.BaseURL)
+	if !ok || strings.TrimSpace(raw) == "" {
 		return "", ""
 	}
 	header := strings.TrimSpace(settings.AuthHeader)

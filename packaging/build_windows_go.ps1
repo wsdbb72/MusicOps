@@ -196,6 +196,7 @@ if (Test-Path -LiteralPath (Join-Path $projectRoot 'docs/packaging-build-source.
 
 # 5. Manifest (same {path,size,sha256} shape as the Python build).
 $manifest=Get-ChildItem -LiteralPath $bundleRoot -Recurse -File | ForEach-Object { [PSCustomObject]@{path=$_.FullName.Substring($bundleRoot.Length+1).Replace('\','/');size=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash} }
+if ($manifest | Where-Object { $_.path.Contains('\') }) { throw 'Manifest path contains a backslash; expected POSIX separators' }
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $bundleRoot 'manifest.json') -Encoding utf8
 Write-Output "Built: $bundleRoot"
 

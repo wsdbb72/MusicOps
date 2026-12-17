@@ -61,8 +61,11 @@ type librarySettings struct {
 	// downloads, uploads and their seeding copies land here while the
 	// verified library stays on the library disk. Empty means the state
 	// directory, which is where everything went before this setting.
-	WorkDir   string `json:"work_dir"`
-	UpdatedNS int64  `json:"updated_ns"`
+	WorkDir string `json:"work_dir"`
+	// CatalogBaseURL 是服务端显式允许的本机 MusicBrainz 根地址；只有与它一致
+	// 的请求体 catalog_base_url 才会被目录查询接受。
+	CatalogBaseURL string `json:"catalog_base_url,omitempty"`
+	UpdatedNS      int64  `json:"updated_ns"`
 }
 
 // workDir returns the effective staging directory: the saved one, or the
@@ -277,8 +280,11 @@ func (a *App) librarySettingsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "library": map[string]any{
 		"library_dir": settings.LibraryDir, "default_library_dir": a.defaultLibraryDir(),
-		"effective_library_dir": a.libraryDir(),
-		"work_dir":              settings.WorkDir, "effective_work_dir": a.workDir(),
+		"effective_library_dir":      a.libraryDir(),
+		"work_dir":                   settings.WorkDir,
+		"effective_work_dir":         a.workDir(),
+		"catalog_base_url":           settings.CatalogBaseURL,
+		"effective_catalog_base_url": a.effectiveCatalogBaseURL(),
 	}})
 }
 
@@ -287,8 +293,9 @@ func (a *App) librarySettingsHandler(w http.ResponseWriter, r *http.Request) {
 // Python's save_setup creates it.
 func (a *App) saveLibrary(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		LibraryDir *string `json:"library_dir"`
-		WorkDir    *string `json:"work_dir"`
+		LibraryDir     *string `json:"library_dir"`
+		WorkDir        *string `json:"work_dir"`
+		CatalogBaseURL *string `json:"catalog_base_url"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
@@ -335,6 +342,17 @@ func (a *App) saveLibrary(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		next.WorkDir = cleaned
+	}
+	var catalogBase string
+	catalogBaseSet := body.CatalogBaseURL != nil
+	if catalogBaseSet {
+		normalized, err := normalizeCatalogBaseURL(*body.CatalogBaseURL)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": err.Error()})
+			return
+		}
+		catalogBase = normalized
+		next.CatalogBaseURL = normalized
 	}
 	// 无论只提交 library_dir 还是同时提交 work_dir，只要存在自定义暂存目录，
 	// 都必须校验其与最终生效的音乐库目录不重叠。
@@ -403,6 +421,9 @@ func (a *App) saveLibrary(w http.ResponseWriter, r *http.Request) {
 				return settingsInvalid("临时目录不能与音乐库重叠")
 			}
 		}
+		if catalogBaseSet {
+			cur.CatalogBaseURL = catalogBase
+		}
 		return nil
 	})
 	if err != nil {
@@ -415,8 +436,11 @@ func (a *App) saveLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "library": map[string]any{
 		"library_dir": saved.LibraryDir, "default_library_dir": a.defaultLibraryDir(),
-		"effective_library_dir": a.libraryDir(),
-		"work_dir":              saved.WorkDir, "effective_work_dir": a.workDir(),
+		"effective_library_dir":      a.libraryDir(),
+		"work_dir":                   saved.WorkDir,
+		"effective_work_dir":         a.workDir(),
+		"catalog_base_url":           saved.CatalogBaseURL,
+		"effective_catalog_base_url": a.effectiveCatalogBaseURL(),
 	}})
 }
 
@@ -472,8 +496,15 @@ func decodeServerSettings(found bool, raw []byte) (serverSettings, error) {
 	return out, nil
 }
 
-// updateServerSettings 在 CAS 重试中基于最新文档应用修改。
+// updateServerSettings 在 CAS 重试中基于最新文档应用修改；与 Plex/Navidrome 保存
+// 共用设置 key 锁，避免直接调用者与服务请求互相覆盖或把 Vault 凭据绑定到旧地址。
 func (a *App) updateServerSettings(mutate func(*serverSettings) error) (serverSettings, error) {
+	unlock := a.lockKey("settings:" + string(serverSettingsKey))
+	defer unlock()
+	return a.updateServerSettingsLocked(mutate)
+}
+
+func (a *App) updateServerSettingsLocked(mutate func(*serverSettings) error) (serverSettings, error) {
 	var saved serverSettings
 	_, err := updateTypedSetting(a, serverSettingsKey, decodeServerSettings, func(v *serverSettings) error {
 		if err := mutate(v); err != nil {
@@ -570,6 +601,8 @@ func (a *App) savePlex(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
+	unlock := a.lockKey("settings:" + string(serverSettingsKey))
+	defer unlock()
 	previous, err := a.loadServerSettings()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
@@ -614,7 +647,7 @@ func (a *App) savePlex(w http.ResponseWriter, r *http.Request) {
 		}
 		plexSecretUpdated = true
 	}
-	saved, err := a.updateServerSettings(func(cur *serverSettings) error {
+	saved, err := a.updateServerSettingsLocked(func(cur *serverSettings) error {
 		if body.Enabled != nil {
 			cur.Plex.Enabled = *body.Enabled
 		}
@@ -724,6 +757,8 @@ func (a *App) saveNavidrome(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
+	unlock := a.lockKey("settings:" + string(serverSettingsKey))
+	defer unlock()
 	previous, err := a.loadServerSettings()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
@@ -764,7 +799,7 @@ func (a *App) saveNavidrome(w http.ResponseWriter, r *http.Request) {
 		}
 		navSecretUpdated = true
 	}
-	saved, err := a.updateServerSettings(func(cur *serverSettings) error {
+	saved, err := a.updateServerSettingsLocked(func(cur *serverSettings) error {
 		if body.Enabled != nil {
 			cur.Navidrome.Enabled = *body.Enabled
 		}

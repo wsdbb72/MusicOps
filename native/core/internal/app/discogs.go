@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -19,19 +20,42 @@ type discogsHit struct {
 	IdentityConfirmed bool   `json:"identity_confirmed"`
 }
 
+const discogsDefaultBase = "https://api.discogs.com"
+
+// discogsOverrideBase 校验请求体里的 Discogs 覆盖地址。生产不接受请求体改址；
+// 测试 App 通过 allowDiscogsLoopbackOverride 打开本机回环 seam。
+func (a *App) discogsOverrideBase(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	if a != nil && a.allowDiscogsLoopbackOverride && loopbackURL(raw) {
+		return strings.TrimRight(raw, "/"), nil
+	}
+	return "", errors.New("Discogs 地址覆盖已禁用：仅测试环境允许使用本机回环地址")
+}
+
+func isOfficialDiscogsBase(base string) bool {
+	return strings.EqualFold(strings.TrimRight(strings.TrimSpace(base), "/"), discogsDefaultBase)
+}
+
 // attachDiscogs queries Discogs when a token is saved. A hit is a candidate
 // only: IdentityConfirmed stays false, and MusicBrainz remains the release check.
+// 覆盖地址只用于测试，绝不读取或附加 Vault 里的 Token。
 func (a *App) attachDiscogs(resp *catalogIdentifyResponse, req catalogIdentifyRequest) {
-	saved, _ := a.discogsTokenSaved()
-	if !saved {
-		return
-	}
-	base := "https://api.discogs.com"
-	if strings.TrimSpace(req.DiscogsBaseURL) != "" {
-		if !loopbackURL(req.DiscogsBaseURL) {
+	base := discogsDefaultBase
+	override := strings.TrimSpace(req.DiscogsBaseURL) != ""
+	if override {
+		allowed, err := a.discogsOverrideBase(req.DiscogsBaseURL)
+		if err != nil {
 			return
 		}
-		base = strings.TrimRight(req.DiscogsBaseURL, "/")
+		base = allowed
+	} else {
+		saved, _ := a.discogsTokenSaved()
+		if !saved {
+			return
+		}
 	}
 	hits, reason, ok := a.discogsSearch(base, req.Artist, req.Album)
 	for i := range resp.Sources {
@@ -45,10 +69,20 @@ func (a *App) attachDiscogs(resp *catalogIdentifyResponse, req catalogIdentifyRe
 }
 
 func (a *App) discogsSearch(base, artist, album string) ([]discogsHit, string, bool) {
-	token, found, err := a.vault.Get(discogsTokenRef, "api.discogs.com")
-	if err != nil || !found || token == "" {
-		return nil, "Discogs Token 没有读到", false
+	token := ""
+	if isOfficialDiscogsBase(base) {
+		stored, found, err := a.vault.Get(discogsTokenRef, "api.discogs.com")
+		if err != nil || !found || stored == "" {
+			return nil, "Discogs Token 没有读到", false
+		}
+		token = stored
 	}
+	return a.discogsSearchWithToken(base, artist, album, token)
+}
+
+// discogsSearchWithToken 执行一次 Discogs 搜索。显式传入的 token 为空时不发送
+// Authorization：覆盖地址永远不会拿到 Vault 里的 Discogs Token。
+func (a *App) discogsSearchWithToken(base, artist, album, token string) ([]discogsHit, string, bool) {
 	endpoint, err := url.Parse(base + "/database/search")
 	if err != nil {
 		return nil, "Discogs 地址无效", false
@@ -61,7 +95,9 @@ func (a *App) discogsSearch(base, artist, album string) ([]discogsHit, string, b
 	if err != nil {
 		return nil, "Discogs 地址无效", false
 	}
-	request.Header.Set("Authorization", "Discogs token="+token)
+	if token != "" {
+		request.Header.Set("Authorization", "Discogs token="+token)
+	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "MusicOps/catalog")
 	client := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -112,7 +148,9 @@ func (a *App) fillDiscogsDetail(base string, hit *discogsHit, token string) {
 	if err != nil {
 		return
 	}
-	request.Header.Set("Authorization", "Discogs token="+token)
+	if token != "" {
+		request.Header.Set("Authorization", "Discogs token="+token)
+	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "MusicOps/catalog")
 	client := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {

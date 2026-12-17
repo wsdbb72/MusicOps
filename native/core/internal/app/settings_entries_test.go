@@ -363,11 +363,22 @@ func TestDiscogsTokenAndTest(t *testing.T) {
 	if dirContains(t, application.Dir, "discogs-token-123") {
 		t.Fatal("Discogs token was written to the native store in plaintext")
 	}
-	tested := post(t, application, "/v1/settings/discogs/test", map[string]any{"base_url": server.URL})
+	// 生产不允许请求体覆盖测试地址，避免把 Vault Token 发给任意本机端口。
+	refused := postCode(t, application, "/v1/settings/discogs/test", map[string]any{"base_url": server.URL})
+	if refused.Code != http.StatusBadRequest || seenAuth.Load().(string) != "" {
+		t.Fatalf("production override: code=%d auth=%q body=%s", refused.Code, seenAuth.Load().(string), refused.Body.String())
+	}
+	// 测试 seam 放行本机地址，但覆盖地址不会读取或发送已保存的 Token。
+	application.allowDiscogsLoopbackOverride = true
+	noToken := postCode(t, application, "/v1/settings/discogs/test", map[string]any{"base_url": server.URL})
+	if noToken.Code != http.StatusBadRequest || seenAuth.Load().(string) != "" {
+		t.Fatalf("override without explicit token: code=%d auth=%q body=%s", noToken.Code, seenAuth.Load().(string), noToken.Body.String())
+	}
+	tested := post(t, application, "/v1/settings/discogs/test", map[string]any{"base_url": server.URL, "token": "explicit-token-456"})
 	if tested["ok"] != true {
 		t.Fatal(tested)
 	}
-	if auth := seenAuth.Load().(string); auth != "Discogs token=discogs-token-123" {
+	if auth := seenAuth.Load().(string); auth != "Discogs token=explicit-token-456" {
 		t.Fatalf("Discogs saw Authorization %q", auth)
 	}
 	recorder := postCode(t, application, "/v1/settings/discogs", map[string]any{"token": "short"})

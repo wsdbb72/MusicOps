@@ -564,7 +564,8 @@ func writeStreamAtomic(dst string, header []byte, audio io.Reader, closeSrc func
 		return nil
 	}
 	// dst 与 src 不同时拒绝覆盖：优先 hard link 原子占位目标；文件系统不支持硬链接时
-	// 回退到 O_EXCL 占位，冲突仍报目标已存在，避免检查后 Rename 覆盖并发写入。
+	// 回退到 O_EXCL 占位（只保证不覆盖，不保证写入过程对读者原子可见），冲突仍报
+	// 目标已存在，避免检查后 Rename 覆盖并发写入。
 	if err := publishNoOverwrite(tmpName, dst, perm); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return fmt.Errorf("flactags: destination %s already exists", dst)
@@ -577,8 +578,23 @@ func writeStreamAtomic(dst string, header []byte, audio io.Reader, closeSrc func
 var linkFile = os.Link
 
 func linkUnsupported(err error) bool {
-	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) ||
-		errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EXDEV)
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) ||
+		errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EXDEV) {
+		return true
+	}
+	// Windows FAT/exFAT/SMB 上 os.Link 返回原始 Win32 Errno（ERROR_INVALID_FUNCTION=1、
+	// ERROR_NOT_SUPPORTED=50、ERROR_ACCESS_DENIED=5），Go 的虚拟 errno 常量无法用
+	// errors.Is 匹配；直接按数值比较，跨平台编译安全。
+	for _, code := range []syscall.Errno{1, 50, 5} {
+		if errors.Is(err, code) {
+			return true
+		}
+	}
+	return false
 }
 
 func publishNoOverwrite(tmpName, dst string, perm os.FileMode) error {

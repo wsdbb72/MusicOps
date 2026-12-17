@@ -55,3 +55,21 @@ func TestEntrypointUsesMktempForPasswordFile(t *testing.T) {
 		t.Fatal("entrypoint does not reject symlink password paths")
 	}
 }
+
+func TestWindowsBuildScriptManifestUsesPosixSeparators(t *testing.T) {
+	root := filepath.Join("..", "..", "..", "..")
+	raw, err := os.ReadFile(filepath.Join(root, "packaging", "build_windows_go.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, `.Replace('\','/')`) {
+		t.Fatal("build_windows_go.ps1 does not normalize Windows manifest paths with a single backslash")
+	}
+	if strings.Contains(text, `.Replace('\\','/')`) {
+		t.Fatal("build_windows_go.ps1 still has the PowerShell double-backslash typo")
+	}
+	if !strings.Contains(text, "Manifest path contains a backslash") {
+		t.Fatal("build_windows_go.ps1 does not assert the manifest contains no backslash")
+	}
+}

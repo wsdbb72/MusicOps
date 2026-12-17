@@ -98,8 +98,11 @@ type App struct {
 	// incomingAudioLimit is a test seam; zero uses audiorelease.MaxAudioBytes.
 	incomingLimitOverride int64
 	// allowCatalogLoopbackOverride 只供测试使用：打开后请求体才能把目录地址覆盖到
-	// 本机测试服务；生产始终拒绝任意 catalog_base_url 覆盖。
+	// 本机回环测试服务；生产只允许服务端白名单配置的本机 MusicBrainz 地址。
 	allowCatalogLoopbackOverride bool
+	// allowDiscogsLoopbackOverride 只供测试使用：打开后请求体才能把 Discogs 覆盖地址
+	// 指向本机测试服务，且覆盖地址不会读取或附加 Vault Token。
+	allowDiscogsLoopbackOverride bool
 	mu                           sync.Mutex
 	secretGen                    map[string]uint64
 	secretSeq                    uint64

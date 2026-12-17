@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/sqlitemigrate"
+	"github.com/wsdbb72/MusicOps/native/core/internal/sqliteuri"
 	"github.com/wsdbb72/MusicOps/native/core/internal/tokenledger"
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
 
@@ -128,13 +130,18 @@ func Activate(engine *dataengine.Engine, profile string, flows *workflow.Reposit
 		return Report{}, err
 	}
 	defer cleanup()
-	libraryRoot, _ := libraryDir(db)
+	libraryRoot, dirErr := libraryDir(db)
 	report := Report{SourceSHA256: sum, SourceSize: sourceSize, SourceModTimeNS: sourceModTimeNS, Notes: []string{"音乐文件保持原路径，没有复制或改写", "旧库归档仍保留，回退时不会删除"}}
+	if dirErr != nil {
+		report.Notes = append(report.Notes, "读取旧库音乐库目录失败："+dirErr.Error())
+	}
 	var files []libraryKey
-	files, report.Library, err = importLibrary(engine, db, libraryRoot)
+	var libraryNotes []string
+	files, report.Library, libraryNotes, err = importLibrary(engine, db, libraryRoot)
 	if err != nil {
 		return Report{}, err
 	}
+	report.Notes = append(report.Notes, libraryNotes...)
 	report.LibraryKeys = make([]string, len(files))
 	for i, file := range files {
 		report.LibraryKeys[i] = file.RequestID
@@ -313,21 +320,22 @@ func resetPartial(engine *dataengine.Engine, flows *workflow.Repository, ledger 
 	return cleaned, nil
 }
 
-func importLibrary(engine *dataengine.Engine, db *sql.DB, libraryRoot string) ([]libraryKey, int, error) {
+func importLibrary(engine *dataengine.Engine, db *sql.DB, libraryRoot string) ([]libraryKey, int, []string, error) {
 	if !tableExists(db, "library_files") {
-		return nil, 0, nil
+		return nil, 0, nil, nil
 	}
 	rows, err := db.Query(`SELECT payload FROM library_files`)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	defer rows.Close()
 	var out []libraryKey
+	var notes []string
 	seenRoot := map[string]int{}
 	for rows.Next() {
 		var payload string
 		if err := rows.Scan(&payload); err != nil {
-			return nil, 0, err
+			return nil, 0, notes, err
 		}
 		var row map[string]any
 		if json.Unmarshal([]byte(payload), &row) != nil {
@@ -358,21 +366,33 @@ func importLibrary(engine *dataengine.Engine, db *sql.DB, libraryRoot string) ([
 		format := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
 		startTrack := track
 		var ok bool
+		skipped := false
 		for attempt := 0; attempt < 20 && track <= 999; attempt++ {
 			ok, err = audiorelease.IndexExisting(engine, audiorelease.Existing{
 				RequestID: request, RootID: root, Track: track, Path: path, Library: libraryRoot, Format: format, SourceName: "migrated",
+				MetadataOnly: true,
 			})
 			if err != nil {
-				return nil, 0, err
+				// 迁移时单条旧文件缺失、无权限或格式不支持只跳过并记入 Notes，
+				// 不让一条陈旧记录导致整次迁移永久失败；存储/引擎级错误仍中止。
+				if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) || errors.Is(err, dataengine.ErrInvalidRequest) {
+					notes = append(notes, fmt.Sprintf("跳过旧库文件 %s：%v", path, err))
+					skipped = true
+					break
+				}
+				return nil, 0, notes, err
 			}
 			if ok {
 				break
 			}
 			track++
 		}
+		if skipped {
+			continue
+		}
 		if !ok {
 			if existingTrack, exists, lookupErr := audiorelease.LookupIndexedTrack(engine, request, root, path, "migrated", startTrack, 20); lookupErr != nil {
-				return nil, 0, lookupErr
+				return nil, 0, notes, lookupErr
 			} else if exists {
 				ok = true
 				track = existingTrack
@@ -382,7 +402,7 @@ func importLibrary(engine *dataengine.Engine, db *sql.DB, libraryRoot string) ([
 			out = append(out, libraryKey{RequestID: request, RootID: root, Track: track})
 		}
 	}
-	return out, len(out), rows.Err()
+	return out, len(out), notes, rows.Err()
 }
 
 func importJobs(flows *workflow.Repository, db *sql.DB, now time.Time) ([]string, error) {
@@ -524,7 +544,10 @@ func libraryDir(db *sql.DB) (string, error) {
 	var payload string
 	err := db.QueryRow(`SELECT payload FROM config_versions ORDER BY CAST(id AS INTEGER) DESC LIMIT 1`).Scan(&payload)
 	if err != nil {
-		return "", nil
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
 	}
 	var doc struct {
 		Values struct {
@@ -533,8 +556,8 @@ func libraryDir(db *sql.DB) (string, error) {
 			} `json:"paths"`
 		} `json:"values"`
 	}
-	if json.Unmarshal([]byte(payload), &doc) != nil {
-		return "", nil
+	if err := json.Unmarshal([]byte(payload), &doc); err != nil {
+		return "", fmt.Errorf("解析 config_versions: %w", err)
 	}
 	return doc.Values.Paths.Library, nil
 }
@@ -582,7 +605,7 @@ func openCopy(source string) (*sql.DB, func(), error) {
 			}
 		}
 	}
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(copyPath)+"?mode=ro&_pragma=query_only(1)")
+	db, err := sql.Open("sqlite", sqliteuri.ReadOnlyDSN(copyPath))
 	if err != nil {
 		cleanup()
 		return nil, nil, err

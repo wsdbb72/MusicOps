@@ -134,7 +134,30 @@ func (a *App) saveLibraryAutomationScanCache(doc libraryAutomationScanDocument) 
 	if err != nil {
 		return err
 	}
-	return a.casSaveJSON(libraryAutomationScanKey, raw)
+	return a.casMutateJSON(libraryAutomationScanKey, func(found bool, current []byte) ([]byte, error) {
+		return raw, nil
+	})
+}
+
+// updateLibraryAutomationScanCache 在 CAS 重试中重新读取最新文档后只应用本轮增量，
+// 避免把并发失效（refreshPublishedDigests 删除条目）用旧快照写回复活。
+func (a *App) updateLibraryAutomationScanCache(root string, apply func(files map[string]cachedLibraryScan)) error {
+	cleanRoot := filepath.Clean(root)
+	return a.casMutateJSON(libraryAutomationScanKey, func(found bool, raw []byte) ([]byte, error) {
+		doc := libraryAutomationScanDocument{Version: libraryAutomationScanVersion, Root: cleanRoot, Files: map[string]cachedLibraryScan{}}
+		if found && len(raw) > 0 {
+			var existing libraryAutomationScanDocument
+			if json.Unmarshal(raw, &existing) == nil && existing.Files != nil &&
+				strings.EqualFold(filepath.Clean(existing.Root), cleanRoot) &&
+				(existing.Version == libraryAutomationScanVersion || existing.Version == 6) {
+				doc = existing
+				doc.Version = libraryAutomationScanVersion
+				doc.Root = cleanRoot
+			}
+		}
+		apply(doc.Files)
+		return json.Marshal(doc)
+	})
 }
 
 // invalidateLibraryAutomationScanEntries 从自动化扫描缓存中移除刚改写标签的文件，
@@ -1088,19 +1111,53 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 	repairTracks := make([]localWorkflowTrack, 0)
 	repairSeen := map[string]bool{}
 	checked, reused, failed := 0, 0, 0
+	pendingUpdates := map[string]cachedLibraryScan{}
+	pendingDeletes := map[string]bool{}
+	invalidated := map[string]bool{}
+	flushScanCache := func(prune bool) error {
+		if len(pendingUpdates) == 0 && len(pendingDeletes) == 0 && !prune {
+			return nil
+		}
+		err := a.updateLibraryAutomationScanCache(root, func(files map[string]cachedLibraryScan) {
+			for key := range pendingDeletes {
+				delete(files, key)
+			}
+			for key, entry := range pendingUpdates {
+				files[key] = entry
+			}
+			if prune {
+				for key := range files {
+					if !seen[key] {
+						delete(files, key)
+					}
+				}
+			}
+		})
+		if err == nil {
+			pendingUpdates = map[string]cachedLibraryScan{}
+			pendingDeletes = map[string]bool{}
+		}
+		return err
+	}
 	for result := range results {
 		checked++
 		seen[result.input.key] = true
 		if result.ok {
 			nextCache.Files[result.input.key] = result.entry
+			delete(pendingDeletes, result.input.key)
+			pendingUpdates[result.input.key] = result.entry
 			if result.reused {
 				reused++
 			}
 		} else if result.missing {
 			delete(nextCache.Files, result.input.key)
+			delete(pendingUpdates, result.input.key)
+			pendingDeletes[result.input.key] = true
 			state.update(func(report *libraryAutomationReport) { report.IndexedPruned++ })
 		} else {
 			delete(nextCache.Files, result.input.key)
+			delete(pendingUpdates, result.input.key)
+			pendingDeletes[result.input.key] = true
 			failed++
 			state.addError(result.err)
 			if repairInvalid && strings.EqualFold(filepath.Ext(result.input.path), ".flac") && !repairSeen[result.input.path] {
@@ -1129,19 +1186,25 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 			state.touch("scrape", result.input.path)
 		}
 		if checked%libraryAutomationCheckpoint == 0 {
-			if err := a.saveLibraryAutomationScanCache(nextCache); err != nil {
+			if err := flushScanCache(false); err != nil {
 				state.addError(fmt.Errorf("扫描缓存检查点保存失败: %w", err))
 			}
 		}
 	}
-	if checked == len(inputs) && ctx.Err() == nil {
+	completeScan := checked == len(inputs) && ctx.Err() == nil
+	if completeScan {
 		for key := range nextCache.Files {
 			if !seen[key] {
 				delete(nextCache.Files, key)
 			}
 		}
 	}
-	if err := a.saveLibraryAutomationScanCache(nextCache); err != nil {
+	for key := range invalidated {
+		delete(nextCache.Files, key)
+		delete(pendingUpdates, key)
+		pendingDeletes[key] = true
+	}
+	if err := flushScanCache(completeScan); err != nil {
 		state.addError(fmt.Errorf("扫描缓存保存失败: %w", err))
 	} else {
 		// Playlist previews reuse this document for tag and TRACKTOTAL reads.
@@ -1206,7 +1269,6 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 		return true
 	}
 
-	invalidated := map[string]bool{}
 	processed, skipped := 0, 0
 	catalogPaused := false
 	recordCatalogPause := func(err error) bool {
@@ -1465,8 +1527,10 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 	})
 	for key := range invalidated {
 		delete(nextCache.Files, key)
+		delete(pendingUpdates, key)
+		pendingDeletes[key] = true
 	}
-	if err := a.saveLibraryAutomationScanCache(nextCache); err != nil {
+	if err := flushScanCache(false); err != nil {
 		state.addError(fmt.Errorf("扫描缓存更新失败: %w", err))
 	}
 }

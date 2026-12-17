@@ -17,9 +17,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
+	"github.com/wsdbb72/MusicOps/native/core/internal/pathcomponent"
 )
 
 var ErrConflict = errors.New("library release conflict")
@@ -314,9 +314,12 @@ func loopback(raw string) (*url.URL, error) {
 
 func cleanNames(artist, album, title string) (string, string, string, error) {
 	out := []string{}
-	for _, value := range []string{artist, album, title} {
-		value = strings.TrimSpace(value)
-		if value == "" || value == "." || value == ".." || strings.ContainsAny(value, `/\`) || strings.ContainsRune(value, 0) || !utf8.ValidString(value) || len(value) > 80 {
+	for _, raw := range []string{artist, album, title} {
+		if strings.HasSuffix(raw, " ") || strings.HasSuffix(raw, "\t") {
+			return "", "", "", dataengine.ErrInvalidRequest
+		}
+		value := strings.TrimSpace(raw)
+		if len(value) > 80 || pathcomponent.ValidateComponent(value) != nil {
 			return "", "", "", dataengine.ErrInvalidRequest
 		}
 		out = append(out, value)

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -140,7 +141,15 @@ func aiTranslateCachePut(key, value string) {
 }
 
 // aiTranslateStopError 判断该错误是否应立即终止整次请求，而不是回退到逐条翻译。
+// 超时（含父上下文 deadline）也必须停止：逐条重试只会放大请求并长期占用槽位。
 func aiTranslateStopError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
 	return errors.Is(err, aiclient.ErrAuthFailed) ||
 		errors.Is(err, aiclient.ErrRateLimited) ||
 		errors.Is(err, aiclient.ErrTransient) ||
@@ -166,6 +175,8 @@ func writeAITranslateError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "AI_BASE_URL_INSECURE", "error": "AI 地址必须是干净的 HTTPS 地址"})
 	case errors.Is(err, aiclient.ErrRequestTooLarge):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "翻译请求超过上游请求大小限制"})
+	case errors.Is(err, context.DeadlineExceeded):
+		writeJSON(w, http.StatusGatewayTimeout, map[string]any{"ok": false, "code": "AI_TIMEOUT", "error": "AI 翻译超时，请稍后重试"})
 	case errors.Is(err, aiclient.ErrEmptyOutput):
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "AI_EMPTY_OUTPUT", "error": "AI 未返回译文"})
 	default:
@@ -225,6 +236,9 @@ func (a *App) translateTextsWithAI(ctx context.Context, texts []string, target, 
 		return nil, ctx.Err()
 	}
 	translateCall := func(prompt string) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		callCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		return client.CompleteText(callCtx, system, prompt)
@@ -261,6 +275,9 @@ func (a *App) translateTextsWithAI(ctx context.Context, texts []string, target, 
 	}
 	translateSingles := func(indices []int) error {
 		for _, idx := range indices {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			translated, err := translateOne(texts[idx])
 			if err != nil {
 				return err
@@ -295,7 +312,8 @@ func (a *App) translateTextsWithAI(ctx context.Context, texts []string, target, 
 		}
 		batchOut, err := translateCall(sb.String())
 		if err != nil {
-			if aiTranslateStopError(err) {
+			// 单元素 group 失败后不能再用同样的文本重发一次逐条请求。
+			if aiTranslateStopError(err) || len(current) == 1 {
 				return err
 			}
 			return translateSingles(current)
@@ -372,14 +390,19 @@ func (a *App) translateAIHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "target_language 过长"})
 		return
 	}
-	translations, err := a.translateTextsWithAI(r.Context(), texts, target, body.Context, body.Instruction)
+	// 整个请求共享一个 deadline：上游变慢时限制总耗时并尽快释放并发槽位。
+	settings, _ := a.loadAISettings()
+	requestTimeout := time.Duration(settings.Timeout) * time.Second
+	if requestTimeout <= 0 {
+		requestTimeout = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), requestTimeout*2)
+	defer cancel()
+	translations, err := a.translateTextsWithAI(ctx, texts, target, body.Context, body.Instruction)
 	if err != nil {
 		writeAITranslateError(w, err)
 		return
 	}
-	model := ""
-	if settings, loadErr := a.loadAISettings(); loadErr == nil {
-		model = settings.Model
-	}
+	model := settings.Model
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "translations": translations, "target_language": target, "model": model})
 }

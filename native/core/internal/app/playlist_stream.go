@@ -102,28 +102,56 @@ func (a *App) ingestPlaylistStream(ctx context.Context, job workflow.Job, plan S
 		return publishReceipt{}, playlistReleaseError(err, result)
 	}
 	a.invalidatePlaylistLibraryCache()
-	placed, found, err := audiorelease.PathFor(a.engine, id)
+	placed := ""
+	wroteLyrics := false
+	rollback := func() {
+		a.rollbackPublishedStreamRelease(id, job.RootID, position, result, placed, wroteLyrics, root, path, name)
+	}
+	var found bool
+	placed, found, err = audiorelease.PathFor(a.engine, id)
 	if err != nil || !found {
+		rollback()
 		return publishReceipt{}, fmt.Errorf("已复制音频，但无法确认发布位置: %w", err)
 	}
 	if err := a.indexReleasedPath(placed); err != nil {
+		rollback()
 		return publishReceipt{}, fmt.Errorf("已复制音频，但无法登记本地索引: %w", err)
-	}
-	if source := playlistStreamReplacementPath(plan); source != "" && !sameLibraryPath(source, placed) {
-		if err := a.removeSupersededLibrarySource(source, placed); err != nil {
-			return publishReceipt{}, fmt.Errorf("无损文件已入库，但旧有损文件尚未清理: %w", err)
-		}
 	}
 	if scrape.lyrics != "" {
 		if !hasLyricsSidecar(placed) {
 			if err := writeLyricsSidecar(placed, scrape.lyrics); err != nil {
+				rollback()
 				return publishReceipt{}, fmt.Errorf("已复制音频，但歌词写入失败: %w", err)
 			}
+			wroteLyrics = true
+		}
+	}
+	// 歌词写入成功后才清理旧有损文件；顺序颠倒时歌词失败回滚会把新旧两份都删掉。
+	if source := playlistStreamReplacementPath(plan); source != "" && !sameLibraryPath(source, placed) {
+		if err := a.removeSupersededLibrarySource(source, placed); err != nil {
+			rollback()
+			return publishReceipt{}, fmt.Errorf("无损文件已入库，但旧有损文件尚未清理: %w", err)
 		}
 	}
 	a.ensureCompilationCoverForPath(placed)
 	removePublishedStreamStaging(root, path, name)
 	return publishReceipt{TrackID: strconv.Itoa(position), RequestID: id, Path: placed, SHA256: result.SHA256, Format: result.Format, Origin: result.Origin, SourceName: result.SourceName, DecodeState: result.DecodeState, Scrape: scrape}, nil
+}
+
+// rollbackPublishedStreamRelease 回滚流媒体发布后失败的当前曲目：删除发布记录、
+// 本地索引、本次创建的库文件与歌词侧车，并清理 incoming staging。
+func (a *App) rollbackPublishedStreamRelease(id, rootID string, position int, result audiorelease.Result, placed string, wroteLyrics bool, stagingRoot, stagedPath, stagedName string) {
+	if placed != "" {
+		_ = audiorelease.RemoveIndexed(a.engine, libraryFileID(placed), libraryRootID(filepath.Dir(placed)), trackNumberFromName(filepath.Base(placed)))
+	}
+	_ = audiorelease.RemoveIndexed(a.engine, id, rootID, position)
+	if result.Created && placed != "" {
+		if removed, err := audiorelease.RemoveRolledBackFile(a.engine, placed, result.SHA256); err == nil && removed && wroteLyrics {
+			_ = os.Remove(lyricsSidecarPath(placed))
+		}
+	}
+	a.invalidatePlaylistLibraryCache()
+	removePublishedStreamStaging(stagingRoot, stagedPath, stagedName)
 }
 
 // removeSupersededLibrarySource removes the old lossy file only after the new

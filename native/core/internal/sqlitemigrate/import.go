@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
+	"github.com/wsdbb72/MusicOps/native/core/internal/sqliteuri"
 	_ "modernc.org/sqlite"
 )
 
@@ -471,7 +472,7 @@ func copyReadOnly(source, dest string) error {
 }
 
 func sqliteDSN(path string) string {
-	return "file:" + filepath.ToSlash(path) + "?mode=ro&_pragma=query_only(1)"
+	return sqliteuri.ReadOnlyDSN(path)
 }
 
 func userVersion(db *sql.DB) (int, error) {

@@ -7,16 +7,16 @@ import (
 
 func TestTokensAvoidsSubstringFalsePositives(t *testing.T) {
 	cases := map[string][]string{
-		"Alive":             nil,
-		"Demons":            nil,
-		"Discover":          nil,
-		"Deliver":           nil,
-		"Song (Live)":       {"live"},
-		"Song - TV Ver.-":   {"tv"},
-		"Song (Remix Edit)": {"edit", "remix"},
-		"Alive (Live)":      {"live"},
+		"Alive":                     nil,
+		"Demons":                    nil,
+		"Discover":                  nil,
+		"Deliver":                   nil,
+		"Song (Live)":               {"live"},
+		"Song - TV Ver.-":           {"tv"},
+		"Song (Remix Edit)":         {"edit", "remix"},
+		"Alive (Live)":              {"live"},
 		"DJ Got Us Fallin' In Love": nil,
-		"Alive (DJ版)": {"remix"},
+		"Alive (DJ版)":               {"remix"},
 	}
 	for input, want := range cases {
 		if got := Tokens(input); !reflect.DeepEqual(got, want) {
@@ -114,8 +114,8 @@ func TestLanguageTokensRecognizeShortQualifiers(t *testing.T) {
 		"歌曲（英文）":             "lang-en",
 		"歌曲 Cantonese Cover": "lang-yue",
 		"歌曲 (DJ版)":           "remix",
-		"歌曲 (DJ Mix)":         "remix",
-		"歌曲 (TVsize)":         "tv",
+		"歌曲 (DJ Mix)":        "remix",
+		"歌曲 (TVsize)":        "tv",
 	}
 	for input, want := range cases {
 		tokens := Tokens(input)
@@ -128,5 +128,19 @@ func TestLanguageTokensRecognizeShortQualifiers(t *testing.T) {
 		if !found {
 			t.Errorf("Tokens(%q) = %v, want token %q", input, tokens, want)
 		}
+	}
+}
+
+// A title that already contains a version word plus a parenthesized qualifier
+// must not collapse to the same multiset as the bare version word.
+func TestEqualPreservesRepeatedVersionQualifierCount(t *testing.T) {
+	if !Conflict("Live Forever", "Live Forever (Live)") {
+		t.Fatal("body word plus parenthesized live qualifier was treated as the same version")
+	}
+	if !Conflict("Remix", "Remix (Remix)") {
+		t.Fatal("body word plus parenthesized remix qualifier was treated as the same version")
+	}
+	if Conflict("Live Forever", "Live Forever") {
+		t.Fatal("identical titles conflicted")
 	}
 }

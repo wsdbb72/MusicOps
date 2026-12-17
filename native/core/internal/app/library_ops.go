@@ -1087,7 +1087,7 @@ func (a *App) compilationMerge(w http.ResponseWriter, _ *http.Request) {
 	moves, err := a.compilationMoves(true)
 	if err != nil {
 		a.invalidatePlaylistLibraryCache()
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "MERGE_FAILED", "error": "合并没有完成，已移动的文件记在回执里"})
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "MERGE_FAILED", "error": "合并没有完成，已回滚已移动文件；回执见 app/library/compilation-last：" + err.Error()})
 		return
 	}
 	a.invalidatePlaylistLibraryCache()
@@ -1100,6 +1100,12 @@ type compilationMove struct {
 }
 
 func (a *App) compilationMoves(apply bool) ([]compilationMove, error) {
+	if apply {
+		// 与 duplicateMerge / duplicateRestore 共用同一把库文件移动锁，避免
+		// 并发整理把同一文件隔离/重命名到错误路径。
+		a.duplicateMu.Lock()
+		defer a.duplicateMu.Unlock()
+	}
 	root := a.libraryDir()
 	var moves []compilationMove
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -1150,10 +1156,59 @@ func (a *App) compilationMoves(apply bool) ([]compilationMove, error) {
 		}
 	}
 	defer a.invalidatePlaylistLibraryCache()
-	for i, move := range moves {
+	type compilationStep struct {
+		move    compilationMove
+		files   []compilationMove
+		matched []audiorelease.Entry
+	}
+	writeReceipt := func(recorded []compilationMove, rolledBack bool, failure string) {
+		if recorded == nil {
+			recorded = []compilationMove{}
+		}
+		payload := map[string]any{"moves": recorded, "rolled_back": rolledBack, "at": time.Now().UTC().Format(time.RFC3339)}
+		if failure != "" {
+			payload["error"] = failure
+		}
+		encoded, err := json.Marshal(payload)
+		if err == nil {
+			_ = a.casSaveJSON([]byte("app/library/compilation-last"), encoded)
+		}
+	}
+	completed := []compilationStep{}
+	completedMoves := []compilationMove{}
+	rollbackCompleted := func() error {
+		var rollbackErr error
+		for i := len(completed) - 1; i >= 0; i-- {
+			step := completed[i]
+			// 先把文件移回原路径，Relocate 会校验新路径上的摘要。
+			if filesErr := rollbackCompilationFiles(step.files); filesErr != nil {
+				rollbackErr = errors.Join(rollbackErr, filesErr)
+			}
+			for j := len(step.matched) - 1; j >= 0; j-- {
+				if relocErr := audiorelease.Relocate(a.engine, step.matched[j].RequestID, step.move.From); relocErr != nil {
+					rollbackErr = errors.Join(rollbackErr, relocErr)
+				}
+			}
+		}
+		return rollbackErr
+	}
+	for _, move := range moves {
 		matched := recordsByPath[filepath.Clean(move.From)]
+		failStep := func(cause error, currentFiles []compilationMove) ([]compilationMove, error) {
+			if len(currentFiles) > 0 {
+				if rollbackErr := rollbackCompilationFiles(currentFiles); rollbackErr != nil {
+					cause = errors.Join(cause, rollbackErr)
+				}
+			}
+			rollbackErr := rollbackCompleted()
+			if rollbackErr != nil {
+				cause = errors.Join(cause, fmt.Errorf("回滚已移动文件失败: %w", rollbackErr))
+			}
+			writeReceipt(completedMoves, rollbackErr == nil, cause.Error())
+			return nil, cause
+		}
 		if err := os.MkdirAll(filepath.Dir(move.To), 0o700); err != nil {
-			return moves[:i], err
+			return failStep(err, nil)
 		}
 		files := []compilationMove{move}
 		targets := sidecarCandidates(move.To)
@@ -1162,7 +1217,7 @@ func (a *App) compilationMoves(apply bool) ([]compilationMove, error) {
 			if err == nil {
 				files = append(files, compilationMove{From: source, To: targets[j]})
 			} else if !errors.Is(err, os.ErrNotExist) {
-				return moves[:i], err
+				return failStep(err, nil)
 			}
 		}
 		for _, file := range files {
@@ -1170,31 +1225,38 @@ func (a *App) compilationMoves(apply bool) ([]compilationMove, error) {
 				if err == nil {
 					err = &os.PathError{Op: "rename", Path: file.To, Err: os.ErrExist}
 				}
-				return moves[:i], err
+				return failStep(err, nil)
 			}
 		}
 		for j, file := range files {
 			if err := os.Rename(file.From, file.To); err != nil {
-				return moves[:i], errors.Join(err, rollbackCompilationFiles(files[:j]))
+				return failStep(err, files[:j])
 			}
 		}
 		relocated := make([]string, 0, len(matched))
 		for _, entry := range matched {
 			if err := audiorelease.Relocate(a.engine, entry.RequestID, move.To); err != nil {
+				// 先把当前文件移回原路径，再把已更新的记录 Relocate 回原路径。
 				err = errors.Join(err, rollbackCompilationFiles(files))
 				for j := len(relocated) - 1; j >= 0; j-- {
 					err = errors.Join(err, audiorelease.Relocate(a.engine, relocated[j], move.From))
 				}
-				return moves[:i], err
+				rollbackErr := rollbackCompleted()
+				if rollbackErr != nil {
+					err = errors.Join(err, fmt.Errorf("回滚已移动文件失败: %w", rollbackErr))
+				}
+				writeReceipt(completedMoves, rollbackErr == nil, err.Error())
+				return nil, err
 			}
 			relocated = append(relocated, entry.RequestID)
 		}
+		completed = append(completed, compilationStep{move: move, files: files, matched: matched})
+		completedMoves = append(completedMoves, move)
 	}
 	if moves == nil {
 		moves = []compilationMove{}
 	}
-	encoded, _ := json.Marshal(map[string]any{"moves": moves, "at": time.Now().UTC().Format(time.RFC3339)})
-	_ = a.casSaveJSON([]byte("app/library/compilation-last"), encoded)
+	writeReceipt(moves, false, "")
 	return moves, nil
 }
 

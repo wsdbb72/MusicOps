@@ -127,26 +127,23 @@ func (a *App) neteaseCookieStatusView(w http.ResponseWriter, r *http.Request) {
 // casSaveJSONIfAbsentOrPatch writes {"<platform>": {"credential_ref": ref}}
 // into a settings map, keeping every other platform's entry.
 func (a *App) casSaveJSONIfAbsentOrPatch(key []byte, platform, ref string) error {
-	var raw map[string]json.RawMessage
-	found, err := a.loadJSONSetting(key, &raw)
-	if err != nil {
-		return err
-	}
-	current := map[string]playlistSourceEntry{}
-	if found {
-		for k, v := range raw {
-			var entry playlistSourceEntry
-			if json.Unmarshal(v, &entry) == nil {
-				current[k] = entry
+	return a.casMutateJSON(key, func(found bool, rawBytes []byte) ([]byte, error) {
+		current := map[string]playlistSourceEntry{}
+		if found && len(rawBytes) > 0 {
+			var raw map[string]json.RawMessage
+			if err := json.Unmarshal(rawBytes, &raw); err != nil {
+				return nil, err
+			}
+			for k, v := range raw {
+				var entry playlistSourceEntry
+				if json.Unmarshal(v, &entry) == nil {
+					current[k] = entry
+				}
 			}
 		}
-	}
-	entry := current[platform]
-	entry.CredentialRef = ref
-	current[platform] = entry
-	encoded, err := json.Marshal(current)
-	if err != nil {
-		return err
-	}
-	return a.casSaveJSON(key, encoded)
+		entry := current[platform]
+		entry.CredentialRef = ref
+		current[platform] = entry
+		return json.Marshal(current)
+	})
 }

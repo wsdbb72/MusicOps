@@ -24,9 +24,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
+	"github.com/wsdbb72/MusicOps/native/core/internal/pathcomponent"
 )
 
 // MaxAudioBytes is the largest single audio file the manually authenticated
@@ -268,8 +268,16 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 	}
 	digest := hex.EncodeToString(before[:])
 	folderArtist := artist
-	if strings.TrimSpace(input.FolderArtist) != "" {
-		folderArtist = filepath.Clean(strings.TrimSpace(input.FolderArtist))
+	if raw := input.FolderArtist; raw != "" {
+		if strings.HasSuffix(raw, " ") || strings.HasSuffix(raw, "\t") {
+			return empty, dataengine.ErrInvalidRequest
+		}
+		if custom := strings.TrimSpace(raw); custom != "" {
+			if err := pathcomponent.ValidateComponent(custom); err != nil {
+				return empty, dataengine.ErrInvalidRequest
+			}
+			folderArtist = custom
+		}
 	}
 	folder := filepath.Join(library, folderArtist, album)
 	if !inside(library, folder) {
@@ -280,6 +288,9 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 	if target := strings.TrimSpace(input.TargetPath); target != "" {
 		dest, err = filepath.Abs(filepath.Clean(target))
 		if err != nil || !inside(library, dest) || inside(incoming, dest) || !strings.EqualFold(filepath.Ext(dest), "."+format) {
+			return empty, dataengine.ErrInvalidRequest
+		}
+		if !validRelativeComponents(library, dest) {
 			return empty, dataengine.ErrInvalidRequest
 		}
 		folder = filepath.Dir(dest)
@@ -1738,14 +1749,31 @@ func sameFile(path, digest string) error {
 
 func cleanNames(values ...string) (string, string, string, error) {
 	out := make([]string, 0, 3)
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" || value == "." || value == ".." || strings.ContainsAny(value, `/\`) || strings.ContainsRune(value, 0) || !utf8.ValidString(value) || len(value) > 80 {
+	for _, raw := range values {
+		if strings.HasSuffix(raw, " ") || strings.HasSuffix(raw, "\t") {
+			return "", "", "", dataengine.ErrInvalidRequest
+		}
+		value := strings.TrimSpace(raw)
+		if len(value) > 80 || pathcomponent.ValidateComponent(value) != nil {
 			return "", "", "", dataengine.ErrInvalidRequest
 		}
 		out = append(out, value)
 	}
 	return out[0], out[1], out[2], nil
+}
+
+// validRelativeComponents 对 TargetPath 的每个相对路径组件执行同一套跨平台校验。
+func validRelativeComponents(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	for _, component := range strings.Split(filepath.ToSlash(rel), "/") {
+		if pathcomponent.ValidateComponent(component) != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func trackName(track int, title, format string) string {

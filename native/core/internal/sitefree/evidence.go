@@ -259,7 +259,7 @@ func labelStatus(row string) string {
 		at += from
 		tagEnd := strings.Index(lower[at:], ">")
 		closeAt := strings.Index(lower[at:], "</strong>")
-		if tagEnd < 0 || closeAt < 0 {
+		if tagEnd < 0 || closeAt < 0 || closeAt <= tagEnd {
 			return ""
 		}
 		tag := row[at : at+tagEnd]
@@ -284,7 +284,7 @@ func tokenButton(page, resource string) (int, bool) {
 		at += from
 		tagEnd := strings.Index(lower[at:], ">")
 		closeAt := strings.Index(lower[at:], "</a>")
-		if tagEnd < 0 || closeAt < 0 {
+		if tagEnd < 0 || closeAt < 0 || closeAt <= tagEnd {
 			break
 		}
 		tag := page[at : at+tagEnd]

@@ -924,7 +924,9 @@ func (a *App) intakeURLHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "歌单拉取失败：" + err.Error()})
 		return
 	}
-	playlistID := fmt.Sprintf("%s-%s", loc.Platform, loc.PlaylistID)
+	// 统一使用 playlistSlug，避免 YouTube 等含大写的远程 ID 无法写入 .m3u
+	// 并让订阅永久卡在写盘失败。
+	playlistID := playlistSlug(fmt.Sprintf("%s-%s", loc.Platform, loc.PlaylistID))
 	name := strings.TrimSpace(remote.Name)
 	if name == "" {
 		name = playlistID

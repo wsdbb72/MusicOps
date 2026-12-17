@@ -423,9 +423,9 @@ func importJobs(flows *workflow.Repository, db *sql.DB, now time.Time) ([]string
 		default:
 			scene = "complete"
 		}
-		label := trim(firstNonEmpty(str(row, "label"), str(row, "query"), jobID), 500)
+		label := trim(scrub(firstNonEmpty(str(row, "label"), str(row, "query"), jobID)), 500)
 		message := "从旧版迁入，原阶段 " + firstNonEmpty(stage, "未知") + "。尚未继续下载或扣费，请核对后再处理。"
-		if old := str(row, "message"); old != "" && !strings.Contains(strings.ToLower(old), "cookie") {
+		if old := strings.TrimSpace(scrub(str(row, "message"))); old != "" {
 			message += " 旧说明：" + trim(old, 240)
 		}
 		job := workflow.Job{

@@ -492,13 +492,16 @@ func (s *libraryAutomationState) releaseAttempt(key string) {
 	s.mu.Unlock()
 }
 
-func (s *libraryAutomationState) begin() (context.Context, bool) {
+func (s *libraryAutomationState) begin(parent context.Context) (context.Context, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running {
 		return nil, false
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
 	s.running = true
 	s.cancel = cancel
 	s.done = make(chan struct{})
@@ -676,15 +679,17 @@ func (a *App) startLibraryUpgradeRun(reason string) bool {
 }
 
 func (a *App) startLibraryAutomationRunWithSettings(reason string, settings libraryAutomationSettings) bool {
-	ctx, started := a.libraryAutomation.begin()
+	ctx, started := a.libraryAutomation.begin(a.lifecycleContext())
 	if !started {
 		return false
 	}
 	if err := a.recordLibraryAutomationStarted(reason); err != nil {
 		a.libraryAutomation.addError(fmt.Errorf("保存自动维护开始时间失败: %w", err))
 	}
-	go a.watchLibraryAutomationRun(ctx)
-	go func() {
+	a.startBackground("library-automation-watch", func() {
+		a.watchLibraryAutomationRun(ctx)
+	})
+	a.startBackground("library-automation-run", func() {
 		var runErr error
 		defer func() {
 			if recovered := recover(); recovered != nil {
@@ -697,7 +702,7 @@ func (a *App) startLibraryAutomationRunWithSettings(reason string, settings libr
 			a.libraryAutomation.finish(runErr, "本轮自动维护由"+reason+"触发")
 		}()
 		runErr = a.runLibraryAutomationPass(ctx, settings)
-	}()
+	})
 	return true
 }
 
@@ -2017,7 +2022,9 @@ func (a *App) writeAutomationArtworkMode(ctx context.Context, path string, overw
 		// sidecar 模式写同名 jpg；非 FLAC 在 embedded 模式下无法内嵌，回退为 sidecar。
 		wantCoverSidecar = !validCoverSidecar(coverPath)
 	}
-	wantEmbed := coverValid && isFLAC
+	// 只有音频确实需要内嵌封面（缺封面/封面损坏且不是硬链接）时才准备整文件备份；
+	// 已内嵌有效封面、仅补 .lrc 时不能读写整个 FLAC。
+	wantEmbed := coverValid && isFLAC && checkNotHardlinked(path) == nil && !flacHasValidFrontCover(path)
 	pendingCoverRemoval := false
 	if coverValid && mode == "embedded" && isFLAC {
 		if info, statErr := os.Stat(coverPath); statErr == nil && info.Mode().IsRegular() {

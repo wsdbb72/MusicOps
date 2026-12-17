@@ -124,12 +124,17 @@ jobs:
         shell: bash
         env:
           BUILD_ARCH: ${{ matrix.arch }}
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
           mkdir -p dist/macos/reports
           set -o pipefail
-          VERSION="${{ inputs.version }}"
+          VERSION="$VERSION_INPUT"
           if [ -z "$VERSION" ]; then
             VERSION="$(cat VERSION)"
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid version: $VERSION (want strict X.Y.Z)" >&2
+            exit 1
           fi
           ./packaging/build_macos_go.sh --version "$VERSION" --arch "$BUILD_ARCH" --output dist/macos 2>&1 | tee dist/macos/reports/native-build.log
       - name: Save a directly readable native diagnostic check
@@ -142,11 +147,16 @@ jobs:
         shell: bash
         env:
           BUILD_ARCH: ${{ matrix.arch }}
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${{ inputs.version }}"
+          VERSION="$VERSION_INPUT"
           if [ -z "$VERSION" ]; then
             VERSION="$(cat VERSION)"
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid version: $VERSION (want strict X.Y.Z)" >&2
+            exit 1
           fi
           cd native/core
           MUSICOPS_SMOKE_PKG="$GITHUB_WORKSPACE/dist/macos/MusicOps-${VERSION}-macOS-${BUILD_ARCH}.pkg" \
@@ -160,8 +170,10 @@ jobs:
           BUILD_ARCH: ${{ matrix.arch }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          import json, os, pathlib
+          import json, os, pathlib, re
           version = os.environ['INPUT_VERSION'] or pathlib.Path('VERSION').read_text('ascii').strip()
+          if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+              raise SystemExit('invalid version: ' + version + ' (want strict X.Y.Z)')
           arch = os.environ['BUILD_ARCH']
           build = pathlib.Path(f'dist/macos/MusicOps-{version}-macOS-{arch}-build.json')
           report = json.loads(pathlib.Path('dist/macos/reports/installer-smoke.json').read_text('utf-8'))

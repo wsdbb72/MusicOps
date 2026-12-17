@@ -320,9 +320,9 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 	remoteTruncated, remotePreview := false, false
 	remoteTrackCount := 0
 	incompleteNotice := ""
+	ctx, cancel := context.WithTimeout(a.lifecycleContext(), 45*time.Second)
+	defer cancel()
 	if row.Platform != "" && row.RemoteID != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		defer cancel()
 		var remote remotePlaylist
 		var remoteErr error
 		if row.ArtistID != "" {
@@ -459,7 +459,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 	if len(library.scanFiles) > 0 {
 		library.useIndexSnapshot = true
 		var err error
-		presence, err = playlistPresenceForIndexSnapshotContext(context.Background(), library, tracks)
+		presence, err = playlistPresenceForIndexSnapshotContext(ctx, library, tracks)
 		if err != nil {
 			return nil, err
 		}
@@ -674,11 +674,14 @@ func (a *App) resolveSubscriptionAlbumJobIDWithCache(playlistID, groupKey string
 			return reusableID, true, nil
 		}
 	}
-	if err := a.supersedePlaylistFamily(baseJobID); err != nil {
+	jobID, reused, err := a.replacementPlaylistJobID(baseJobID, existing.Revision)
+	if err != nil {
 		return "", false, err
 	}
-	jobID, err := a.replacementPlaylistJobID(baseJobID, existing.Revision)
-	if err != nil {
+	if reused {
+		return jobID, true, nil
+	}
+	if err := a.supersedePlaylistFamily(baseJobID); err != nil {
 		return "", false, err
 	}
 	if cache != nil && cache.byBase != nil {

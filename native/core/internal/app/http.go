@@ -23,6 +23,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/sqlitemigrate"
+	"github.com/wsdbb72/MusicOps/native/core/internal/taskrepo"
 	"github.com/wsdbb72/MusicOps/native/core/internal/version"
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
 )
@@ -1175,9 +1176,14 @@ func (a *App) jobs(w http.ResponseWriter, r *http.Request) {
 // projection the UI reports a long cooldown as active work while all scheduler
 // workers are asleep.
 func (a *App) workflowJobView(job workflow.Job) jobView {
-	entry := a.publicJobWithResult(job)
-	entry.AIReviewEligible = a.aiReviewEligible(job)
-	if task, err := a.tasks.Get(job.ActiveTaskID); err == nil && task != nil {
+	task, taskErr := a.activeJobTask(job)
+	return a.workflowJobViewWithTask(job, task, taskErr)
+}
+
+func (a *App) workflowJobViewWithTask(job workflow.Job, task *taskrepo.Task, taskErr error) jobView {
+	entry := a.publicJobWithResultTask(job, task, taskErr)
+	entry.AIReviewEligible = a.aiReviewEligibleWithTask(job, task, taskErr)
+	if taskErr == nil && task != nil {
 		entry.ExecutionState = task.State
 		if task.UpdatedNS > entry.UpdatedNS {
 			entry.UpdatedNS = task.UpdatedNS
@@ -1336,6 +1342,8 @@ func (a *App) startSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "field": "batch_id", "error": "batch_id 格式不合法"})
 		return
 	}
+	unlockJob := a.lockKey("job:" + body.JobID)
+	defer unlockJob()
 	// A repeated job id must not touch the running job's credentials or
 	// playlist: the old path remembered the new cookie, then failed to start,
 	// then forgot it, leaving the live job without its cookie and playlist.
@@ -1413,12 +1421,12 @@ func (a *App) startSearch(w http.ResponseWriter, r *http.Request) {
 	if body.Scene == "playlist" && matched == 0 {
 		matched = uint64(len(body.SourceTrackIDs))
 	}
-	a.remember(body.JobID, body.Cookie)
-	a.rememberDownload(body.JobID, "dicmusic", body.DicmusicAuthKey)
-	a.rememberDownload(body.JobID, "orpheus", body.OrpheusTorrentPass)
+	cookieGen := a.remember(body.JobID, body.Cookie)
+	dicmusicGen := a.rememberDownload(body.JobID, "dicmusic", body.DicmusicAuthKey)
+	orpheusGen := a.rememberDownload(body.JobID, "orpheus", body.OrpheusTorrentPass)
 	if body.PlaylistID != "" {
 		if err := a.attachPlaylistForSearch(body.JobID, body.PlaylistID); err != nil {
-			a.forget(body.JobID)
+			a.forgetSearchVersions(body.JobID, cookieGen, dicmusicGen, orpheusGen)
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": err.Error()})
 			return
 		}
@@ -1429,7 +1437,7 @@ func (a *App) startSearch(w http.ResponseWriter, r *http.Request) {
 		NowNS: time.Now().UnixNano(),
 	})
 	if err != nil {
-		a.forget(body.JobID)
+		a.forgetSearchVersions(body.JobID, cookieGen, dicmusicGen, orpheusGen)
 		if body.PlaylistID != "" {
 			_ = os.Remove(a.workPath("incoming", playlistFileName(body.JobID)))
 		}
@@ -1464,7 +1472,19 @@ func (a *App) job(w http.ResponseWriter, r *http.Request) {
 		views = append(views, view)
 	}
 	views = presentJobs(views)
-	albums, err := audiorelease.Albums(a.engine)
+	roots := make([]string, 0, len(family))
+	seenRoots := map[string]bool{}
+	for _, job := range family {
+		root := job.RootID
+		if root == "" {
+			root = job.ID
+		}
+		if root != "" && !seenRoots[root] {
+			seenRoots[root] = true
+			roots = append(roots, root)
+		}
+	}
+	albums, err := audiorelease.PublishedRoots(a.engine, roots)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "JOBS_UNAVAILABLE"})
 		return

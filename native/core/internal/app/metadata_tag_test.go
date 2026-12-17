@@ -321,13 +321,18 @@ func TestCompleteMetadataWritesCoverWhenTagsAlreadyMatch(t *testing.T) {
 		TrackNumber: 1, Date: "2019-01-02", Genre: "Ambient",
 	})
 	coverBody := jpegBody()
-	cover := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	cover := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/lyrics" {
+			http.NotFound(w, r)
+			return
+		}
 		_, _ = w.Write(coverBody)
 	}))
 	defer cover.Close()
+	saveLyricsService(t, application, cover.URL, "", "")
 	code, decoded := mediaPost(t, application, "/v1/library/metadata", map[string]any{
 		"path": apiPath, "artist": "Some Artist", "album": "First Album", "title": "Opening",
-		"catalog_base_url": fake.server.URL, "cover_base_url": cover.URL, "cover_mode": "embedded",
+		"catalog_base_url": fake.server.URL, "cover_mode": "embedded",
 	})
 	if code != http.StatusOK || decoded["written"] != true || decoded["cover"] != true {
 		t.Fatal(code, decoded)
@@ -361,15 +366,16 @@ func TestCompleteMetadataRestoresSidecarsWhenCoverWriteFails(t *testing.T) {
 	if err := os.WriteFile(coverPath, oldCover, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	lyrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"lyrics":"[00:02.00]catalog lyrics"}`))
-	}))
-	defer lyrics.Close()
 	newCover := jpegBody()
-	cover := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	artwork := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/lyrics" {
+			_, _ = w.Write([]byte(`{"lyrics":"[00:02.00]catalog lyrics"}`))
+			return
+		}
 		_, _ = w.Write(newCover)
 	}))
-	defer cover.Close()
+	defer artwork.Close()
+	saveLyricsService(t, application, artwork.URL, "", "")
 
 	previousRename := atomicReplaceRename
 	blockCoverOnce := true
@@ -384,8 +390,7 @@ func TestCompleteMetadataRestoresSidecarsWhenCoverWriteFails(t *testing.T) {
 
 	code, decoded := mediaPost(t, application, "/v1/library/metadata", map[string]any{
 		"path": apiPath, "artist": "Some Artist", "album": "First Album", "title": "Opening",
-		"catalog_base_url": fake.server.URL, "lyrics_base_url": lyrics.URL,
-		"cover_base_url": cover.URL, "cover_mode": "sidecar", "overwrite": true,
+		"catalog_base_url": fake.server.URL, "cover_mode": "sidecar", "overwrite": true,
 	})
 	if code != http.StatusUnprocessableEntity || decoded["restored"] != true {
 		t.Fatal(code, decoded)

@@ -944,7 +944,9 @@ func (a *App) intakeURLHandler(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		go a.runSubscriptionCheck(playlistID, true)
+		a.startBackground("subscription-check", func() {
+			_, _ = a.runSubscriptionCheck(playlistID, true)
+		})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":          true,
 			"media_kind":  "playlist",

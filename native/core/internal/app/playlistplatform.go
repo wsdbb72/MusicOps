@@ -84,7 +84,7 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 	if body.Platform == "" {
 		body.Platform = "netease"
 	}
-	remote, err := a.fetchRemotePlaylist(r.Context(), body.Platform, body.PlaylistID, body.BaseURL)
+	remote, err := a.fetchRemotePlaylistWithCredentials(r.Context(), body.Platform, body.PlaylistID, body.BaseURL, strings.TrimSpace(body.BaseURL) == "")
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "PLAYLIST_UNAVAILABLE", "error": err.Error(), "downloaded": false})
 		return
@@ -167,6 +167,11 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) fetchRemotePlaylist(ctx context.Context, platform, id, base string) (remotePlaylist, error) {
+	allowVault := strings.TrimSpace(base) == "" || (a.playlistBase(platform) != "" && strings.TrimRight(strings.TrimSpace(base), "/") == strings.TrimRight(a.playlistBase(platform), "/"))
+	return a.fetchRemotePlaylistWithCredentials(ctx, platform, id, base, allowVault)
+}
+
+func (a *App) fetchRemotePlaylistWithCredentials(ctx context.Context, platform, id, base string, allowVault bool) (remotePlaylist, error) {
 	spec, ok := remotePlatforms[platform]
 	if !ok || !remoteIDOK(platform, id) {
 		return remotePlaylist{}, errors.New("歌单平台或 ID 不符合旧版只读接口")
@@ -181,15 +186,27 @@ func (a *App) fetchRemotePlaylist(ctx context.Context, platform, id, base string
 		}
 		origin = strings.TrimRight(base, "/")
 	}
-	header, bearer, err := a.playlistAuth(platform, spec.Host)
-	if err != nil {
-		return remotePlaylist{}, err
+	// Vault 凭据绑定官方平台 host：请求地址被覆盖时绝不附带 Vault 凭据，
+	// 仅允许不携带凭据的公开读取（进程内 playlistBases 测试 seam 例外，生产为 nil）。
+	if allowVault && origin != spec.Origin {
+		seam := a.playlistBase(platform)
+		if seam == "" || origin != strings.TrimRight(seam, "/") {
+			allowVault = false
+		}
 	}
-	if platform == "netease" && strings.TrimSpace(header) == "" {
-		// The signed-in NetEase cookie lives under the streaming credential.
-		// Older profiles did not duplicate it into playlist-sources, so a
-		// private liked playlist otherwise looked "not public" on recovery.
-		header = a.neteaseCookie()
+	var header, bearer string
+	if allowVault {
+		var err error
+		header, bearer, err = a.playlistAuth(platform, spec.Host)
+		if err != nil {
+			return remotePlaylist{}, err
+		}
+		if platform == "netease" && strings.TrimSpace(header) == "" {
+			// The signed-in NetEase cookie lives under the streaming credential.
+			// Older profiles did not duplicate it into playlist-sources, so a
+			// private liked playlist otherwise looked "not public" on recovery.
+			header = a.neteaseCookie()
+		}
 	}
 	if platform == "youtube" && header == "" && bearer == "" && !loopbackURL(origin) {
 		return remotePlaylist{}, errors.New("YouTube 需要用户自己的 API Key，不会改去读取网页")
@@ -199,12 +216,14 @@ func (a *App) fetchRemotePlaylist(ctx context.Context, platform, id, base string
 		if fetchErr == nil {
 			return remote, nil
 		}
-		fallback := a.neteaseCookie()
-		if fallback != "" && fallback != header {
-			// playlist-sources may still point at an older credential. A
-			// signed-in streaming cookie is the same account and can read the
-			// selected liked playlist without weakening public-playlist reads.
-			return a.fetchNetease(ctx, spec, origin, id, fallback, bearer)
+		if allowVault {
+			fallback := a.neteaseCookie()
+			if fallback != "" && fallback != header {
+				// playlist-sources may still point at an older credential. A
+				// signed-in streaming cookie is the same account and can read the
+				// selected liked playlist without weakening public-playlist reads.
+				return a.fetchNetease(ctx, spec, origin, id, fallback, bearer)
+			}
 		}
 		return remote, fetchErr
 	}

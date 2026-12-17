@@ -665,7 +665,8 @@ func acquireCandidatesForSelection(plan SearchPlan, picks []identityPick, select
 		}
 	}
 	if selected < 0 {
-		return []AcquireCandidate{{Site: selectedSite, CandidateID: selectedID}}
+		// 只允许使用观测候选构造获取列表；外部传入的 id 不能作为兜底候选。
+		return nil
 	}
 	chosen := picks[selected]
 	candidates := make([]identityPick, 0, len(picks))

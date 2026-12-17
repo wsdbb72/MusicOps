@@ -25,11 +25,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -383,7 +385,8 @@ func binaryVersionWithTimeout(timeout time.Duration, path string, args ...string
 // bundle. Entry paths are relative to bundleDir. When no manifest
 // exists the check returns ErrNotApplicable unless required is set.
 func CheckManifest(bundleDir, manifestRel string, required bool) error {
-	raw, err := os.ReadFile(filepath.Join(bundleDir, filepath.FromSlash(manifestRel)))
+	manifestRel = filepath.Clean(filepath.FromSlash(manifestRel))
+	raw, err := os.ReadFile(filepath.Join(bundleDir, manifestRel))
 	if err != nil {
 		if os.IsNotExist(err) && !required {
 			return ErrNotApplicable
@@ -401,9 +404,38 @@ func CheckManifest(bundleDir, manifestRel string, required bool) error {
 	if len(entries) == 0 {
 		return errors.New("manifest.json is empty")
 	}
+	resolvedBundle, err := filepath.EvalSymlinks(bundleDir)
+	if err != nil {
+		return fmt.Errorf("manifest bundle unreadable: %w", err)
+	}
+	seen := map[string]bool{}
 	for _, e := range entries {
+		if e.Path == "" || strings.Contains(e.Path, "\\") || strings.HasPrefix(e.Path, "/") || filepath.IsAbs(filepath.FromSlash(e.Path)) {
+			return fmt.Errorf("manifest entry %q is not a relative bundle path", e.Path)
+		}
+		cleaned := path.Clean(e.Path)
+		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || !filepath.IsLocal(filepath.FromSlash(e.Path)) {
+			return fmt.Errorf("manifest entry %q escapes the bundle", e.Path)
+		}
 		full := filepath.Join(bundleDir, filepath.FromSlash(e.Path))
-		data, err := os.ReadFile(full)
+		rel, relErr := filepath.Rel(bundleDir, full)
+		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return fmt.Errorf("manifest entry %q escapes the bundle", e.Path)
+		}
+		resolvedFull, err := filepath.EvalSymlinks(full)
+		if err != nil {
+			return fmt.Errorf("manifest entry %s unreadable: %w", e.Path, err)
+		}
+		resolvedRel, err := filepath.Rel(resolvedBundle, resolvedFull)
+		if err != nil || resolvedRel == ".." || strings.HasPrefix(resolvedRel, ".."+string(filepath.Separator)) || filepath.IsAbs(resolvedRel) {
+			return fmt.Errorf("manifest entry %q resolves outside the bundle", e.Path)
+		}
+		key := filepath.ToSlash(rel)
+		if seen[key] {
+			return fmt.Errorf("manifest entry %s is duplicated", e.Path)
+		}
+		seen[key] = true
+		data, err := os.ReadFile(resolvedFull)
 		if err != nil {
 			return fmt.Errorf("manifest entry %s unreadable: %w", e.Path, err)
 		}
@@ -427,6 +459,55 @@ func CheckManifest(bundleDir, manifestRel string, required bool) error {
 		sum := sha256.Sum256(data)
 		if hex.EncodeToString(sum[:]) != strings.ToLower(e.SHA256) {
 			return fmt.Errorf("manifest entry %s hash mismatch", e.Path)
+		}
+	}
+	// 核对 bundle 中的实际文件集合：未列入 manifest 的文件（或已缺失的条目）都拒绝。
+	// 签名产生的 Contents/_CodeSignature 与 manifest 自身按现有打包规则排除。
+	manifestKey := filepath.ToSlash(manifestRel)
+	actual := map[string]bool{}
+	err = filepath.WalkDir(bundleDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if d.Name() == "_CodeSignature" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, relErr := filepath.Rel(bundleDir, p)
+		if relErr != nil {
+			return relErr
+		}
+		key := filepath.ToSlash(rel)
+		if key == manifestKey {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			info, statErr := os.Stat(p)
+			if statErr != nil {
+				return statErr
+			}
+			if info.IsDir() {
+				return nil
+			}
+		} else if !d.Type().IsRegular() {
+			return nil
+		}
+		actual[key] = true
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("walk bundle for manifest check: %w", err)
+	}
+	for key := range actual {
+		if !seen[key] {
+			return fmt.Errorf("bundle file %s is not listed in manifest", key)
+		}
+	}
+	for key := range seen {
+		if !actual[key] {
+			return fmt.Errorf("manifest entry %s is missing from bundle", key)
 		}
 	}
 	return nil

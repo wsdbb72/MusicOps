@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,22 +37,28 @@ func TestMetadataWritesTagsLyricsAndCoverTogether(t *testing.T) {
 	}
 	post(t, application, "/v1/settings/library", map[string]any{"library_dir": library})
 	catalog := newFakeMusicBrainz(t, catalogSearchJSON, catalogDetailJSON, http.StatusOK)
-	lyrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `{"lyrics":"[00:01.00]hello"}`)
-	}))
-	defer lyrics.Close()
 	coverBody := jpegBody()
-	cover := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write(coverBody)
+	var coverDown atomic.Bool
+	coverDown.Store(true)
+	artwork := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/lyrics":
+			_, _ = io.WriteString(w, `{"lyrics":"[00:01.00]hello"}`)
+		case "/cover":
+			if coverDown.Load() {
+				http.Error(w, "no", http.StatusBadGateway)
+				return
+			}
+			_, _ = w.Write(coverBody)
+		default:
+			http.NotFound(w, r)
+		}
 	}))
-	defer cover.Close()
-	failedCover := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "no", http.StatusBadGateway)
-	}))
-	defer failedCover.Close()
+	defer artwork.Close()
+	saveLyricsService(t, application, artwork.URL, "", "")
 	missed := postCode(t, application, "/v1/library/metadata", map[string]any{
 		"path": path, "artist": "Some Artist", "album": "First Album", "title": "Opening",
-		"catalog_base_url": catalog.server.URL, "lyrics_base_url": lyrics.URL, "cover_base_url": failedCover.URL,
+		"catalog_base_url": catalog.server.URL,
 	})
 	if missed.Code != http.StatusBadGateway {
 		t.Fatal(missed.Code, missed.Body.String())
@@ -63,9 +70,10 @@ func TestMetadataWritesTagsLyricsAndCoverTogether(t *testing.T) {
 	if _, err := os.Stat(strings.TrimSuffix(path, ".flac") + ".jpg"); !os.IsNotExist(err) {
 		t.Fatal("cover sidecar left behind", err)
 	}
+	coverDown.Store(false)
 	written := post(t, application, "/v1/library/metadata", map[string]any{
 		"path": path, "artist": "Some Artist", "album": "First Album", "title": "Opening",
-		"catalog_base_url": catalog.server.URL, "lyrics_base_url": lyrics.URL, "cover_base_url": cover.URL,
+		"catalog_base_url": catalog.server.URL,
 	})
 	if written["written"] != true || written["lyrics"] != true || written["cover"] != true {
 		t.Fatal(written)

@@ -531,7 +531,7 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 			}
-			if len(updates) > 0 || cover != nil || lyricsText != "" {
+			if len(updates) > 0 || cover != nil {
 				if backup, err = backupFile(entry.full); err != nil {
 					result.Status, result.Code, result.Note = "failed", "TAG_UNAVAILABLE", "备份失败，文件没有改"
 					continue
@@ -554,11 +554,16 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 				result.Status, result.Code, result.Note = "failed", "TAG_UNAVAILABLE", "sidecar 备份失败，文件没有改"
 				continue
 			}
+			audioWritten := false
 			rollback := func(cause error) (bool, error) {
 				restored := true
 				resultErr := cause
 				if backup != "" {
-					restored, resultErr = restoreBackupOnFailure(entry.full, backup, cause)
+					if audioWritten {
+						restored, resultErr = restoreBackupOnFailure(entry.full, backup, cause)
+					} else {
+						_ = os.Remove(backup)
+					}
 				}
 				if sidecarErr := restoreFileSnapshots(sidecars); sidecarErr != nil {
 					return false, errors.Join(resultErr, sidecarErr)
@@ -579,6 +584,7 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 					fail("TAG_WRITE_FAILED", err)
 					continue
 				}
+				audioWritten = true
 			}
 			if cover != nil {
 				updated, readErr := os.ReadFile(entry.full)
@@ -598,6 +604,7 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 					fail("COVER_WRITE_FAILED", err)
 					continue
 				}
+				audioWritten = true
 			}
 			if lyricsText != "" {
 				if err := writeLyricsSidecar(entry.full, lyricsText); err != nil {

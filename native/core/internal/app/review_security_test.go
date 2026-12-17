@@ -1,0 +1,334 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
+	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
+	"github.com/wsdbb72/MusicOps/native/core/internal/taskrepo"
+	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
+)
+
+func TestArtworkBodyOverrideRejectsLocalPrivateAndMetadataHosts(t *testing.T) {
+	application := newApp(t)
+	bad := []string{
+		"http://127.0.0.1:8080",
+		"http://localhost:8080",
+		"http://[::1]:8080",
+		"http://10.0.0.1",
+		"http://192.168.1.10",
+		"http://169.254.169.254",
+		"https://169.254.169.254",
+		"https://metadata.google.internal",
+		"https://lrcapi",
+	}
+	for _, base := range bad {
+		if _, _, err := application.artworkTargets(base, ""); err == nil {
+			t.Fatalf("lyrics override accepted non-public base %q", base)
+		}
+		if _, _, err := application.artworkTargets("", base); err == nil {
+			t.Fatalf("cover override accepted non-public base %q", base)
+		}
+	}
+	if _, _, err := application.artworkTargets("https://lyrics.example.com", ""); err != nil {
+		t.Fatalf("public override rejected: %v", err)
+	}
+}
+
+func TestArtworkRedirectRejectsPrivateMetadataHop(t *testing.T) {
+	application := newApp(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/lyrics" {
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer server.Close()
+	saveLyricsService(t, application, server.URL, "", "")
+	if _, _, err := application.fetchArtwork("", "", "Artist", "Album", "Song"); err == nil {
+		t.Fatal("redirect to link-local metadata address was accepted")
+	}
+}
+
+func TestSearchCredentialRollbackKeepsNewerVersion(t *testing.T) {
+	application := newApp(t)
+	oldCookie := application.remember("job-cas", "session=old")
+	oldDic := application.rememberDownload("job-cas", "dicmusic", "dic-old")
+	oldOrpheus := application.rememberDownload("job-cas", "orpheus", "orp-old")
+	if got := application.remember("job-cas", "session=new"); got <= oldCookie {
+		t.Fatalf("generation did not advance: old=%d new=%d", oldCookie, got)
+	}
+	application.forgetSearchVersions("job-cas", oldCookie, oldDic, oldOrpheus)
+	if got := application.secret("job-cas"); got != "session=new" {
+		t.Fatalf("stale rollback deleted newer cookie: %q", got)
+	}
+}
+
+func TestConcurrentStartSearchSerializesCredentialRollback(t *testing.T) {
+	application := newApp(t)
+	application.mu.Lock()
+	application.paused = true
+	application.mu.Unlock()
+	cookies := []string{"session=race-one", "session=race-two"}
+	codes := make([]int, len(cookies))
+	var wg sync.WaitGroup
+	for i := range cookies {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			body := searchBody("album-race", "http://127.0.0.1:9", []string{"dicmusic"}, false)
+			body["cookie"] = cookies[i]
+			raw, _ := json.Marshal(body)
+			request := httptest.NewRequest(http.MethodPost, "/v1/search", bytes.NewReader(raw))
+			request.SetBasicAuth("musicops", "test-password-16b")
+			request.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			application.Handler().ServeHTTP(recorder, request)
+			codes[i] = recorder.Code
+		}()
+	}
+	wg.Wait()
+	sort.Ints(codes)
+	if codes[0] != http.StatusAccepted || codes[1] != http.StatusConflict {
+		t.Fatalf("concurrent start codes = %v, want [202 409]", codes)
+	}
+	if got := application.secret("album-race"); got != cookies[0] && got != cookies[1] {
+		t.Fatalf("winning credential was lost: %q", got)
+	}
+}
+
+func TestConcurrentDownloadJobSerializesCredentials(t *testing.T) {
+	application := newApp(t)
+	wav := pcmWAV(100)
+	torrent := buildTestTorrent(t, []testTorrentFile{{"01.wav", wav}})
+	job := candidateJob(t, application, "album-dl-race", torrent)
+	application.mu.Lock()
+	application.paused = true
+	application.mu.Unlock()
+	codes := make([]int, 2)
+	var wg sync.WaitGroup
+	for i := range codes {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			raw, _ := json.Marshal(downloadBody("http://127.0.0.1:1", "secret-pass"))
+			request := httptest.NewRequest(http.MethodPost, "/v1/jobs/"+job.ID+"/download", bytes.NewReader(raw))
+			request.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v1/jobs/{id}/download", application.downloadJob)
+			mux.ServeHTTP(recorder, request)
+			codes[i] = recorder.Code
+		}()
+	}
+	wg.Wait()
+	sort.Ints(codes)
+	if codes[0] != http.StatusOK || codes[1] != http.StatusAccepted {
+		t.Fatalf("concurrent download codes = %v, want [200 202]", codes)
+	}
+	if _, ok := application.qbittorrentSecret(job.ID); !ok {
+		t.Fatal("winning download credentials were lost")
+	}
+}
+
+func TestAutomationLyricsOnlySkipsAudioBackup(t *testing.T) {
+	application := newApp(t)
+	library := t.TempDir()
+	post(t, application, "/v1/settings/library", map[string]any{"library_dir": library})
+	cover := jpegBody()
+	server, _ := lrcAPIFake(t, "[00:01.00] auto lyrics", cover, "", "")
+	saveLyricsServiceMode(t, application, server.URL, "embedded")
+	_, full := writeScrapeFLAC(t, application, "automation-lyrics-only.flac", 2, flactags.Tags{
+		Title: "Song", Artists: []string{"Artist"}, AlbumArtist: "Artist", Album: "Album",
+		TrackNumber: 1, Date: "2026", Genre: "Pop",
+	})
+	raw, err := os.ReadFile(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedded, err := flactags.EmbedFrontCover(raw, cover)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, embedded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var backups atomic.Int32
+	previous := backupFileHook
+	backupFileHook = func(string) { backups.Add(1) }
+	t.Cleanup(func() { backupFileHook = previous })
+
+	if _, err := application.writeAutomationArtworkMode(context.Background(), full, false); err != nil {
+		t.Fatal(err)
+	}
+	if backups.Load() != 0 {
+		t.Fatalf("lyrics-only automation backed up the audio %d times", backups.Load())
+	}
+	if !hasLyricsSidecar(full) {
+		t.Fatal("lyrics sidecar was not written")
+	}
+	after, err := os.ReadFile(full)
+	if err != nil || !bytes.Equal(after, embedded) {
+		t.Fatalf("lyrics-only automation changed the FLAC bytes: %v", err)
+	}
+}
+
+func TestScrapeBatchLyricsOnlySkipsAudioBackup(t *testing.T) {
+	application := newApp(t)
+	fake := newFakeMusicBrainz(t, catalogCompletionSearch, scrapeDetailJSON, http.StatusOK)
+	lyricsServer, _ := lrcAPIFake(t, "", nil, "", "")
+	saveLyricsService(t, application, lyricsServer.URL, "", "")
+	apiPath, full := writeScrapeFLAC(t, application, "scrape-lyrics-only.flac", 240.25, flactags.Tags{
+		Title: "Opening", Artists: []string{"Some Artist"}, Album: "First Album", AlbumArtist: "Some Artist",
+		TrackNumber: 1, Date: "2019-01-02", Genre: "Ambient", Lyrics: "[00:01.00] user embedded lyric",
+	})
+	var backups atomic.Int32
+	previous := backupFileHook
+	backupFileHook = func(string) { backups.Add(1) }
+	t.Cleanup(func() { backupFileHook = previous })
+	code, decoded := scrapePost(t, application, map[string]any{
+		"paths": []string{apiPath}, "catalog_base_url": fake.server.URL,
+		"with_artwork": true, "overwrite": false,
+	})
+	if code != http.StatusOK || decoded["failed"] != float64(0) {
+		t.Fatal(code, decoded)
+	}
+	if backups.Load() != 0 {
+		t.Fatalf("lyrics-only scrape backed up the audio %d times", backups.Load())
+	}
+	if !hasLyricsSidecar(full) {
+		t.Fatal("lyrics sidecar was not written")
+	}
+}
+
+func TestLibraryFilePageCacheInvalidatesOnLibraryChange(t *testing.T) {
+	application := newApp(t)
+	library := t.TempDir()
+	first := filepath.Join(library, "01 first.flac")
+	if err := os.WriteFile(first, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	post(t, application, "/v1/settings/library", map[string]any{"library_dir": library})
+	files, total, _, err := application.libraryFilePage(0, 10)
+	if err != nil || total != 1 || len(files) != 1 {
+		t.Fatalf("initial page: total=%d files=%v err=%v", total, files, err)
+	}
+	second := filepath.Join(library, "02 second.flac")
+	if err := os.WriteFile(second, []byte("b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	application.invalidatePlaylistLibraryCache()
+	files, total, _, err = application.libraryFilePage(0, 10)
+	if err != nil || total != 2 || len(files) != 2 {
+		t.Fatalf("page after invalidation: total=%d files=%v err=%v", total, files, err)
+	}
+}
+
+func TestRelocationIndexFindsAlbumEntries(t *testing.T) {
+	application := &App{}
+	entries := []audiorelease.Entry{
+		{RequestID: "r1", LibraryDir: "/music", File: "Old Album/01.flac"},
+		{RequestID: "r2", LibraryDir: "/music", File: "Other Album/02.flac"},
+	}
+	index := buildRelocationIndex(application, entries)
+	got := index.entriesUnder("/music/Old Album")
+	if len(got) != 1 || got[0].entry.RequestID != "r1" {
+		t.Fatalf("entriesUnder = %+v", got)
+	}
+}
+
+func TestCloseCancelsLifecycleAndWaitsForBackgroundJobs(t *testing.T) {
+	root := t.TempDir()
+	application, err := Open(filepath.Join(root, "state"), filepath.Join(root, "backups"), "test-password-16b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	release := make(chan struct{})
+	application.startBackgroundContext("lifecycle-test", func(ctx context.Context) {
+		close(started)
+		<-ctx.Done()
+		close(canceled)
+		<-release
+	})
+	<-started
+	closed := make(chan error, 1)
+	go func() { closed <- application.Close() }()
+	select {
+	case <-canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close did not cancel the App lifecycle context")
+	}
+	close(release)
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close after background finished: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Close did not wait for background job")
+	}
+}
+
+func TestWorkflowJobViewReusesProvidedTaskRead(t *testing.T) {
+	job := workflow.Job{ID: "job-view", ActiveTaskID: "task-view", Stage: "identifying", ReviewKind: "search"}
+	task := &taskrepo.Task{Spec: taskrepo.Spec{ID: "task-view"}, State: "running", Progress: 42.5, Phase: "search_phase", Message: "searching", UpdatedNS: 99}
+	view := (&App{}).workflowJobViewWithTask(job, task, nil)
+	if view.ExecutionState != "running" || view.TaskProgress != 42.5 || view.TaskPhase != "search_phase" || view.TaskMessage != "searching" || view.UpdatedNS != 99 {
+		t.Fatalf("view = %+v", view)
+	}
+}
+
+func TestConcurrentPlaylistReplacementCreatesSingleJob(t *testing.T) {
+	application := newApp(t)
+	application.mu.Lock()
+	application.paused = true
+	application.mu.Unlock()
+	row := playlistTrack{Artist: "Artist", Album: "Album", Title: "Song", NeteaseSongID: 1, NeteaseAlbumID: 2}
+	first, err := application.startPlaylistAlbumJob(context.Background(), nil, "pl-race-replace", []string{"dicmusic"}, 0, row, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := application.flows.Control("cancel-first-race", first, "cancel", application.now().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range ids {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ids[i], errs[i] = application.startPlaylistAlbumJob(context.Background(), nil, "pl-race-replace", []string{"dicmusic"}, 0, row, true, false)
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ids[0] == "" || ids[0] != ids[1] || ids[0] == first {
+		t.Fatalf("replacement IDs = %v, first=%s", ids, first)
+	}
+	if !strings.Contains(ids[0], "-r-") {
+		t.Fatalf("unexpected replacement ID %q", ids[0])
+	}
+}

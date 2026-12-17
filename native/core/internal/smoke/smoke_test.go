@@ -85,6 +85,33 @@ func TestCheckManifest(t *testing.T) {
 	}
 }
 
+func TestCheckManifestRejectsPathTraversal(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "bundle")
+	outside := filepath.Join(parent, "outside.txt")
+	writeFile(t, outside, "outside-data")
+	writeFile(t, filepath.Join(root, "musicops"), "core-binary")
+	entries := []map[string]any{}
+	for _, item := range []struct{ path, full string }{
+		{"musicops", filepath.Join(root, "musicops")},
+		{"../outside.txt", outside},
+	} {
+		data, err := os.ReadFile(item.full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(data)
+		entries = append(entries, map[string]any{
+			"path": item.path, "size": len(data), "sha256": hex.EncodeToString(sum[:]),
+		})
+	}
+	raw, _ := json.Marshal(entries)
+	writeFile(t, filepath.Join(root, "manifest.json"), string(raw))
+	if err := CheckManifest(root, "manifest.json", true); err == nil {
+		t.Fatal("expected a manifest entry escaping the bundle to fail")
+	}
+}
+
 func TestCheckManifestSkipsSignedMachO(t *testing.T) {
 	root := t.TempDir()
 	// A 64-bit Mach-O binary whose manifest entry records the
@@ -111,6 +138,12 @@ func TestCheckManifestSkipsSignedMachO(t *testing.T) {
 	entries = entries[:2]
 	raw, _ = json.Marshal(entries)
 	writeFile(t, filepath.Join(root, "manifest.json"), string(raw))
+	if err := CheckManifest(root, "manifest.json", true); err == nil {
+		t.Fatal("expected an unlisted bundle file to fail the manifest check")
+	}
+	if err := os.Remove(filepath.Join(root, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
 	if err := CheckManifest(root, "manifest.json", true); err != nil {
 		t.Fatalf("stale Mach-O entries must be skipped: %v", err)
 	}

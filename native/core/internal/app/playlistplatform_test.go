@@ -51,18 +51,20 @@ func TestPublicPlaylistFetchAndSubscriptionStayMetadataOnly(t *testing.T) {
 }
 
 func TestPlaylistFetchRefusesRemoteBaseAndMissingCookie(t *testing.T) {
-	called := false
+	var called atomic.Bool
+	var seenCookie atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		w.WriteHeader(http.StatusOK)
+		called.Store(true)
+		seenCookie.Store(r.Header.Get("Cookie"))
+		_, _ = w.Write([]byte(`{"code":200,"data":{"id":"9","name":"酷我公开","total":1,"musicList":[{"name":"夜曲","artist":"周杰伦","album":"十一月","duration":230}]}}`))
 	}))
 	defer server.Close()
 	application := newApp(t)
 	remote := postCode(t, application, "/v1/playlists/fetch", map[string]any{
 		"platform": "qqmusic", "playlist_id": "123", "base_url": "https://c.y.qq.com",
 	})
-	if remote.Code != http.StatusBadGateway || called {
-		t.Fatal(remote.Code, remote.Body.String(), called)
+	if remote.Code != http.StatusBadGateway || called.Load() {
+		t.Fatal(remote.Code, remote.Body.String(), called.Load())
 	}
 	if err := application.casSaveJSON([]byte("app/settings/playlist-sources"), []byte(`{"kuwo":{"credential_ref":"vault://playlist/kuwo"}}`)); err != nil {
 		t.Fatal(err)
@@ -70,8 +72,42 @@ func TestPlaylistFetchRefusesRemoteBaseAndMissingCookie(t *testing.T) {
 	missing := postCode(t, application, "/v1/playlists/fetch", map[string]any{
 		"platform": "kuwo", "playlist_id": "9", "base_url": server.URL,
 	})
-	if missing.Code != http.StatusBadGateway || called {
-		t.Fatal(missing.Code, missing.Body.String(), called)
+	if missing.Code != http.StatusOK || !called.Load() {
+		t.Fatal(missing.Code, missing.Body.String(), called.Load())
+	}
+	// 请求体 base_url 覆盖不得携带 Vault 凭据。
+	if cookie, _ := seenCookie.Load().(string); cookie != "" {
+		t.Fatalf("base_url override leaked Vault credential cookie: %q", cookie)
+	}
+}
+
+func TestPlaylistBaseOverrideNeverSendsVaultToken(t *testing.T) {
+	vaultKey(t)
+	var seenAuth atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth.Store(r.Header.Get("Authorization"))
+		if r.URL.Path != "/v1/catalog/cn/playlists/pl.abc" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"pl.abc","attributes":{"name":"Apple"},"relationships":{"tracks":{"data":[{"attributes":{"name":"歌","artistName":"甲","albumName":"专","durationInMillis":200000}}]}}}]}`))
+	}))
+	defer server.Close()
+	application := newApp(t)
+	if _, err := application.vault.Set("vault://playlist/apple", "appletoken", "api.music.apple.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := application.casSaveJSON([]byte("app/settings/playlist-sources"), []byte(`{"applemusic":{"credential_ref":"vault://playlist/apple"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	fetched := post(t, application, "/v1/playlists/fetch", map[string]any{
+		"platform": "applemusic", "playlist_id": "pl.abc", "base_url": server.URL,
+	})
+	if fetched["track_count"] != float64(1) || fetched["name"] != "Apple" {
+		t.Fatal(fetched)
+	}
+	if auth, _ := seenAuth.Load().(string); auth != "" {
+		t.Fatalf("base_url override leaked Vault Authorization: %q", auth)
 	}
 }
 

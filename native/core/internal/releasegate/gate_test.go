@@ -86,7 +86,7 @@ func writeFile(t *testing.T, path, content string) {
 func goodBundle(t *testing.T, version string) string {
 	t.Helper()
 	root := t.TempDir()
-	core := copyCore(t, root)
+	copyCore(t, root)
 	services := filepath.Join(root, "tools", "services")
 	exe := ""
 	if runtime.GOOS == "windows" {
@@ -104,16 +104,32 @@ func goodBundle(t *testing.T, version string) string {
 			}
 		}
 	}
-	// Manifest over the core binary only.
-	data, err := os.ReadFile(core)
-	if err != nil {
+	// Manifest over every file in the bundle (excluding manifest.json itself).
+	entries := []map[string]any{}
+	if err := filepath.WalkDir(root, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || d.Name() == "manifest.json" {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		entries = append(entries, map[string]any{
+			"path": filepath.ToSlash(rel), "size": len(data),
+			"sha256": hex.EncodeToString(sum[:]),
+		})
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256(data)
-	entries := []map[string]any{{
-		"path": filepath.ToSlash(testCoreName()), "size": len(data),
-		"sha256": hex.EncodeToString(sum[:]),
-	}}
 	raw, _ := json.Marshal(entries)
 	writeFile(t, filepath.Join(root, "manifest.json"), string(raw))
 	return root

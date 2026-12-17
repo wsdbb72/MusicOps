@@ -25,6 +25,11 @@ BACKUP_DIR="$PROFILE/state/native-backup"
 
 mkdir -p "$STATE_DIR" "$BACKUP_DIR" /config/keys /config/home
 
+if [ -L "$PASSWORD_FILE" ]; then
+  echo "entrypoint: $PASSWORD_FILE must not be a symlink" >&2
+  exit 1
+fi
+
 if [ ! -f "$PASSWORD_FILE" ]; then
   if [ "$EXTERNAL_PASSWORD_FILE" = "1" ]; then
     # A mounted read-only password file is the operator's own secret: never
@@ -32,12 +37,16 @@ if [ ! -f "$PASSWORD_FILE" ]; then
     echo "entrypoint: MUSICOPS_WEB_PASSWORD_FILE=$PASSWORD_FILE does not exist; mount an existing single-line password file or unset the variable" >&2
     exit 1
   fi
-  tmp="$PASSWORD_FILE.tmp.$$"
+  tmp="$(mktemp "${PASSWORD_FILE}.XXXXXX")"
   trap 'rm -f "$tmp"' EXIT
+  if [ -L "$tmp" ]; then
+    echo "entrypoint: temporary password path unexpectedly became a symlink" >&2
+    exit 1
+  fi
   # 24 random bytes -> exactly 32 base64 characters, no padding.
   openssl rand -base64 24 > "$tmp"
   chmod 0600 "$tmp"
-  mv "$tmp" "$PASSWORD_FILE"
+  mv -f "$tmp" "$PASSWORD_FILE"
   trap - EXIT
   echo '首次启动：网页登录用户 musicops，密码保存在 /config/web-password。'
 fi

@@ -110,6 +110,25 @@ func (a *App) updateJSONSetting(key []byte, mutate func(found bool, raw []byte) 
 		if err != nil {
 			return err
 		}
+		if len(encoded) == 0 {
+			if !present {
+				// 回调表示缺失时无需写入；绝不能创建一个空值 key，否则后续
+				// JSON 解析会把它当成损坏文档。
+				return nil
+			}
+			// 已存在的文档被回调返回空值时删除它，同样避免残留不可解析的空值。
+			ok, err := a.engine.CompareAndSwap(
+				[]dataengine.Condition{{Key: key, Value: current}},
+				[]dataengine.Mutation{{Key: key, Delete: true}},
+			)
+			if err != nil {
+				return err
+			}
+			if ok {
+				return nil
+			}
+			continue
+		}
 		conditions := []dataengine.Condition{{Key: key, Absent: true}}
 		if present {
 			conditions = []dataengine.Condition{{Key: key, Value: current}}

@@ -167,11 +167,15 @@ func (a *App) savedPlaylistsDir() string {
 // attachSavedPlaylist copies a saved playlist to the per-job file the
 // fallback step reads. It returns the track count and playlist name.
 func (a *App) attachSavedPlaylist(jobID, playlistID string) (int, string, error) {
-	playlistID = normalizeSubscriptionPlaylistID(playlistID)
-	if !validPlaylistJobID(jobID) || !playlistSlugPattern.MatchString(playlistID) {
+	rawID := strings.TrimSpace(playlistID)
+	slug := normalizeSubscriptionPlaylistID(rawID)
+	if !validPlaylistJobID(jobID) || !playlistSlugPattern.MatchString(slug) {
 		return 0, "", errors.New("歌单 ID 无效")
 	}
-	source := filepath.Join(a.savedPlaylistsDir(), playlistID+".m3u")
+	source, err := a.findSavedPlaylistFile(rawID)
+	if err != nil {
+		return 0, "", errors.New("找不到该歌单")
+	}
 	data, err := os.ReadFile(source)
 	if err != nil {
 		return 0, "", errors.New("找不到该歌单")

@@ -873,20 +873,62 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 	return nil
 }
 
-func (a *App) readSavedPlaylist(id string) ([]playlistTrack, string, error) {
+// findSavedPlaylistFile 定位已存歌单的实际 .m3u 文件：优先规范化 slug 文件名，
+// 其次请求传入的原始文件名，最后遍历目录按规范化后同名或大小写不敏感匹配
+// 旧版遗留的大写/未 slug 化文件（例如 youtube-PLABCDEF.m3u）。
+func (a *App) findSavedPlaylistFile(id string) (string, error) {
 	raw := strings.TrimSpace(id)
-	id = normalizeSubscriptionPlaylistID(raw)
-	if !playlistSlugPattern.MatchString(id) {
-		return nil, "", errors.New("歌单 ID 无效")
+	slug := normalizeSubscriptionPlaylistID(raw)
+	if !playlistSlugPattern.MatchString(slug) {
+		return "", errors.New("歌单 ID 无效")
 	}
 	dir := a.savedPlaylistsDir()
-	data, err := os.ReadFile(filepath.Join(dir, id+".m3u"))
-	if err != nil && raw != "" && raw != id {
-		// 兼容旧版未 slug 化 ID 保存的文件（例如 youtube-PL...）。
-		if legacy := filepath.Base(raw); legacy == raw && legacy != "." && legacy != ".." && !strings.ContainsAny(legacy, `/\`) {
-			data, err = os.ReadFile(filepath.Join(dir, legacy+".m3u"))
+	candidates := []string{filepath.Join(dir, slug+".m3u")}
+	if raw != "" && raw != slug && filepath.Base(raw) == raw && raw != "." && raw != ".." && !strings.ContainsAny(raw, `/\`) {
+		candidates = append(candidates, filepath.Join(dir, raw+".m3u"))
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, nil
 		}
 	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", errors.New("找不到该歌单")
+	}
+	caseInsensitiveMatch, normalizedMatch := "", ""
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".m3u") {
+			continue
+		}
+		stem := strings.TrimSuffix(entry.Name(), ".m3u")
+		if raw != "" && strings.EqualFold(stem, raw) {
+			if caseInsensitiveMatch == "" {
+				caseInsensitiveMatch = filepath.Join(dir, entry.Name())
+			}
+			continue
+		}
+		if normalizeSubscriptionPlaylistID(stem) == slug || strings.EqualFold(stem, slug) {
+			if normalizedMatch == "" {
+				normalizedMatch = filepath.Join(dir, entry.Name())
+			}
+		}
+	}
+	if caseInsensitiveMatch != "" {
+		return caseInsensitiveMatch, nil
+	}
+	if normalizedMatch != "" {
+		return normalizedMatch, nil
+	}
+	return "", errors.New("找不到该歌单")
+}
+
+func (a *App) readSavedPlaylist(id string) ([]playlistTrack, string, error) {
+	path, err := a.findSavedPlaylistFile(id)
+	if err != nil {
+		return nil, "", err
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, "", errors.New("找不到该歌单")
 	}

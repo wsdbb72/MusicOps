@@ -103,6 +103,16 @@ func Publish(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 	// no-overwrite 占位，防止并发发布互相覆盖或覆盖已有文件（TOCTOU）。
 	unlockPath := lockPublishPath(dest)
 	defer unlockPath()
+	// 锁内重新读取发布记录：同 RequestID 并发发布时，后进入锁的一方应
+	// 按已发布摘要走 replay，而不是被目标文件占位判成 ErrConflict。
+	if existing, found, err := read(engine, input.RequestID); err != nil {
+		return Result{}, err
+	} else if found && existing.State == "published" {
+		if err := sameFile(existing.Path, existing.SHA256); err != nil {
+			return Result{}, err
+		}
+		return resultFrom(existing, true), nil
+	}
 	tempFile, err := os.CreateTemp(folder, ".musicops-"+input.RequestID+"-*.publish")
 	if err != nil {
 		return Result{}, err
@@ -200,6 +210,9 @@ func RollbackUnrecorded(engine *dataengine.Engine, requestID, path, digest strin
 	if engine == nil || !validID(requestID) || strings.TrimSpace(path) == "" || strings.TrimSpace(digest) == "" {
 		return nil
 	}
+	// 与 Publish 共用同一目标路径锁，避免回滚删除与并发发布落盘交错。
+	unlock := lockPublishPath(path)
+	defer unlock()
 	existing, found, err := read(engine, requestID)
 	if err != nil || !found {
 		return err

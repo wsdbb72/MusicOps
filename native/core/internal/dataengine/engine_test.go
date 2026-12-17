@@ -233,6 +233,81 @@ func TestOpenRecoversInterruptedInitializationMarker(t *testing.T) {
 	}
 }
 
+func TestOpenRecoversPartialInitializationMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content []byte
+	}{
+		{"empty", []byte{}},
+		{"partial", []byte(initMarker[:10])},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), tc.name)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, initMarkerFile), tc.content, 0600); err != nil {
+				t.Fatal(err)
+			}
+			temp := filepath.Join(dir, ".musicops-engine-partial.tmp")
+			if err := os.WriteFile(temp, []byte("partial"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			e, err := Open(dir)
+			if err != nil {
+				t.Fatalf("partial initialization marker blocked open: %v", err)
+			}
+			if err := e.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, initMarkerFile)); !os.IsNotExist(err) {
+				t.Fatalf("initialization marker was not removed: %v", err)
+			}
+			if _, err := os.Stat(temp); !os.IsNotExist(err) {
+				t.Fatalf("own temp was not cleaned: %v", err)
+			}
+			if data, err := os.ReadFile(filepath.Join(dir, ownerFile)); err != nil || string(data) != owner {
+				t.Fatalf("owner was not written: %q err=%v", data, err)
+			}
+		})
+	}
+
+	// 空/半截标记旁还有外来文件时仍拒绝接管，且不改动外来数据。
+	foreign := filepath.Join(t.TempDir(), "partial-with-foreign")
+	if err := os.MkdirAll(foreign, 0700); err != nil {
+		t.Fatal(err)
+	}
+	userFile := filepath.Join(foreign, "user-file")
+	if err := os.WriteFile(userFile, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(foreign, initMarkerFile), []byte{}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(foreign); !errors.Is(err, ErrForeignDirectory) {
+		t.Fatalf("partial marker next to foreign file was accepted: %v", err)
+	}
+	if data, err := os.ReadFile(userFile); err != nil || string(data) != "keep" {
+		t.Fatalf("foreign data modified: %q err=%v", data, err)
+	}
+
+	// writeInitMarker 使用临时文件 + 原子重命名，成功后目录只留下完整标记。
+	markerDir := t.TempDir()
+	if err := writeInitMarker(markerDir); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(markerDir, initMarkerFile)); err != nil || string(data) != initMarker {
+		t.Fatalf("marker content=%q err=%v, want %q", data, err, initMarker)
+	}
+	entries, err := os.ReadDir(markerDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != initMarkerFile {
+		t.Fatalf("unexpected files left after writeInitMarker: %v", entries)
+	}
+}
+
 func TestOpenCleansStaleOwnTempFiles(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "stale-temp")
 	if err := os.MkdirAll(dir, 0700); err != nil {

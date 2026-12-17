@@ -19,6 +19,102 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 )
 
+func TestConcurrentPublishSameRequestIDLoserReplays(t *testing.T) {
+	wav := minimalWAV()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(wav)
+	}))
+	defer srv.Close()
+	engine, err := dataengine.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	lib := filepath.Join(t.TempDir(), "library")
+	const workers = 4
+	request := Request{
+		RequestID: "req-same-replay", Artist: "Artist", Album: "Album", Title: "Song", Track: 1,
+		Library: lib, SourceURL: srv.URL, Now: time.Now(),
+	}
+	start := make(chan struct{})
+	results := make([]Result, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			results[i], errs[i] = Publish(context.Background(), engine, request)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	created, replayed := 0, 0
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("worker %d failed, want replay instead of conflict: %v", i, err)
+		}
+		if results[i].SHA256 == "" {
+			t.Fatalf("worker %d returned empty digest: %+v", i, results[i])
+		}
+		if results[i].Replayed {
+			replayed++
+		} else {
+			created++
+		}
+	}
+	if created != 1 || replayed != workers-1 {
+		t.Fatalf("created=%d replayed=%d, want 1/%d", created, replayed, workers-1)
+	}
+}
+
+func TestRollbackUnrecordedSerializesWithTargetPathLock(t *testing.T) {
+	wav := minimalWAV()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(wav)
+	}))
+	defer srv.Close()
+	engine, err := dataengine.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	lib := filepath.Join(t.TempDir(), "library")
+	request := Request{
+		RequestID: "req-rollback-lock", Artist: "Artist", Album: "Album", Title: "Song", Track: 1,
+		Library: lib, SourceURL: srv.URL, Now: time.Now(),
+	}
+	result, err := Publish(context.Background(), engine, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock := lockPublishPath(result.Path)
+	done := make(chan error, 1)
+	go func() {
+		done <- RollbackUnrecorded(engine, request.RequestID, result.Path, result.SHA256)
+	}()
+	select {
+	case err := <-done:
+		unlock()
+		t.Fatalf("RollbackUnrecorded did not wait for the target path lock: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RollbackUnrecorded: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("RollbackUnrecorded did not resume after unlocking target path")
+	}
+	if _, err := os.Stat(result.Path); !os.IsNotExist(err) {
+		t.Fatalf("rolled back file still exists: %v", err)
+	}
+}
+
 func TestConcurrentPublishSameRequestIDUsesOwnTempFiles(t *testing.T) {
 	wav := minimalWAV()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -629,14 +629,14 @@ func (a *App) mediaArtistMediaLookup(w http.ResponseWriter, r *http.Request) {
 	}
 	if clients.wikipedia != nil {
 		if bio, err := clients.wikipedia.ArtistBio(ctx, links, lang); err == nil && bio.Text != "" {
-			resp["bio"] = mediaBioView(bio)
+			resp["bio"] = a.mediaBioViewWithTranslation(ctx, links.Name, bio)
 		} else if err != nil && !errors.Is(err, sources.ErrNotFound) && !errors.Is(err, sources.ErrInvalidQuery) {
 			notes = append(notes, "wikipedia: "+err.Error())
 		}
 	}
 	if _, ok := resp["bio"]; !ok && clients.theaudiodb != nil && links.MBID != "" {
 		if bio, err := clients.theaudiodb.ArtistBio(ctx, links, lang); err == nil && bio.Text != "" {
-			resp["bio"] = mediaBioView(bio)
+			resp["bio"] = a.mediaBioViewWithTranslation(ctx, links.Name, bio)
 		} else if err != nil && !errors.Is(err, sources.ErrNotFound) && !errors.Is(err, sources.ErrInvalidKey) && !errors.Is(err, sources.ErrInvalidQuery) {
 			notes = append(notes, "theaudiodb: "+err.Error())
 		}
@@ -686,6 +686,19 @@ func mediaBioView(bio sources.ArtistBio) map[string]any {
 		"source": bio.Source, "source_url": bio.SourceURL,
 		"author": bio.Author, "license": bio.License, "license_url": bio.LicenseURL,
 	}
+}
+
+// mediaBioViewWithTranslation keeps the source bio untouched and adds a
+// Simplified Chinese translation when the AI is configured and the bio is not
+// already Chinese. Translation is best-effort and never blocks the lookup.
+func (a *App) mediaBioViewWithTranslation(ctx context.Context, artist string, bio sources.ArtistBio) map[string]any {
+	view := mediaBioView(bio)
+	if zh := a.translateMetadataText(ctx, bio.Text, "音乐艺人简介："+strings.TrimSpace(artist),
+		"这是音乐艺人简介，请忠实翻译并概括为简体中文（约30-120字），保留人名、乐队名、专辑名、曲名等专有名词，不添加原文没有的信息。"); zh != "" {
+		view["text_zh"] = zh
+		view["lang_zh"] = "zh-CN"
+	}
+	return view
 }
 
 // resolveLibraryRelative resolves a slash-separated relative path under the

@@ -1,3 +1,9 @@
+MusicOps 1.0.99
+
+- **刮削自动翻译**：`POST /v1/ai/translate` 的翻译逻辑抽成可复用的内部助手；整库/单文件刮削、歌单入库在写入歌词前自动为外语歌词追加简体中文译文（保留 LRC 时间轴与元数据，跳过中文歌词/作曲作词信息，AI 未配置或失败时保持原文不阻断刮削）；艺人资料查询在非中文简介上附带 `text_zh` 简体中文译文。
+- **网易云 Cookie 登录态检查**：新增 `GET /v1/settings/streaming/netease/status`，仅返回 `saved/logged_in/vip_type/nickname/code` 等状态，不返回 Cookie 本身，供定时巡检与管理员失效提醒使用。
+- **新翻译助手测试**：新增歌词双语翻译、中文跳过/幂等/英文凭据跳过、AI 未配置回退与 Cookie 登录/失效状态接口测试。
+
 MusicOps 1.0.98
 
 - **语言与版本限定词补全**（`internal/songversion`）：补充 `普通话/汉语/广东话/台语/闽南语/客家话`、`DJ 版 / DJ Mix`、`TVsize` 等版本词，并纳入专辑版本冲突判定；保留 `DJ Got Us Fallin' In Love` 等正常歌名不误判。

@@ -247,6 +247,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/media/tags/diff", a.mediaTagsDiff)
 	mux.HandleFunc("POST /v1/media/playlists/draft", a.mediaPlaylistDraft)
 	mux.HandleFunc("GET /v1/settings/streaming/netease", a.neteaseCookieView)
+	mux.HandleFunc("GET /v1/settings/streaming/netease/status", a.neteaseCookieStatusView)
 	mux.HandleFunc("POST /v1/settings/streaming/netease", a.saveNeteaseCookie)
 	mux.HandleFunc("GET /v1/settings/streaming/qobuz", a.qobuzSettingsView)
 	mux.HandleFunc("POST /v1/settings/streaming/qobuz", a.saveQobuzSettings)
@@ -317,6 +318,7 @@ func isSideEffectGET(r *http.Request) bool {
 		"/v1/library/compilations",
 		"/v1/library/files",
 		"/v1/settings/cookies/check",
+		"/v1/settings/streaming/netease/status",
 		"/v1/qobuz/search",
 		"/v1/qobuz/direct-download":
 		return true

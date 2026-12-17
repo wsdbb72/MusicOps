@@ -7,9 +7,11 @@ package app
 // fallback download.
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/cookies"
 )
@@ -63,6 +65,63 @@ func (a *App) saveNeteaseCookie(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "saved": true, "playlist_ref": true})
+}
+
+// neteaseCookieStatus checks the saved cookie against NetEase's account API.
+// It never returns the cookie itself; callers get only whether the login is
+// still valid, the VIP tier and the account nickname.
+func (a *App) neteaseCookieStatus(ctx context.Context) (map[string]any, error) {
+	saved := a.neteaseSaved()
+	out := map[string]any{"ok": true, "saved": saved, "logged_in": false}
+	if !saved {
+		out["code"] = "NETEASE_COOKIE_MISSING"
+		return out, nil
+	}
+	cookie := a.neteaseCookie()
+	if cookie == "" {
+		out["code"] = "NETEASE_COOKIE_EXPIRED"
+		out["expired"] = true
+		return out, nil
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	body, err := a.neteaseGet(checkCtx, a.neteaseBase()+"/api/w/nuser/account/get", cookie)
+	if err != nil {
+		return nil, err
+	}
+	var decoded struct {
+		Code    int `json:"code"`
+		Profile *struct {
+			UserID   int64  `json:"userId"`
+			Nickname string `json:"nickname"`
+			VipType  int    `json:"vipType"`
+		} `json:"profile"`
+		Account *struct {
+			ID int64 `json:"id"`
+		} `json:"account"`
+	}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return nil, err
+	}
+	out["code"] = decoded.Code
+	loggedIn := decoded.Profile != nil && decoded.Profile.UserID != 0
+	if loggedIn {
+		out["logged_in"] = true
+		out["vip_type"] = decoded.Profile.VipType
+		out["nickname"] = decoded.Profile.Nickname
+		return out, nil
+	}
+	out["expired"] = true
+	return out, nil
+}
+
+func (a *App) neteaseCookieStatusView(w http.ResponseWriter, r *http.Request) {
+	status, err := a.neteaseCookieStatus(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "NETEASE_UNAVAILABLE", "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 // casSaveJSONIfAbsentOrPatch writes {"<platform>": {"credential_ref": ref}}

@@ -170,11 +170,12 @@ POST /v1/media/names/patch        按本地拼写修正外部名称错字
 POST /v1/media/fingerprint        离线内容指纹（无需 ffmpeg，支持单文件/批量）
 POST /v1/media/metadata/normalize 艺人/标题/发行类型/流派与古典编号规范化
 POST /v1/media/titles/compare     歌曲版本与专辑版本限定词冲突判定
+GET  /v1/settings/streaming/netease/status  网易云 Cookie 登录态检查（不回传 Cookie）
 ```
 
 可选环境变量：`MUSICOPS_FANARTTV_KEY`、`MUSICOPS_FANARTTV_CLIENT_KEY`、`MUSICOPS_THEAUDIODB_KEY`、`MUSICOPS_ACOUSTID_APPLICATION`、`MUSICOPS_ACOUSTID_USER`、`MUSICOPS_LASTFM_API_KEY`、`MUSICOPS_LASTFM_SHARED_SECRET`、`MUSICOPS_LASTFM_SESSION_KEY`、`MUSICOPS_LISTENBRAINZ_TOKEN`。完整参数与示例见 [媒体资料与整理接口](docs/媒体资料与整理接口.md)。
 
-AI 翻译统一走 `POST /v1/ai/translate`：复用设置页已保存并启用的 AI 地址、模型与 Vault Key，支持单条或最多 12 条批量（`text`/`texts` + `target_language`，可附 `context`/`instruction`），可供歌词、歌手简介、专辑简介等元数据翻译脚本直接调用，无需在外部脚本另外保存模型密钥。
+AI 翻译统一走 `POST /v1/ai/translate`（刮削与歌单入库写入外语歌词前会自动调用同一 AI 配置追加简体中文译文，艺人资料查询附带 `text_zh`）：复用设置页已保存并启用的 AI 地址、模型与 Vault Key，支持单条或最多 12 条批量（`text`/`texts` + `target_language`，可附 `context`/`instruction`），可供歌词、歌手简介、专辑简介等元数据翻译脚本直接调用，无需在外部脚本另外保存模型密钥。
 
 ---
 

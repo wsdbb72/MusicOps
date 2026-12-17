@@ -1446,6 +1446,7 @@ func (a *App) fetchArtworkContext(ctx context.Context, lyricsBase, coverBase, ar
 		cover = a.fallbackExternalCoverBytes(ctx, artist, title)
 	}
 	lyrics = a.cleanFetchedLyrics(ctx, artist, album, title, lyrics)
+	lyrics = a.translateLyricsForScrape(ctx, lyrics, artist, album, title)
 	return lyrics, cover, nil
 }
 

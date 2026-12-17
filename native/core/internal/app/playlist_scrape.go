@@ -119,6 +119,12 @@ func (a *App) scrapePlaylistIncoming(ctx context.Context, incoming, name, artist
 					cover = fetchedCover
 				}
 			}
+			if lyrics != "" {
+				if translated := a.translateLyricsForScrape(ctx, lyrics, artist, album, title); translated != lyrics {
+					lyrics = translated
+					updates["LYRICS"] = []string{lyrics}
+				}
+			}
 			tags.Raw = updates
 			body, err = flactags.WriteBytes(body, flactags.Tags{Raw: updates})
 			if err != nil {

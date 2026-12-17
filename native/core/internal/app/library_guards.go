@@ -63,11 +63,21 @@ func (a *App) loadGuards() (guardDocument, error) {
 }
 
 func (a *App) saveGuards(doc guardDocument) error {
-	encoded, err := json.Marshal(doc)
-	if err != nil {
-		return err
-	}
-	return a.casSaveJSON(guardsKey, encoded)
+	return a.updateJSONSetting(guardsKey, func(found bool, raw []byte) ([]byte, error) {
+		current := guardDocument{Albums: map[string]albumGuard{}}
+		if found && len(raw) > 0 {
+			if err := json.Unmarshal(raw, &current); err != nil {
+				return nil, err
+			}
+		}
+		if current.Albums == nil {
+			current.Albums = map[string]albumGuard{}
+		}
+		for key, item := range doc.Albums {
+			current.Albums[key] = item
+		}
+		return json.Marshal(current)
+	})
 }
 
 // updateGuards applies mutate to the current guard document with

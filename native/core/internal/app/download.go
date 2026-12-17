@@ -64,6 +64,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -1664,15 +1665,26 @@ type rollbackOwnership struct {
 func rollbackPublishReceipts(engine *dataengine.Engine, rootJobID string, receipts []publishReceipt, owned []rollbackOwnership) {
 	for i, r := range receipts {
 		pos, _ := strconv.Atoi(r.TrackID)
+		created := i < len(owned) && owned[i].createdAudio
+		wroteLyrics := i < len(owned) && owned[i].wroteLyrics
+		if r.Path == "" {
+			// PathFor 失败时记录里仍有路径；按 release 记录清理记录与本次创建的文件，避免孤儿文件。
+			if path, removed, err := audiorelease.RollbackPublished(engine, r.RequestID, rootJobID, pos, created); err != nil {
+				log.Printf("回滚发布记录失败 request=%s err=%v", r.RequestID, err)
+			} else if removed && wroteLyrics && path != "" {
+				_ = os.Remove(lyricsSidecarPath(path))
+			}
+			continue
+		}
 		if err := audiorelease.RemoveIndexed(engine, r.RequestID, rootJobID, pos); err != nil {
 			// The record is still there: its file must stay with it.
 			continue
 		}
-		if r.Path == "" || i >= len(owned) || !owned[i].createdAudio {
+		if !created {
 			continue
 		}
 		removed, err := audiorelease.RemoveRolledBackFile(engine, r.Path, r.SHA256)
-		if err == nil && removed && owned[i].wroteLyrics {
+		if err == nil && removed && wroteLyrics {
 			_ = os.Remove(lyricsSidecarPath(r.Path))
 		}
 	}
@@ -1865,7 +1877,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		})
 		rollbackOwned = append(rollbackOwned, rollbackOwnership{createdAudio: result.Created})
 		currentIdx := len(receipts) - 1
-		publishedPath, pathFound, pathErr := audiorelease.PathFor(a.engine, result.RequestID)
+		publishedPath, pathFound, pathErr := releasePathFor(a.engine, result.RequestID)
 		if pathErr != nil || !pathFound {
 			cleanupIncoming(copiedName, convertedName, incomingName)
 			rollbackReceipts()

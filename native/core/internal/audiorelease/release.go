@@ -269,13 +269,10 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 	digest := hex.EncodeToString(before[:])
 	folderArtist := artist
 	if raw := input.FolderArtist; raw != "" {
-		if strings.HasSuffix(raw, " ") || strings.HasSuffix(raw, "\t") {
+		if err := pathcomponent.ValidateRawComponent(raw); err != nil {
 			return empty, dataengine.ErrInvalidRequest
 		}
 		if custom := strings.TrimSpace(raw); custom != "" {
-			if err := pathcomponent.ValidateComponent(custom); err != nil {
-				return empty, dataengine.ErrInvalidRequest
-			}
 			folderArtist = custom
 		}
 	}
@@ -1779,11 +1776,11 @@ func sameFile(path, digest string) error {
 func cleanNames(values ...string) (string, string, string, error) {
 	out := make([]string, 0, 3)
 	for _, raw := range values {
-		if strings.HasSuffix(raw, " ") || strings.HasSuffix(raw, "\t") {
+		if err := pathcomponent.ValidateRawComponent(raw); err != nil {
 			return "", "", "", dataengine.ErrInvalidRequest
 		}
 		value := strings.TrimSpace(raw)
-		if len(value) > 80 || pathcomponent.ValidateComponent(value) != nil {
+		if len(value) > 80 {
 			return "", "", "", dataengine.ErrInvalidRequest
 		}
 		out = append(out, value)

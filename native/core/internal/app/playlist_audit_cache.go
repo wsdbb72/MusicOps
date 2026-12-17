@@ -183,43 +183,49 @@ func (a *App) savePlaylistAuditCacheEntry(root, jobID string, entry playlistAudi
 		return nil
 	}
 	// 独立写入单条缓存与异步淘汰旧条目都在锁外完成，锁内只更新轻量索引文档。
-	if err := a.casSaveJSON(playlistAuditEntryKey(jobID), entryRaw); err != nil {
+	if err := a.casMutateJSON(playlistAuditEntryKey(jobID), func(found bool, current []byte) ([]byte, error) {
+		return entryRaw, nil
+	}); err != nil {
 		return err
 	}
 	var evicted []string
 	a.playlistAuditMu.Lock()
-	idx := a.loadPlaylistAuditIndex(root)
-	if idx.Entries == nil {
-		idx.Entries = map[string]int64{}
-	}
-	idx.Entries[jobID] = compact.CheckedNS
-	cutoff := a.now().Add(-playlistAuditCacheTTL).UnixNano()
 	type staleEntry struct {
 		id string
 		at int64
 	}
-	stale := make([]staleEntry, 0, len(idx.Entries))
-	for id, checkedNS := range idx.Entries {
-		if checkedNS < cutoff {
-			delete(idx.Entries, id)
-			evicted = append(evicted, id)
-			continue
+	err = a.casMutateJSON(playlistAuditIndexKey, func(found bool, raw []byte) ([]byte, error) {
+		idx := playlistAuditIndexDocument{Version: playlistAuditCacheVersion, Root: filepath.Clean(root), Entries: map[string]int64{}}
+		if found && len(raw) > 0 {
+			var existing playlistAuditIndexDocument
+			if json.Unmarshal(raw, &existing) == nil && existing.Entries != nil && strings.EqualFold(filepath.Clean(existing.Root), filepath.Clean(root)) && existing.Version == playlistAuditCacheVersion {
+				idx = existing
+			}
 		}
-		stale = append(stale, staleEntry{id: id, at: checkedNS})
-	}
-	if len(idx.Entries) > playlistAuditCacheEntries {
-		sort.Slice(stale, func(i, j int) bool { return stale[i].at < stale[j].at })
-		for _, item := range stale[:len(idx.Entries)-playlistAuditCacheEntries] {
-			delete(idx.Entries, item.id)
-			evicted = append(evicted, item.id)
+		if idx.Entries == nil {
+			idx.Entries = map[string]int64{}
 		}
-	}
-	idxRaw, err := json.Marshal(idx)
-	if err != nil {
-		a.playlistAuditMu.Unlock()
-		return err
-	}
-	err = a.casSaveJSON(playlistAuditIndexKey, idxRaw)
+		evicted = nil
+		idx.Entries[jobID] = compact.CheckedNS
+		cutoff := a.now().Add(-playlistAuditCacheTTL).UnixNano()
+		stale := make([]staleEntry, 0, len(idx.Entries))
+		for id, checkedNS := range idx.Entries {
+			if checkedNS < cutoff {
+				delete(idx.Entries, id)
+				evicted = append(evicted, id)
+				continue
+			}
+			stale = append(stale, staleEntry{id: id, at: checkedNS})
+		}
+		if len(idx.Entries) > playlistAuditCacheEntries {
+			sort.Slice(stale, func(i, j int) bool { return stale[i].at < stale[j].at })
+			for _, item := range stale[:len(idx.Entries)-playlistAuditCacheEntries] {
+				delete(idx.Entries, item.id)
+				evicted = append(evicted, item.id)
+			}
+		}
+		return json.Marshal(idx)
+	})
 	a.playlistAuditMu.Unlock()
 	if err != nil {
 		return err

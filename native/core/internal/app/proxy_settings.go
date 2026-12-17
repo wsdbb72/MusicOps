@@ -27,15 +27,20 @@ func (a *App) loadOutboundProxySettings() (outboundProxySettings, bool, error) {
 }
 
 func (a *App) saveOutboundProxySettings(in outboundProxySettings) (outboundProxySettings, error) {
-	in.UpdatedNS = a.now().UnixNano()
-	encoded, err := json.Marshal(in)
-	if err != nil {
-		return outboundProxySettings{}, err
-	}
-	if err := a.casSaveJSON(outboundProxySettingsKey, encoded); err != nil {
-		return outboundProxySettings{}, err
-	}
-	return in, nil
+	var saved outboundProxySettings
+	err := a.updateJSONSetting(outboundProxySettingsKey, func(found bool, raw []byte) ([]byte, error) {
+		doc := outboundProxySettings{}
+		if found && len(raw) > 0 {
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				return nil, err
+			}
+		}
+		doc.URL = in.URL
+		doc.UpdatedNS = a.now().UnixNano()
+		saved = doc
+		return json.Marshal(doc)
+	})
+	return saved, err
 }
 
 // restoreOutboundProxy runs before the scheduler or any outbound client starts.

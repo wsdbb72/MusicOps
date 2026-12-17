@@ -89,16 +89,39 @@ func (a *App) loadLyricsSettings() (lyricsSettings, error) {
 	return out, nil
 }
 
+func decodeLyricsSettings(found bool, raw []byte) (lyricsSettings, error) {
+	out := defaultLyricsSettings()
+	if !found || len(raw) == 0 {
+		return out, nil
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return lyricsSettings{}, err
+	}
+	return out, nil
+}
+
+// updateLyricsSettings 在 CAS 重试中基于最新文档应用修改，避免并发保存覆盖字段。
+func (a *App) updateLyricsSettings(mutate func(*lyricsSettings) error) (lyricsSettings, error) {
+	var saved lyricsSettings
+	_, err := updateTypedSetting(a, lyricsSettingsKey, decodeLyricsSettings, func(v *lyricsSettings) error {
+		if err := mutate(v); err != nil {
+			return err
+		}
+		if err := validateLyricsSettings(*v); err != nil {
+			return settingsInvalid(err.Error())
+		}
+		v.UpdatedNS = a.now().UnixNano()
+		saved = *v
+		return nil
+	})
+	return saved, err
+}
+
 func (a *App) saveLyricsSettings(in lyricsSettings) (lyricsSettings, error) {
-	in.UpdatedNS = a.now().UnixNano()
-	encoded, err := json.Marshal(in)
-	if err != nil {
-		return lyricsSettings{}, err
-	}
-	if err := a.casSaveJSON(lyricsSettingsKey, encoded); err != nil {
-		return lyricsSettings{}, err
-	}
-	return in, nil
+	return a.updateLyricsSettings(func(cur *lyricsSettings) error {
+		*cur = in
+		return nil
+	})
 }
 
 // validateLyricsPath checks one lyrics service path the Python way.
@@ -245,8 +268,32 @@ func (a *App) saveLyrics(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	saved, err := a.saveLyricsSettings(next)
+	saved, err := a.updateLyricsSettings(func(cur *lyricsSettings) error {
+		if body.BaseURL != "" {
+			cur.BaseURL = strings.TrimSpace(body.BaseURL)
+		}
+		if body.LyricsPath != "" {
+			cur.LyricsPath = body.LyricsPath
+		}
+		if body.CandidatesPath != "" {
+			cur.CandidatesPath = body.CandidatesPath
+		}
+		if body.CoverPath != "" {
+			cur.CoverPath = body.CoverPath
+		}
+		if body.AuthHeader != "" {
+			cur.AuthHeader = body.AuthHeader
+		}
+		if body.WriteMode == "sidecar" || body.WriteMode == "embedded" {
+			cur.WriteMode = body.WriteMode
+		}
+		return nil
+	})
 	if err != nil {
+		if message, invalid := settingsValidationMessage(err); invalid {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": message})
+			return
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}

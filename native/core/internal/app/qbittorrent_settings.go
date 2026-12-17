@@ -58,16 +58,48 @@ func (a *App) loadQBittorrentSettings() (qbittorrentSettings, error) {
 	return out, nil
 }
 
+func decodeQBittorrentSettings(found bool, raw []byte) (qbittorrentSettings, error) {
+	var out qbittorrentSettings
+	if !found || len(raw) == 0 {
+		return out, nil
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return qbittorrentSettings{}, err
+	}
+	if out.Category == "" {
+		out.Category = qbittorrent.DefaultCategory
+	}
+	if out.Tags == "" {
+		out.Tags = qbittorrent.ProjectTag
+	}
+	return out, nil
+}
+
+// updateQBittorrentSettings 在 CAS 重试中基于最新文档应用修改。
+func (a *App) updateQBittorrentSettings(mutate func(*qbittorrentSettings) error) (qbittorrentSettings, error) {
+	var saved qbittorrentSettings
+	_, err := updateTypedSetting(a, qbittorrentSettingsKey, decodeQBittorrentSettings, func(v *qbittorrentSettings) error {
+		if err := mutate(v); err != nil {
+			return err
+		}
+		if v.Category == "" {
+			v.Category = qbittorrent.DefaultCategory
+		}
+		if v.Tags == "" {
+			v.Tags = qbittorrent.ProjectTag
+		}
+		v.UpdatedNS = a.now().UnixNano()
+		saved = *v
+		return nil
+	})
+	return saved, err
+}
+
 func (a *App) saveQBittorrentSettings(in qbittorrentSettings) (qbittorrentSettings, error) {
-	in.UpdatedNS = a.now().UnixNano()
-	encoded, err := json.Marshal(in)
-	if err != nil {
-		return qbittorrentSettings{}, err
-	}
-	if err := a.casSaveJSON(qbittorrentSettingsKey, encoded); err != nil {
-		return qbittorrentSettings{}, err
-	}
-	return in, nil
+	return a.updateQBittorrentSettings(func(cur *qbittorrentSettings) error {
+		*cur = in
+		return nil
+	})
 }
 
 // qbtLogin is the Vault JSON for a saved qBittorrent login.
@@ -232,8 +264,38 @@ func (a *App) saveQBittorrent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	saved, err := a.saveQBittorrentSettings(next)
+	saved, err := a.updateQBittorrentSettings(func(cur *qbittorrentSettings) error {
+		if body.BaseURL != "" {
+			origin, err := qbittorrent.ValidateBaseURL(body.BaseURL)
+			if err != nil {
+				return settingsInvalid("qBittorrent 地址无效")
+			}
+			cur.BaseURL = origin
+		}
+		if body.Category != "" {
+			cur.Category = strings.TrimSpace(body.Category)
+		}
+		if body.Tags != "" {
+			cur.Tags = strings.TrimSpace(body.Tags)
+		}
+		if cur.Category == "" {
+			cur.Category = qbittorrent.DefaultCategory
+		}
+		if cur.Tags == "" {
+			cur.Tags = qbittorrent.ProjectTag
+		}
+		for _, tag := range strings.Split(cur.Tags, ",") {
+			if strings.TrimSpace(tag) == "" {
+				return settingsInvalid("tags 不能含空项")
+			}
+		}
+		return nil
+	})
 	if err != nil {
+		if message, invalid := settingsValidationMessage(err); invalid {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": message})
+			return
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}

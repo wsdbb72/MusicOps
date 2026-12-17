@@ -1,10 +1,12 @@
 // Package pathcomponent validates one path component with cross-platform
-// Windows-safe rules so published library paths cannot collide or fail on
-// Windows (illegal characters, trailing dots/spaces, reserved device names).
+// rules: Windows uses strict portability rules (reserved device names, illegal
+// characters, trailing dots/spaces); POSIX only rejects genuinely dangerous
+// names so common titles such as "AC:DC" or "Why?" can still be published.
 package pathcomponent
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 )
@@ -19,19 +21,56 @@ var reservedWindowsNames = map[string]bool{
 	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
 }
 
-// ValidateComponent rejects empty/dot names, invalid UTF-8, trailing dot or
-// space, Windows-forbidden characters and reserved device names. The rules
-// mirror qbittorrent.validateComponent and are enforced on every platform to
-// keep libraries portable.
+// ValidateComponent validates a component for the current platform.
 func ValidateComponent(name string) error {
+	return ValidateComponentForOS(name, runtime.GOOS)
+}
+
+// ValidateRawComponent validates the caller-supplied raw spelling before
+// trimming. On Windows a trailing space is unsafe and must not be hidden by
+// trimming; POSIX trims and validates the trimmed name.
+func ValidateRawComponent(raw string) error {
+	return ValidateRawComponentForOS(raw, runtime.GOOS)
+}
+
+func ValidateRawComponentForOS(raw, goos string) error {
+	if IsWindows(goos) && (strings.HasSuffix(raw, " ") || strings.HasSuffix(raw, "\t")) {
+		return errUnsafe
+	}
+	return ValidateComponentForOS(strings.TrimSpace(raw), goos)
+}
+
+// IsWindows reports whether the target GOOS needs strict Windows file-name rules.
+func IsWindows(goos string) bool {
+	return strings.EqualFold(strings.TrimSpace(goos), "windows")
+}
+
+// ValidateComponentForOS validates one component for an explicit GOOS. Windows
+// rejects reserved device names, forbidden characters and trailing dots/spaces;
+// POSIX only rejects empty/dot names, "/", NUL, invalid UTF-8 and control NUL.
+func ValidateComponentForOS(name, goos string) error {
 	if !utf8.ValidString(name) {
 		return errUnsafe
 	}
-	if name == "" || name == "." || name == ".." ||
-		strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+	if name == "" || name == "." || name == ".." {
 		return errUnsafe
 	}
-	if strings.ContainsAny(name, `<>:"/\|?*`) {
+	if len(name) > 255 {
+		return errUnsafe
+	}
+	if strings.ContainsRune(name, 0) {
+		return errUnsafe
+	}
+	if strings.ContainsRune(name, '/') {
+		return errUnsafe
+	}
+	if !IsWindows(goos) {
+		return nil
+	}
+	if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+		return errUnsafe
+	}
+	if strings.ContainsAny(name, `<>:"\|?*`) {
 		return errUnsafe
 	}
 	for _, r := range name {

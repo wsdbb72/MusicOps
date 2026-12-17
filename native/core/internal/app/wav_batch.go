@@ -30,11 +30,10 @@ func defaultWAVSettings() wavSettings {
 
 func wavSettingsKey() []byte { return []byte("app/settings/wav") }
 
-func (a *App) loadWAVSettings() wavSettings {
-	var raw json.RawMessage
-	found, err := a.loadJSONSetting(wavSettingsKey(), &raw)
-	if err != nil || !found || len(raw) == 0 {
-		return defaultWAVSettings()
+func decodeWAVSettings(found bool, raw []byte) (wavSettings, error) {
+	settings := defaultWAVSettings()
+	if !found || len(raw) == 0 {
+		return settings, nil
 	}
 	var doc struct {
 		Auto      *bool  `json:"auto_convert_wav"`
@@ -42,9 +41,8 @@ func (a *App) loadWAVSettings() wavSettings {
 		UpdatedNS int64  `json:"updated_ns"`
 	}
 	if json.Unmarshal(raw, &doc) != nil {
-		return defaultWAVSettings()
+		return settings, nil
 	}
-	settings := defaultWAVSettings()
 	settings.UpdatedNS = doc.UpdatedNS
 	if doc.Auto != nil {
 		settings.Auto = *doc.Auto
@@ -53,7 +51,31 @@ func (a *App) loadWAVSettings() wavSettings {
 	case "keep", "recycle", "delete":
 		settings.Disposal = doc.Disposal
 	}
+	return settings, nil
+}
+
+func (a *App) loadWAVSettings() wavSettings {
+	var raw json.RawMessage
+	found, err := a.loadJSONSetting(wavSettingsKey(), &raw)
+	if err != nil || !found || len(raw) == 0 {
+		return defaultWAVSettings()
+	}
+	settings, _ := decodeWAVSettings(found, raw)
 	return settings
+}
+
+// updateWAVSettings 在 CAS 重试中重读最新文档后应用增量修改，避免并发保存丢字段。
+func (a *App) updateWAVSettings(mutate func(*wavSettings) error) (wavSettings, error) {
+	var saved wavSettings
+	_, err := updateTypedSetting(a, wavSettingsKey(), decodeWAVSettings, func(v *wavSettings) error {
+		if err := mutate(v); err != nil {
+			return err
+		}
+		v.UpdatedNS = a.now().UnixNano()
+		saved = *v
+		return nil
+	})
+	return saved, err
 }
 
 func (a *App) wavSettingsHandler(w http.ResponseWriter, r *http.Request) {
@@ -76,16 +98,16 @@ func (a *App) saveWAVSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "原 WAV 只能保留、回收或删除"})
 		return
 	}
-	saved := a.loadWAVSettings()
-	if body.Auto != nil {
-		saved.Auto = *body.Auto
-	}
-	if body.Disposal != "" {
-		saved.Disposal = body.Disposal
-	}
-	saved.UpdatedNS = a.now().UnixNano()
-	encoded, err := json.Marshal(saved)
-	if err != nil || a.casSaveJSON(wavSettingsKey(), encoded) != nil {
+	saved, err := a.updateWAVSettings(func(cur *wavSettings) error {
+		if body.Auto != nil {
+			cur.Auto = *body.Auto
+		}
+		if body.Disposal != "" {
+			cur.Disposal = body.Disposal
+		}
+		return nil
+	})
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}
@@ -203,10 +225,10 @@ func (a *App) transcodeBatch(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "原 WAV 只能保留、回收或删除", "downloaded": false})
 			return
 		}
-		current := a.loadWAVSettings()
-		current.Disposal = body.Disposal
-		encoded, err := json.Marshal(current)
-		if err != nil || a.casSaveJSON(wavSettingsKey(), encoded) != nil {
+		if _, err := a.updateWAVSettings(func(cur *wavSettings) error {
+			cur.Disposal = body.Disposal
+			return nil
+		}); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "原 WAV 的处理方式无效"})
 			return
 		}

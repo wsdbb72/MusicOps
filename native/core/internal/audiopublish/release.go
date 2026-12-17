@@ -15,7 +15,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
@@ -97,6 +99,10 @@ func Publish(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 	}
 	name := fmt.Sprintf("%02d %s.wav", input.Track, title)
 	dest := filepath.Join(folder, name)
+	// 同一目标路径串行化检查与落盘，并在支持硬链接的系统上用 link 做原子
+	// no-overwrite 占位，防止并发发布互相覆盖或覆盖已有文件（TOCTOU）。
+	unlockPath := lockPublishPath(dest)
+	defer unlockPath()
 	tempFile, err := os.CreateTemp(folder, ".musicops-"+input.RequestID+"-*.publish")
 	if err != nil {
 		return Result{}, err
@@ -117,7 +123,7 @@ func Publish(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 		_ = os.Remove(temp)
 		return Result{}, ErrConflict
 	}
-	if err := renameFileWithRetry(temp, dest); err != nil {
+	if err := claimTempNoOverwrite(temp, dest); err != nil {
 		_ = os.Remove(temp)
 		return Result{}, err
 	}
@@ -224,6 +230,63 @@ func RollbackUnrecorded(engine *dataengine.Engine, requestID, path, digest strin
 	return nil
 }
 
+// claimTempNoOverwrite 将已写完的临时文件放到目标路径且绝不覆盖已有文件：
+// 优先用 os.Link 的原子 EEXIST 语义；文件系统不支持硬链接时在路径锁下
+// 重新确认目标不存在再 rename。
+func claimTempNoOverwrite(temp, dest string) error {
+	if err := os.Link(temp, dest); err == nil {
+		_ = os.Remove(temp)
+		return nil
+	} else if errors.Is(err, os.ErrExist) || os.IsExist(err) {
+		return ErrConflict
+	}
+	if _, err := os.Stat(dest); err == nil {
+		return ErrConflict
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return renameFileWithRetry(temp, dest)
+}
+
+type publishPathLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	publishPathLocksMu sync.Mutex
+	publishPathLocks   = map[string]*publishPathLockEntry{}
+)
+
+// lockPublishPath 对同一目标路径串行化发布检查、文件落盘与记录提交。
+func lockPublishPath(path string) func() {
+	key := filepath.Clean(path)
+	if abs, err := filepath.Abs(key); err == nil {
+		key = filepath.Clean(abs)
+	}
+	if runtime.GOOS == "windows" {
+		key = strings.ToLower(key)
+	}
+	publishPathLocksMu.Lock()
+	entry := publishPathLocks[key]
+	if entry == nil {
+		entry = &publishPathLockEntry{}
+		publishPathLocks[key] = entry
+	}
+	entry.refs++
+	publishPathLocksMu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		publishPathLocksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 && publishPathLocks[key] == entry {
+			delete(publishPathLocks, key)
+		}
+		publishPathLocksMu.Unlock()
+	}
+}
+
 var renameFile = os.Rename
 
 func renameFileWithRetry(oldPath, newPath string) error {
@@ -314,11 +377,11 @@ func loopback(raw string) (*url.URL, error) {
 func cleanNames(artist, album, title string) (string, string, string, error) {
 	out := []string{}
 	for _, raw := range []string{artist, album, title} {
-		if strings.HasSuffix(raw, " ") || strings.HasSuffix(raw, "\t") {
+		if err := pathcomponent.ValidateRawComponent(raw); err != nil {
 			return "", "", "", dataengine.ErrInvalidRequest
 		}
 		value := strings.TrimSpace(raw)
-		if len(value) > 80 || pathcomponent.ValidateComponent(value) != nil {
+		if len(value) > 80 {
 			return "", "", "", dataengine.ErrInvalidRequest
 		}
 		out = append(out, value)

@@ -170,17 +170,38 @@ func (a *App) loadLibrarySettings() (librarySettings, error) {
 	return out, nil
 }
 
+func decodeLibrarySettings(found bool, raw []byte) (librarySettings, error) {
+	var out librarySettings
+	if found && len(raw) > 0 {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return librarySettings{}, err
+		}
+	}
+	return out, nil
+}
+
+// updateLibrarySettings 在 CAS 重试中基于最新文档应用修改。
+func (a *App) updateLibrarySettings(mutate func(*librarySettings) error) (librarySettings, error) {
+	var saved librarySettings
+	_, err := updateTypedSetting(a, librarySettingsKey, decodeLibrarySettings, func(v *librarySettings) error {
+		if err := mutate(v); err != nil {
+			return err
+		}
+		v.UpdatedNS = a.now().UnixNano()
+		saved = *v
+		return nil
+	})
+	if err == nil {
+		a.setCachedLibraryConfig(saved)
+	}
+	return saved, err
+}
+
 func (a *App) saveLibrarySettings(in librarySettings) (librarySettings, error) {
-	in.UpdatedNS = a.now().UnixNano()
-	encoded, err := json.Marshal(in)
-	if err != nil {
-		return librarySettings{}, err
-	}
-	if err := a.casSaveJSON(librarySettingsKey, encoded); err != nil {
-		return librarySettings{}, err
-	}
-	a.setCachedLibraryConfig(in)
-	return in, nil
+	return a.updateLibrarySettings(func(cur *librarySettings) error {
+		*cur = in
+		return nil
+	})
 }
 
 // resolveExisting resolves the longest existing ancestor of path with
@@ -341,8 +362,54 @@ func (a *App) saveLibrary(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	saved, err := a.saveLibrarySettings(next)
+	saved, err := a.updateLibrarySettings(func(cur *librarySettings) error {
+		if body.LibraryDir != nil {
+			dir := strings.TrimSpace(*body.LibraryDir)
+			if dir == "" {
+				cur.LibraryDir = ""
+			} else {
+				if !filepath.IsAbs(dir) {
+					return settingsInvalid("音乐库目录须为绝对路径")
+				}
+				if err := a.validateLibraryDir(dir); err != nil {
+					return settingsInvalid(err.Error())
+				}
+				cur.LibraryDir = filepath.Clean(dir)
+			}
+		}
+		if body.WorkDir != nil {
+			work := strings.TrimSpace(*body.WorkDir)
+			if work == "" {
+				cur.WorkDir = ""
+			} else {
+				if !filepath.IsAbs(work) {
+					return settingsInvalid("临时目录须为绝对路径")
+				}
+				cleaned := filepath.Clean(work)
+				if cleaned == filepath.VolumeName(cleaned)+string(filepath.Separator) {
+					return settingsInvalid("临时目录不能是磁盘根目录")
+				}
+				cur.WorkDir = cleaned
+			}
+		}
+		if cur.WorkDir != "" {
+			effectiveLibrary := cur.LibraryDir
+			if effectiveLibrary == "" {
+				effectiveLibrary = a.defaultLibraryDir()
+			}
+			resolvedWork := resolveExisting(filepath.Clean(cur.WorkDir))
+			resolvedLibrary := resolveExisting(filepath.Clean(effectiveLibrary))
+			if resolvedWork == resolvedLibrary || insideDir(resolvedLibrary, resolvedWork) || insideDir(resolvedWork, resolvedLibrary) {
+				return settingsInvalid("临时目录不能与音乐库重叠")
+			}
+		}
+		return nil
+	})
 	if err != nil {
+		if message, invalid := settingsValidationMessage(err); invalid {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": message})
+			return
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}
@@ -395,16 +462,35 @@ func (a *App) loadServerSettings() (serverSettings, error) {
 	return out, nil
 }
 
+func decodeServerSettings(found bool, raw []byte) (serverSettings, error) {
+	var out serverSettings
+	if found && len(raw) > 0 {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return serverSettings{}, err
+		}
+	}
+	return out, nil
+}
+
+// updateServerSettings 在 CAS 重试中基于最新文档应用修改。
+func (a *App) updateServerSettings(mutate func(*serverSettings) error) (serverSettings, error) {
+	var saved serverSettings
+	_, err := updateTypedSetting(a, serverSettingsKey, decodeServerSettings, func(v *serverSettings) error {
+		if err := mutate(v); err != nil {
+			return err
+		}
+		v.UpdatedNS = a.now().UnixNano()
+		saved = *v
+		return nil
+	})
+	return saved, err
+}
+
 func (a *App) saveServerSettings(in serverSettings) (serverSettings, error) {
-	in.UpdatedNS = a.now().UnixNano()
-	encoded, err := json.Marshal(in)
-	if err != nil {
-		return serverSettings{}, err
-	}
-	if err := a.casSaveJSON(serverSettingsKey, encoded); err != nil {
-		return serverSettings{}, err
-	}
-	return in, nil
+	return a.updateServerSettings(func(cur *serverSettings) error {
+		*cur = in
+		return nil
+	})
 }
 
 // plexTokenSaved reports whether a Plex token is stored for the saved Plex
@@ -528,7 +614,24 @@ func (a *App) savePlex(w http.ResponseWriter, r *http.Request) {
 		}
 		plexSecretUpdated = true
 	}
-	saved, err := a.saveServerSettings(next)
+	saved, err := a.updateServerSettings(func(cur *serverSettings) error {
+		if body.Enabled != nil {
+			cur.Plex.Enabled = *body.Enabled
+		}
+		if body.URL != "" {
+			if err := musicservers.ValidatePlexURL(body.URL); err != nil {
+				return settingsInvalid("Plex 地址无效：" + err.Error())
+			}
+			cur.Plex.URL = strings.TrimSpace(body.URL)
+		}
+		if body.SectionID != "" {
+			if !plexSectionIDPattern.MatchString(body.SectionID) {
+				return settingsInvalid("Plex 音乐库 ID 须为 1-12 位数字，可先测试读取音乐库列表")
+			}
+			cur.Plex.SectionID = body.SectionID
+		}
+		return nil
+	})
 	if err != nil {
 		if plexSecretUpdated {
 			if prevPlexFound {
@@ -536,6 +639,10 @@ func (a *App) savePlex(w http.ResponseWriter, r *http.Request) {
 			} else {
 				_, _ = a.vault.Delete(plexRef)
 			}
+		}
+		if message, invalid := settingsValidationMessage(err); invalid {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": message})
+			return
 		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
@@ -657,7 +764,21 @@ func (a *App) saveNavidrome(w http.ResponseWriter, r *http.Request) {
 		}
 		navSecretUpdated = true
 	}
-	saved, err := a.saveServerSettings(next)
+	saved, err := a.updateServerSettings(func(cur *serverSettings) error {
+		if body.Enabled != nil {
+			cur.Navidrome.Enabled = *body.Enabled
+		}
+		if body.URL != "" {
+			if err := musicservers.ValidateNavidromeURL(body.URL); err != nil {
+				return settingsInvalid("Navidrome 地址无效：" + err.Error())
+			}
+			cur.Navidrome.URL = strings.TrimSpace(body.URL)
+		}
+		if body.Username != "" {
+			cur.Navidrome.Username = strings.TrimSpace(body.Username)
+		}
+		return nil
+	})
 	if err != nil {
 		if navSecretUpdated {
 			if prevNavFound {
@@ -665,6 +786,10 @@ func (a *App) saveNavidrome(w http.ResponseWriter, r *http.Request) {
 			} else {
 				_, _ = a.vault.Delete(navRef)
 			}
+		}
+		if message, invalid := settingsValidationMessage(err); invalid {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": message})
+			return
 		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return

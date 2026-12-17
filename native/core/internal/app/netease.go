@@ -305,6 +305,19 @@ func (a *App) neteaseSearchSong(ctx context.Context, plan SearchPlan) (*neteaseS
 		if wantTitle != "" && foldTagText(item.Name) != wantTitle {
 			continue
 		}
+		// Reject recording-version or language variants whether the qualifier is
+		// on the track title or only on the release/album name. Single-track
+		// searches have no expected album, so the requested title is the anchor.
+		expectedVersionText := strings.TrimSpace(firstNonEmpty(plan.PlaylistTrack, plan.ExpectedTitle))
+		if plan.PlaylistTrack != "" {
+			if album := strings.TrimSpace(plan.ExpectedTitle); album != "" && normalizeKey(album) != normalizeKey(expectedVersionText) {
+				expectedVersionText += " " + album
+			}
+		}
+		if streamVersionConflict(firstNonEmpty(plan.PlaylistTrack, plan.ExpectedTitle), item.Name) ||
+			streamAlbumVersionConflict(expectedVersionText, item.Album.Name) {
+			continue
+		}
 		artists := make([]string, 0, len(item.Artists))
 		for _, artist := range item.Artists {
 			if name := strings.TrimSpace(artist.Name); name != "" {

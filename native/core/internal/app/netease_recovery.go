@@ -365,7 +365,7 @@ func stripNeteaseTitleQualifiers(title string) string {
 
 func neteaseTitleVersionTokens(title string) map[string]struct{} {
 	tokens := map[string]struct{}{}
-	for _, token := range songversion.Tokens(foldTagText(title)) {
+	for _, token := range songversion.Tokens(foldPlaylistMatchText(title)) {
 		tokens[token] = struct{}{}
 	}
 	return tokens

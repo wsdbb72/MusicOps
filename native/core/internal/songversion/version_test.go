@@ -15,6 +15,8 @@ func TestTokensAvoidsSubstringFalsePositives(t *testing.T) {
 		"Song - TV Ver.-":   {"tv"},
 		"Song (Remix Edit)": {"edit", "remix"},
 		"Alive (Live)":      {"live"},
+		"DJ Got Us Fallin' In Love": nil,
+		"Alive (DJ版)": {"remix"},
 	}
 	for input, want := range cases {
 		if got := Tokens(input); !reflect.DeepEqual(got, want) {
@@ -105,10 +107,15 @@ func TestLanguageTokensRecognizeShortQualifiers(t *testing.T) {
 	cases := map[string]string{
 		"歌曲（粤语）":             "lang-yue",
 		"歌曲（国语）":             "lang-zh",
+		"歌曲（普通话版）":           "lang-zh",
 		"歌曲（日语）":             "lang-ja",
 		"歌曲（韩语）":             "lang-ko",
+		"歌曲（台语版）":            "lang-minnan",
 		"歌曲（英文）":             "lang-en",
 		"歌曲 Cantonese Cover": "lang-yue",
+		"歌曲 (DJ版)":           "remix",
+		"歌曲 (DJ Mix)":         "remix",
+		"歌曲 (TVsize)":         "tv",
 	}
 	for input, want := range cases {
 		tokens := Tokens(input)

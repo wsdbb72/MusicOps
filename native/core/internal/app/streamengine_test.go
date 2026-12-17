@@ -320,6 +320,30 @@ func TestStreamSearchRanksClosestDurationCandidate(t *testing.T) {
 	}
 }
 
+func TestStreamSearchPrefersTrackQueryForSubscriptionPlan(t *testing.T) {
+	var queries []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.Query().Get("q"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"songs":[{"id":"right","source":"qq","name":"Song","artist":"Artist","album":"Album","duration":200}]}`))
+	}))
+	defer server.Close()
+	subscriptionPlan := SearchPlan{
+		Scene: "playlist", Query: "Album", ExpectedTitle: "Album", ExpectedArtist: "Artist",
+		PlaylistTrack: "Song", ExpectedDuration: 200,
+	}
+	song, _, err := (&App{}).streamSearch(t.Context(), server.URL, "qq", subscriptionPlan, "")
+	if err != nil || song == nil || song.ID != "right" {
+		t.Fatalf("song=%+v err=%v", song, err)
+	}
+	if len(queries) != 1 || queries[0] != "Artist Song" {
+		t.Fatalf("engine search query = %v, want Artist Song", queries)
+	}
+	if got := streamSearchQuery(SearchPlan{Query: "Artist Song", ExpectedArtist: "Artist", PlaylistTrack: "Song"}); got != "Artist Song" {
+		t.Fatalf("existing track query changed to %q", got)
+	}
+}
+
 func TestStreamEngineTriesNextCandidateWhenFirstDownloadIsInvalid(t *testing.T) {
 	audio := oneSecondFLAC(t, "Artist", "Example & Test")
 	downloads := []string{}
@@ -482,6 +506,39 @@ func TestStreamCandidateScoreRejectsCantoneseCoverOfNightDancer(t *testing.T) {
 	other := streamSong{ID: "other", Source: "qq", Name: "Hello World", Artist: "imase", Album: "Album", Duration: 210}
 	if _, ok := streamCandidateScore(SearchPlan{ExpectedTitle: "Hello", ExpectedArtist: "imase", ExpectedDuration: 210}, other); ok {
 		t.Fatal("longer unrelated title matched by substring")
+	}
+}
+
+func TestStreamCandidateScorePlaylistRejectsVersionAndUsesLegacyTitle(t *testing.T) {
+	plan := SearchPlan{ExpectedTitle: "Album", ExpectedArtist: "Artist", PlaylistTrack: "Song", ExpectedDuration: 200}
+	good := streamSong{ID: "good", Source: "qq", Name: "Song", Artist: "Artist", Album: "Album", Duration: 200}
+	if _, ok := streamCandidateScore(plan, good); !ok {
+		t.Fatal("plain playlist track was rejected")
+	}
+	for _, variant := range []streamSong{
+		{ID: "live", Source: "qq", Name: "Song (Live)", Artist: "Artist", Album: "Album", Duration: 200},
+		{ID: "cantonese-title", Source: "qq", Name: "Song (粤语版)", Artist: "Artist", Album: "Album", Duration: 200},
+		{ID: "cantonese-album", Source: "qq", Name: "Song", Artist: "Artist", Album: "Album (Cantonese Version)", Duration: 200},
+		{ID: "mandarin-album", Source: "qq", Name: "Song", Artist: "Artist", Album: "Album (普通话版)", Duration: 200},
+	} {
+		if _, ok := streamCandidateScore(plan, variant); ok {
+			t.Fatalf("versioned playlist candidate %s was accepted", variant.ID)
+		}
+	}
+	// Legacy jobs stored the track title only inside Identity.Payload while
+	// ExpectedTitle carried the album name. The playlist branch must use that
+	// recovered title instead of comparing the album against the track name.
+	legacy := SearchPlan{
+		ExpectedTitle: "Album", ExpectedArtist: "Artist", ExpectedDuration: 200,
+		Identity: Identity{Payload: `{"title":"Song"}`},
+	}
+	if _, ok := streamCandidateScore(legacy, good); !ok {
+		t.Fatal("legacy playlist track title from identity payload was not used")
+	}
+	legacyCover := good
+	legacyCover.Album = "Album (粤语版)"
+	if _, ok := streamCandidateScore(legacy, legacyCover); ok {
+		t.Fatal("legacy playlist accepted a Cantonese album")
 	}
 }
 

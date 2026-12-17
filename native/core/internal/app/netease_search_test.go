@@ -147,3 +147,25 @@ func TestNeteaseSearchWithoutPlaylistTrackRanksByExpectedDuration(t *testing.T) 
 		t.Fatalf("expected duration-ranked match id=2, got song=%+v err=%v", song, err)
 	}
 }
+
+func TestNeteaseSearchWithoutPlaylistTrackRejectsVersionedAlbum(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	saveNeteaseTestCookie(t, application)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":200,"result":{"songs":[
+			{"id":1,"name":"Song","duration":200000,"album":{"id":1,"name":"Album (Live)"},"artists":[{"name":"Artist"}]},
+			{"id":2,"name":"Song","duration":200000,"album":{"id":2,"name":"Album (粤语版)"},"artists":[{"name":"Artist"}]},
+			{"id":3,"name":"Song","duration":200000,"album":{"id":3,"name":"Album"},"artists":[{"name":"Artist"}]}
+		]}}`))
+	}))
+	defer server.Close()
+	application.neteaseBases = map[string]string{"api": server.URL}
+	song, err := application.neteaseSearchSong(context.Background(), SearchPlan{
+		ExpectedTitle: "Song", ExpectedArtist: "Artist",
+	})
+	if err != nil || song == nil || song.ID != 3 {
+		t.Fatalf("versioned album must be rejected, got song=%+v err=%v", song, err)
+	}
+}

@@ -23,7 +23,7 @@ type tokenPattern struct {
 
 var patterns = []tokenPattern{
 	{"live", regexp.MustCompile(`(?i)\blive\b|现场|現場|演唱会|演唱會`)},
-	{"remix", regexp.MustCompile(`(?i)\bremix(?:ed|es)?\b|\bmix\b|混音`)},
+	{"remix", regexp.MustCompile(`(?i)\bremix(?:ed|es)?\b|\bmix\b|混音|dj版|\bdj\s*(?:mix|remix|version)\b`)},
 	{"instrumental", regexp.MustCompile(`(?i)\binstrumental\b|\boff[- ]?vocal\b|伴奏|纯音乐|純音樂|无人声|無人聲`)},
 	{"karaoke", regexp.MustCompile(`(?i)\bkaraoke\b|卡拉\s*ok|卡拉\s*OK|卡拉OK`)},
 	{"acoustic", regexp.MustCompile(`(?i)\bacoustic\b|\bunplugged\b|不插电|不插電`)},
@@ -37,18 +37,19 @@ var patterns = []tokenPattern{
 	{"radioedit", regexp.MustCompile(`(?i)\bradio\s*(?:edit|version|mix)\b|电台版|電台版`)},
 	{"edit", regexp.MustCompile(`(?i)\bedit\b`)},
 	{"remaster", regexp.MustCompile(`(?i)\bremaster(?:ed)?\b|重制|重製`)},
-	{"tv", regexp.MustCompile(`(?i)\btv\b|电视版|電視版`)},
+	{"tv", regexp.MustCompile(`(?i)\btv\b|\btvsize\b|电视版|電視版`)},
 	{"anime", regexp.MustCompile(`(?i)\banime\b|动画版|動畫版|动漫版|動漫版`)},
 	{"game", regexp.MustCompile(`(?i)\bgame\b|游戏版|遊戲版`)},
 	{"piano", regexp.MustCompile(`(?i)\bpiano\b|钢琴版|鋼琴版|钢琴曲|鋼琴曲`)},
 	{"guitar", regexp.MustCompile(`(?i)\bguitar\b|吉他版`)},
 	{"short", regexp.MustCompile(`(?i)\bshort\b|短版|片段`)},
 	{"ringtone", regexp.MustCompile(`(?i)\bringtone\b|铃声|鈴聲`)},
-	{"lang-en", regexp.MustCompile(`(?i)\benglish\b|英文版?|英语版?|英語版?`)},
-	{"lang-zh", regexp.MustCompile(`(?i)\bmandarin\b|\bchinese\b|中文版?|国语版?|國語版?|华语版?|華語版?`)},
-	{"lang-yue", regexp.MustCompile(`(?i)\bcantonese\b|粤语版?|粵語版?`)},
+	{"lang-en", regexp.MustCompile(`(?i)\benglish\b|\beng\s*(?:version|ver)\b|英文版?|英语版?|英語版?`)},
+	{"lang-zh", regexp.MustCompile(`(?i)\bmandarin\b|\bchinese\b|中文版?|国语版?|國語版?|普通话版?|普通話版?|汉语版?|漢語版?|华语版?|華語版?`)},
+	{"lang-yue", regexp.MustCompile(`(?i)\bcantonese\b|粤语版?|粵語版?|广东话版?|廣東話版?`)},
 	{"lang-ja", regexp.MustCompile(`(?i)\bjapanese\b|日语版?|日語版?|日文版?|日本語`)},
 	{"lang-ko", regexp.MustCompile(`(?i)\bkorean\b|韩语版?|韓語版?|韩文版?|韓文版?`)},
+	{"lang-minnan", regexp.MustCompile(`(?i)闽南语版?|閩南語版?|台语版?|臺語版?|台湾话|台灣話|客家话版?|客家話版?`)},
 }
 
 var speedMultiplier = regexp.MustCompile(`(?i)\b(\d+(?:\.\d+)?)\s*x\b`)
@@ -121,7 +122,7 @@ var albumQualifierTokens = map[string]struct{}{
 	"live": {}, "remix": {}, "instrumental": {}, "karaoke": {}, "acoustic": {},
 	"cover": {}, "demo": {}, "spedup": {}, "slowed": {}, "pitch": {},
 	"nightcore": {}, "ringtone": {}, "lang-en": {}, "lang-zh": {},
-	"lang-yue": {}, "lang-ja": {}, "lang-ko": {},
+	"lang-yue": {}, "lang-ja": {}, "lang-ko": {}, "lang-minnan": {},
 }
 
 // AlbumConflict reports whether a candidate album carries a recording-version

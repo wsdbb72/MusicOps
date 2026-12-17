@@ -1,3 +1,10 @@
+MusicOps 1.0.98
+
+- **语言与版本限定词补全**（`internal/songversion`）：补充 `普通话/汉语/广东话/台语/闽南语/客家话`、`DJ 版 / DJ Mix`、`TVsize` 等版本词，并纳入专辑版本冲突判定；保留 `DJ Got Us Fallin' In Love` 等正常歌名不误判。
+- **流媒体选源版本校验加固**（`internal/app/streamengine.go`）：歌单候选显式复核标题版本冲突（保留 Gelato 兔子舞 remix 别名）；修复仅存在旧 `Identity.Payload` 曲目名时误用专辑名比对标题的问题；订阅单曲的引擎检索优先使用“艺人 + 曲名”，减少仅按专辑名检回其他版本/合辑的情况。
+- **网易云单曲检索专辑版本过滤**（`internal/app/netease.go`）：无 `PlaylistTrack` 的单曲检索也拒绝专辑带 `Live/粤语版/普通话版` 等额外版本限定词的候选；标题版本词归一化与流媒体选源共用 `foldPlaylistMatchText`（`internal/app/netease_recovery.go`）。
+- **回归测试**：新增语言/版本词、歌单标题与专辑版本拒绝、旧版歌单身份标题恢复、订阅检索词、网易云单曲专辑版本过滤等测试。
+
 MusicOps 1.0.97
 
 - **移除未使用的 DSP/OPRA 模块**：服务器对音乐播放与音效无消费方，删除 `internal/media/dsp/`（含内嵌约 1 MB OPRA 数据与 6 个 `/v1/media/dsp/opra/*` 接口），缩减二进制体积；仅被 DSD 测试生成器引用的 `sdm` 迁移至 `playback/dsdio/sdm`。

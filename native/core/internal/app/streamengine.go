@@ -430,10 +430,33 @@ func (a *App) streamSearch(ctx context.Context, base, service string, plan Searc
 // direct fallback may reject the first download after inspecting its bytes, so
 // callers need the remaining candidates instead of treating the first search
 // hit as the only possible recording.
-func (a *App) streamSearchCandidates(ctx context.Context, base, service string, plan SearchPlan, token string) ([]streamSong, string, error) {
+func streamSearchQuery(plan SearchPlan) string {
+	track := strings.TrimSpace(neteasePlaylistTitle(plan))
 	query := strings.TrimSpace(plan.Query)
+	if track != "" {
+		queryFold := normalizeKey(query)
+		trackFold := normalizeKey(track)
+		// Subscription plans may carry only the album name in Query. Prefer the
+		// specific track query so the engine does not return other versions from
+		// a compilation or an unrelated album with the same name.
+		if queryFold == "" || (trackFold != "" && !strings.Contains(queryFold, trackFold)) {
+			if artist := strings.TrimSpace(plan.ExpectedArtist); artist != "" {
+				return artist + " " + track
+			}
+			return track
+		}
+		return query
+	}
+	if query != "" {
+		return query
+	}
+	return strings.TrimSpace(plan.ExpectedArtist + " " + plan.ExpectedTitle)
+}
+
+func (a *App) streamSearchCandidates(ctx context.Context, base, service string, plan SearchPlan, token string) ([]streamSong, string, error) {
+	query := streamSearchQuery(plan)
 	if query == "" {
-		query = strings.TrimSpace(plan.ExpectedArtist + " " + plan.ExpectedTitle)
+		return nil, downloadpolicy.ClassNoResult, nil
 	}
 	endpoint, err := url.Parse(base + "/search")
 	if err != nil {
@@ -721,13 +744,20 @@ func streamPlaylistCardMatches(plan SearchPlan, song streamSong) bool {
 	if !streamArtistIdentityMatches(plan.ExpectedArtist, song.Artist) || !streamTitleIdentityMatches(plan, song) {
 		return false
 	}
-	if streamAlbumVersionConflict(streamExpectedVersionText(plan, plan.PlaylistTrack), song.Album) {
+	trackTitle := strings.TrimSpace(plan.PlaylistTrack)
+	if trackTitle == "" {
+		trackTitle = strings.TrimSpace(neteasePlaylistTitle(plan))
+	}
+	if trackTitle != "" && !streamGelatoRemixAlias(plan, song) && streamVersionConflict(trackTitle, song.Name) {
+		return false
+	}
+	if streamAlbumVersionConflict(streamExpectedVersionText(plan, trackTitle), song.Album) {
 		return false
 	}
 	return plan.ExpectedDuration <= 0 || song.Duration <= 0 || absInt(song.Duration-plan.ExpectedDuration) <= 3
 }
 func streamTitleIdentityMatches(plan SearchPlan, song streamSong) bool {
-	expected := strings.TrimSpace(plan.PlaylistTrack)
+	expected := strings.TrimSpace(neteasePlaylistTitle(plan))
 	if expected == "" {
 		expected = strings.TrimSpace(plan.ExpectedTitle)
 	}

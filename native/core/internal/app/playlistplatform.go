@@ -284,7 +284,7 @@ func (a *App) loadPlaylistSources() (map[string]playlistSourceEntry, bool, error
 	if dirty {
 		_ = a.casMutateJSON([]byte("app/settings/playlist-sources"), func(found bool, rawBytes []byte) ([]byte, error) {
 			if !found || len(rawBytes) == 0 {
-				return rawBytes, nil
+				return nil, nil
 			}
 			var latest map[string]json.RawMessage
 			if err := json.Unmarshal(rawBytes, &latest); err != nil {
@@ -563,6 +563,7 @@ func (a *App) startPlaylistJob(slug string, remote remotePlaylist, mode string) 
 }
 
 func (a *App) rememberRemoteSubscription(slug string, remote remotePlaylist) error {
+	slug = normalizeSubscriptionPlaylistID(slug)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	rows, err := a.loadSubscriptions()

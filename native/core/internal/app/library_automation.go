@@ -169,7 +169,8 @@ func (a *App) invalidateLibraryAutomationScanEntries(paths ...string) {
 	currentRoot := filepath.Clean(a.libraryDir())
 	_ = a.updateJSONSetting(libraryAutomationScanKey, func(found bool, raw []byte) ([]byte, error) {
 		if !found || len(raw) == 0 {
-			return raw, nil
+			// 没有可失效的扫描缓存文档：返回空让 updateJSONSetting 跳过写入。
+			return nil, nil
 		}
 		var doc libraryAutomationScanDocument
 		if err := json.Unmarshal(raw, &doc); err != nil || doc.Files == nil {

@@ -592,20 +592,33 @@ func (a *App) nextSecretGenerationLocked(key string) uint64 {
 		// 先清理已没有对应凭据的旧版本号；全局递增版本号保证清理后重新写入
 		// 不会复用旧版本，因此不会破坏失败回滚的 CAS 判定。
 		for k := range a.secretGen {
+			if k == key {
+				// 当前 key 的凭据由调用方在返回后写入，不能在这里当作无活跃凭据清理。
+				continue
+			}
 			if _, active := a.secrets[k]; !active {
 				delete(a.secretGen, k)
 			}
 		}
-		if len(a.secretGen) > maxSecretGenerations {
-			for k := range a.secretGen {
+		// 仍然超出上限时按最旧版本淘汰，并且必须连同凭据一起清理：
+		// 只删 secretGen 会让 forgetSearchVersions 的版本判定失效，使旧 Cookie
+		// 在失败回滚时永远留在内存里。
+		for len(a.secretGen) > maxSecretGenerations {
+			victim := ""
+			var oldest uint64
+			for k, g := range a.secretGen {
 				if k == key {
 					continue
 				}
-				delete(a.secretGen, k)
-				if len(a.secretGen) <= maxSecretGenerations {
-					break
+				if victim == "" || g < oldest {
+					victim, oldest = k, g
 				}
 			}
+			if victim == "" {
+				break
+			}
+			delete(a.secretGen, victim)
+			delete(a.secrets, victim)
 		}
 	}
 	return gen

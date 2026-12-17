@@ -82,12 +82,6 @@ func Open(directory string) (*Engine, error) {
 				other++
 			}
 		}
-		if hasInitMarker {
-			data, err := os.ReadFile(filepath.Join(directory, initMarkerFile))
-			if err != nil || !bytes.Equal(data, []byte(initMarker)) {
-				return nil, ErrForeignDirectory
-			}
-		}
 		if hasOwner {
 			data, err := os.ReadFile(filepath.Join(directory, ownerFile))
 			if err != nil || !bytes.Equal(data, []byte(owner)) {
@@ -96,13 +90,20 @@ func Open(directory string) (*Engine, error) {
 			for _, entry := range temps {
 				_ = os.Remove(filepath.Join(directory, entry.Name()))
 			}
-			// owner 已落盘但初始化标记尚未删除：说明在清理标记前崩溃，现在补删即可。
+			// owner 已落盘后，初始化标记无论完整还是半截都只是上次初始化残留，直接清理。
 			if hasInitMarker {
 				_ = os.Remove(filepath.Join(directory, initMarkerFile))
 			}
-		} else if hasInitMarker && other == 0 {
-			// 上次初始化在写 owner 前崩溃，只留下本程序的初始化标记和/或自身临时文件。
-			// 这里可以安全清理并重试；没有标记的外来临时文件目录仍拒绝接管。
+		} else if hasInitMarker {
+			data, err := os.ReadFile(filepath.Join(directory, initMarkerFile))
+			// 完整标记或空/半截前缀（上次写标记时中断）且目录里只有标记/自身临时文件时
+			// 可以安全恢复；其它内容或无标记的目录仍按外来目录拒绝。
+			if err != nil || (!bytes.Equal(data, []byte(initMarker)) && !bytes.HasPrefix([]byte(initMarker), data)) {
+				return nil, ErrForeignDirectory
+			}
+			if other != 0 {
+				return nil, ErrForeignDirectory
+			}
 			for _, entry := range temps {
 				_ = os.Remove(filepath.Join(directory, entry.Name()))
 			}
@@ -162,29 +163,43 @@ func isOwnEngineTemp(entry os.DirEntry) bool {
 	return strings.HasPrefix(name, ".musicops-engine-") && strings.HasSuffix(name, ".tmp")
 }
 
-func writeInitMarker(directory string) error {
-	file, err := os.OpenFile(filepath.Join(directory, initMarkerFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	if _, err := file.Write([]byte(initMarker)); err != nil {
-		_ = file.Close()
-		_ = os.Remove(filepath.Join(directory, initMarkerFile))
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		_ = os.Remove(filepath.Join(directory, initMarkerFile))
-		return err
-	}
-	if err := file.Close(); err != nil {
-		_ = os.Remove(filepath.Join(directory, initMarkerFile))
-		return err
-	}
-	if dir, openErr := os.Open(directory); openErr == nil {
+func syncDirectory(directory string) {
+	if dir, err := os.Open(directory); err == nil {
 		_ = dir.Sync()
 		_ = dir.Close()
 	}
+}
+
+func writeInitMarker(directory string) error {
+	// 与 owner 一样先写临时文件、Sync 后再原子重命名，避免写到一半中断留下
+	// 空/半截的初始化标记。
+	file, err := os.CreateTemp(directory, ".musicops-engine-*.tmp")
+	if err != nil {
+		return err
+	}
+	tempPath := file.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tempPath)
+		}
+	}()
+	if _, err = file.Write([]byte(initMarker)); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err = file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err = file.Close(); err != nil {
+		return err
+	}
+	if err = os.Rename(tempPath, filepath.Join(directory, initMarkerFile)); err != nil {
+		return err
+	}
+	cleanup = false
+	syncDirectory(directory)
 	return nil
 }
 
@@ -217,10 +232,7 @@ func writeOwner(directory string) error {
 	}
 	cleanup = false
 	// 目录项本身也需要落盘，否则掉电后仍可能只看到临时文件或看不到 owner。
-	if dir, openErr := os.Open(directory); openErr == nil {
-		_ = dir.Sync()
-		_ = dir.Close()
-	}
+	syncDirectory(directory)
 	return nil
 }
 

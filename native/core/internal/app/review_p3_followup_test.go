@@ -43,3 +43,24 @@ func TestCleanFolderComponentMapsDELControlCharacter(t *testing.T) {
 		t.Fatalf("cleanFolderComponent(DEL) = %q, want %q", got, "Song_Name")
 	}
 }
+
+func TestLyricsSaveUnchangedAddressStillReportsMigratedLegacyAuth(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	settings := defaultLyricsSettings()
+	settings.BaseURL = "http://127.0.0.1:28884"
+	if _, err := application.saveLyricsSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := application.vault.Set(lyricsAuthRef, "legacy-secret", "127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	rec := postCode(t, application, "/v1/settings/lyrics", map[string]any{"lyrics_path": "/lyrics"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save unchanged lyrics settings: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	view := decodeBody(t, rec)["lyrics"].(map[string]any)
+	if view["auth_saved"] != true {
+		t.Fatalf("unchanged-address save should still report migrated legacy auth: %v", view)
+	}
+}

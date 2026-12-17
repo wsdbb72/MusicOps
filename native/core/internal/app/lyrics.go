@@ -414,7 +414,10 @@ func (a *App) saveLyrics(w http.ResponseWriter, r *http.Request) {
 		// 避免后续换端口时旧凭据被迁移到新地址继续发送。
 		_, _ = a.vault.Delete(lyricsAuthRef)
 	}
-	authSaved, revision := a.lyricsAuthSavedLocked(saved, false)
+	// 只有本次保存刚改址或写入了新鉴权值时，旧 host-only 记录才必须被清理且不能再迁移；
+	// 未改址保存仍允许读取（并在锁内迁移）旧版凭据，避免响应误报 auth_saved=false。
+	allowLegacy := !(authUpdated || urlChanged)
+	authSaved, revision := a.lyricsAuthSavedLocked(saved, allowLegacy)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "lyrics": map[string]any{
 		"base_url": saved.BaseURL, "lyrics_path": saved.LyricsPath,
 		"candidates_path": saved.CandidatesPath, "cover_path": saved.CoverPath,

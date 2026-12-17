@@ -1,3 +1,12 @@
+MusicOps 1.0.100
+
+- **安全与发布边界加固（审阅 issue 1 / issue 4 清零）**：歌词/封面抓取与封面代理强制公网地址策略（DNS 解析后校验 IPv4/IPv6、禁用环境代理绕过、每次重定向复检）；人工/AI 审核 `accept` 校验候选必须来自观测候选；歌单/预检不再向回环地址携带 Vault 凭据，生产模式禁用回环 catalog 覆盖；`startSearch`/`downloadJob` 使用任务级互斥与凭据代次 CAS 防止并发覆盖或删除；`workflow_yml` 输入改由环境变量传递并校验；旧库迁移任务消息清除全部凭据关键字；`mediatx` 按名称加锁并原子发布、回滚校验摘要；容器入口使用 `mktemp` 防符号链接；`releasegate`/`smoke` manifest 拒绝路径穿越并校验文件集合；`audiopublish` 独立临时文件与目录锁；`lrc`/`flactags` 在不支持硬链接的文件系统回退 `O_EXCL` 写入；`dataengine` 仅清理自有临时文件并写入初始化标记；`secretGen` 设置上限与全局序列；路径组件按 GOOS 区分并拒绝 Windows 保留名；SQLite URI DSN 正确转义。
+- **业务链路修复（审阅 issue 2 清零）**：网易云歌单全部曲目不可取时返回错误，不再覆盖本地完整歌单/订阅；Gelato 兔子舞别名增加曲名/专辑约束；通用 FLAC 标签写入补齐 `ARTIST`/`ARTISTS` 摘要；`releaseidentity` 不再把曲目标题与观测专辑标题做版本词冲突误判；AI 翻译超时纳入 stop-error 并受整体截止时间约束；歌词回填可覆盖零字节/占位 `.lrc`；`ingestDownload`/`ingestPlaylistStream` 在 `Release` 成功后失败时回滚当前曲目；upgrade 审核报告保留 `QualityImproved`；`playlistSlug` 支持纯中文并 slug 化 intake 歌单 ID；修复 `allSameAlbum` 零 ID 误判与 `songversion` 同名限定词去重；歌单流发布改为先新索引后删旧文件，并新增 `RollbackPublished` 清理孤儿文件，避免旧/新文件双丢。
+- **迁移、去重与维护（审阅 issue 3 清零）**：桌面壳旧配置迁移失败不再阻断启动；`sitefree` HTML 畸形标签边界保护；旧库 live 迁移支持仅元数据模式、逐条跳过冲突/缺失记录并修正 SQLite DSN；`duplicateRestore` 可续跑并流式计算哈希；`duplicateMerge` 标签修改支持事务回滚；`compilationMerge` 逆序回滚并写入回执；`compilationMerge`/`artistFolderRelocate` 纳入 `duplicateMu` 串行保护；所有读改写设置迁移至 `casMutateJSON`/`updateJSONSetting`/`updateTypedSetting`，扫描与重复缓存增量更新。
+- **性能与生命周期（审阅 issue 4 清零）**：仅补歌词 sidecar 时不再整文件备份；任务列表消除 N+1 读取并复用已发布根缓存；`/v1/library/files` 分页与歌手目录整理增加缓存/索引；后台 goroutine 纳入 `App.Close` 等待；歌单并发入队替换任务按 `baseJobID` 原子创建；修复生命周期关闭竞态、`mediatx` 替换冲突恢复与订阅旧版大写 ID 兼容。
+- **测试与构建**：新增覆盖上述边界的 Go 回归测试；`go build ./...`、`go vet ./...` 与除 `internal/app` 外全部 `go test` 通过（`internal/app` 仅剩本机缺少 ffmpeg 的既有解码相关测试失败）；Windows/Linux 交叉构建通过。
+- **第二轮复核残留清零**：Discogs 请求体地址覆盖生产禁用且覆盖地址绝不携带 Vault Token；歌词服务鉴权改为按 `host:port` 绑定并迁移旧 host-only 凭据，测试改址无论 HTTP/HTTPS 都须重填鉴权；本机 MusicBrainz 通过曲库设置项 / `MUSICOPS_CATALOG_BASE_URL` 白名单恢复并明确报错；旧版大写 `.m3u` 歌单在订阅/附加/检索/截断回退全链路兼容；`lrc`/`flactags` 硬链接不支持识别兼容 Windows 原始错误码；路径组件全平台拒绝 `\` 与 ASCII 控制字符；`RollbackPublished` 损坏专辑槽/CAS 失败安全清理并补相册索引；`audiopublish` 同 RequestID 并发正确 replay 且回滚持同一路径锁；`updateJSONSetting` 不写空值键；`secretGen` 淘汰同步清理凭据保证活跃回滚；`dataengine` 初始化标记原子写入并可恢复半截标记；Plex/Navidrome/AI/歌词/qBittorrent 设置保存按设置键串行化保证 Vault 主机绑定一致。
+
 MusicOps 1.0.99
 
 - **刮削自动翻译**：`POST /v1/ai/translate` 的翻译逻辑抽成可复用的内部助手；整库/单文件刮削、歌单入库在写入歌词前自动为外语歌词追加简体中文译文（保留 LRC 时间轴与元数据，跳过中文歌词/作曲作词信息，AI 未配置或失败时保持原文不阻断刮削）；艺人资料查询在非中文简介上附带 `text_zh` 简体中文译文。

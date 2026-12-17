@@ -173,7 +173,7 @@ POST /v1/media/titles/compare     歌曲版本与专辑版本限定词冲突判�
 GET  /v1/settings/streaming/netease/status  网易云 Cookie 登录态检查（不回传 Cookie）
 ```
 
-可选环境变量：`MUSICOPS_FANARTTV_KEY`、`MUSICOPS_FANARTTV_CLIENT_KEY`、`MUSICOPS_THEAUDIODB_KEY`、`MUSICOPS_ACOUSTID_APPLICATION`、`MUSICOPS_ACOUSTID_USER`、`MUSICOPS_LASTFM_API_KEY`、`MUSICOPS_LASTFM_SHARED_SECRET`、`MUSICOPS_LASTFM_SESSION_KEY`、`MUSICOPS_LISTENBRAINZ_TOKEN`。完整参数与示例见 [媒体资料与整理接口](docs/媒体资料与整理接口.md)。
+可选环境变量：`MUSICOPS_CATALOG_BASE_URL`（本机 MusicBrainz 白名单根地址）、`MUSICOPS_FANARTTV_KEY`、`MUSICOPS_FANARTTV_CLIENT_KEY`、`MUSICOPS_THEAUDIODB_KEY`、`MUSICOPS_ACOUSTID_APPLICATION`、`MUSICOPS_ACOUSTID_USER`、`MUSICOPS_LASTFM_API_KEY`、`MUSICOPS_LASTFM_SHARED_SECRET`、`MUSICOPS_LASTFM_SESSION_KEY`、`MUSICOPS_LISTENBRAINZ_TOKEN`。完整参数与示例见 [媒体资料与整理接口](docs/媒体资料与整理接口.md)。
 
 AI 翻译统一走 `POST /v1/ai/translate`（刮削与歌单入库写入外语歌词前会自动调用同一 AI 配置追加简体中文译文，艺人资料查询附带 `text_zh`）：复用设置页已保存并启用的 AI 地址、模型与 Vault Key，支持单条或最多 12 条批量（`text`/`texts` + `target_language`，可附 `context`/`instruction`），可供歌词、歌手简介、专辑简介等元数据翻译脚本直接调用，无需在外部脚本另外保存模型密钥。
 
@@ -205,9 +205,11 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 ## 安全、隐私与发布保障
 
 - **凭据加密**：Qobuz Token、站点 Cookie、API Key、qBittorrent 密码与 Roon 注册码全部加密保存在 `profile/state/native/vault`（Windows DPAPI / macOS Keychain / Linux 权限隔离密钥），API 与页面永不回显明文。
+- **出站与回环防护**：封面/资料抓取与重定向逐跳执行公网地址校验（含 DNS 解析后的 IPv4/IPv6 判定，禁用环境代理绕过）。本机 MusicBrainz 目录须先在曲库设置中保存「允许的本机 MusicBrainz 地址」（或设置环境变量 `MUSICOPS_CATALOG_BASE_URL`，多个地址逗号分隔），请求体 `catalog_base_url` 必须与白名单一致，HTTP 仅允许本机/内网；Discogs 地址覆盖仅限测试环境且覆盖地址绝不发送 Vault Token。
+- **原子发布与回滚**：媒体/音频发布按名称加锁、原子链接或临时文件提交并校验摘要；失败回滚保留旧版本并在必要时清理孤儿文件，避免索引与文件不一致。 路径组件在全部平台统一拒绝反斜杠与 ASCII 控制字符，兼容 Windows/SMB 导出；歌词服务鉴权按 `host:port` 绑定，修改地址或同主机换端口需重新填写鉴权值。
 - **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器、macOS arm64 与 amd64 原生三件套与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
 
-当前版本：**1.0.76** · 详细变更记录见 [发布说明](docs/发布说明.md)。
+当前版本：**1.0.100** · 详细变更记录见 [发布说明](docs/发布说明.md)。
 
 
 ## 配套 Telegram Bot 联动

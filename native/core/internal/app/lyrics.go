@@ -187,7 +187,20 @@ func lyricsAuthRefFor(baseURL string) (ref, host string, err error) {
 // the host:port reference, then falls back to the legacy host-only reference
 // and migrates a legacy record to the host:port reference. Never call this
 // for a request-body override value.
+// 迁移与保存共用设置 key 锁，避免保存改址后、删除旧 host-only 记录前被并发
+// 读取把旧凭据迁移到新端口。
 func (a *App) lyricsAuthForBase(baseURL string) (string, bool) {
+	if a == nil || a.vault == nil {
+		return "", false
+	}
+	unlock := a.lockKey("settings:" + string(lyricsSettingsKey))
+	defer unlock()
+	return a.lyricsAuthForBaseLocked(baseURL, true)
+}
+
+// lyricsAuthForBaseLocked 在调用方已持有歌词设置锁时读取鉴权值。allowLegacy
+// 为 false 时只查当前 host:port 记录（保存流程本身负责写入/清理旧记录）。
+func (a *App) lyricsAuthForBaseLocked(baseURL string, allowLegacy bool) (string, bool) {
 	if a == nil || a.vault == nil {
 		return "", false
 	}
@@ -198,6 +211,21 @@ func (a *App) lyricsAuthForBase(baseURL string) (string, bool) {
 	if raw, found, err := a.vault.Get(ref, host); err == nil && found && strings.TrimSpace(raw) != "" {
 		return raw, true
 	}
+	if !allowLegacy {
+		return "", false
+	}
+	// 只有当前已保存地址仍指向同一 host:port 才允许迁移旧凭据，防止并发改址后
+	// 把旧主机凭据带到新端口。
+	current, err := a.loadLyricsSettings()
+	if err != nil {
+		return "", false
+	}
+	if strings.TrimSpace(current.BaseURL) != "" && current.BaseURL != defaultLyricsSettings().BaseURL {
+		savedRef, _, err := lyricsAuthRefFor(current.BaseURL)
+		if err != nil || savedRef != ref {
+			return "", false
+		}
+	}
 	legacy, found, err := a.vault.Get(lyricsAuthRef, host)
 	if err != nil || !found || strings.TrimSpace(legacy) == "" {
 		return "", false
@@ -206,9 +234,8 @@ func (a *App) lyricsAuthForBase(baseURL string) (string, bool) {
 		return "", false
 	}
 	// 迁移完成后删除旧的 host-only 记录，避免以后同主机换端口时再次命中旧凭据。
-	if _, err := a.vault.Delete(lyricsAuthRef); err != nil {
-		return "", false
-	}
+	// 删除失败不影响本次读取（新 host:port 记录已保存，下次优先命中新记录）。
+	_, _ = a.vault.Delete(lyricsAuthRef)
 	return legacy, true
 }
 
@@ -236,11 +263,20 @@ func (a *App) lyricsAuthSaved(settings lyricsSettings) (bool, int) {
 	if a.vault == nil || settings.BaseURL == "" {
 		return false, 0
 	}
+	unlock := a.lockKey("settings:" + string(lyricsSettingsKey))
+	defer unlock()
+	return a.lyricsAuthSavedLocked(settings, true)
+}
+
+func (a *App) lyricsAuthSavedLocked(settings lyricsSettings, allowLegacy bool) (bool, int) {
+	if a.vault == nil || settings.BaseURL == "" {
+		return false, 0
+	}
 	ref, _, err := lyricsAuthRefFor(settings.BaseURL)
 	if err != nil {
 		return false, 0
 	}
-	if _, found := a.lyricsAuthForBase(settings.BaseURL); !found {
+	if _, found := a.lyricsAuthForBaseLocked(settings.BaseURL, allowLegacy); !found {
 		return false, 0
 	}
 	return true, a.vault.Revision(ref)
@@ -378,7 +414,7 @@ func (a *App) saveLyrics(w http.ResponseWriter, r *http.Request) {
 		// 避免后续换端口时旧凭据被迁移到新地址继续发送。
 		_, _ = a.vault.Delete(lyricsAuthRef)
 	}
-	authSaved, revision := a.lyricsAuthSaved(saved)
+	authSaved, revision := a.lyricsAuthSavedLocked(saved, false)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "lyrics": map[string]any{
 		"base_url": saved.BaseURL, "lyrics_path": saved.LyricsPath,
 		"candidates_path": saved.CandidatesPath, "cover_path": saved.CoverPath,

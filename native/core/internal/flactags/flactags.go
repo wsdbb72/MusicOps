@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -578,6 +579,10 @@ func writeStreamAtomic(dst string, header []byte, audio io.Reader, closeSrc func
 var linkFile = os.Link
 
 func linkUnsupported(err error) bool {
+	return linkUnsupportedForOS(err, runtime.GOOS)
+}
+
+func linkUnsupportedForOS(err error, goos string) bool {
 	if err == nil {
 		return false
 	}
@@ -588,10 +593,12 @@ func linkUnsupported(err error) bool {
 	}
 	// Windows FAT/exFAT/SMB 上 os.Link 返回原始 Win32 Errno（ERROR_INVALID_FUNCTION=1、
 	// ERROR_NOT_SUPPORTED=50、ERROR_ACCESS_DENIED=5），Go 的虚拟 errno 常量无法用
-	// errors.Is 匹配；直接按数值比较，跨平台编译安全。
-	for _, code := range []syscall.Errno{1, 50, 5} {
-		if errors.Is(err, code) {
-			return true
+	// errors.Is 匹配；只 Windows 按数值判断，避免在 POSIX 把 EIO/ENETDOWN 当不支持。
+	if strings.EqualFold(strings.TrimSpace(goos), "windows") {
+		for _, code := range []syscall.Errno{1, 50, 5} {
+			if errors.Is(err, code) {
+				return true
+			}
 		}
 	}
 	return false

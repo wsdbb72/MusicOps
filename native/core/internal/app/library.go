@@ -2075,7 +2075,7 @@ func folderArtist(artists []string) string {
 // prefixed, and an empty result becomes '_'.
 func cleanFolderComponent(value string) string {
 	cleaned := strings.Map(func(r rune) rune {
-		if r < 0x20 || strings.ContainsRune(`<>:"/\|?*`, r) {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`<>:"/\|?*`, r) {
 			return '_'
 		}
 		return r

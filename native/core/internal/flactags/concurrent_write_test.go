@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"testing"
@@ -24,10 +25,14 @@ func minimalWriteToFLAC() []byte {
 }
 
 func TestWriteToFallsBackWhenHardLinkUnsupported(t *testing.T) {
-	for _, unsupported := range []error{
+	unsupportedErrors := []error{
 		syscall.EPERM, syscall.ENOTSUP, syscall.ENOSYS, syscall.EXDEV,
-		errors.ErrUnsupported, os.ErrPermission, syscall.Errno(1), syscall.Errno(50), syscall.Errno(5),
-	} {
+		errors.ErrUnsupported, os.ErrPermission,
+	}
+	if runtime.GOOS == "windows" {
+		unsupportedErrors = append(unsupportedErrors, syscall.Errno(1), syscall.Errno(50), syscall.Errno(5))
+	}
+	for _, unsupported := range unsupportedErrors {
 		previous := linkFile
 		linkFile = func(string, string) error { return unsupported }
 		dir := t.TempDir()
@@ -144,5 +149,20 @@ func TestWriteToConcurrentDifferentTagsNeverOverwritesDestination(t *testing.T) 
 	}
 	if got.Title != tags[winner].Title {
 		t.Fatalf("dst title = %q, want winner %q", got.Title, tags[winner].Title)
+	}
+}
+
+func TestLinkUnsupportedWindowsErrnosAreWindowsOnly(t *testing.T) {
+	for _, code := range []syscall.Errno{1, 50, 5} {
+		if !linkUnsupportedForOS(code, "windows") {
+			t.Fatalf("windows errno %d should be treated as link unsupported", code)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		for _, code := range []syscall.Errno{50, 5} {
+			if linkUnsupportedForOS(code, runtime.GOOS) {
+				t.Fatalf("posix errno %d must not be treated as link unsupported", code)
+			}
+		}
 	}
 }

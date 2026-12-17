@@ -73,16 +73,61 @@ func (a *App) loadAISettings() (aiSettings, error) {
 	return out, nil
 }
 
+func decodeAISettings(found bool, raw []byte) (aiSettings, error) {
+	out := defaultAISettings()
+	if !found || len(raw) == 0 {
+		return out, nil
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return aiSettings{}, err
+	}
+	if out.Timeout == 0 {
+		out.Timeout = 60
+	}
+	if out.MaxOutputTokens == 0 {
+		out.MaxOutputTokens = 2048
+	}
+	return out, nil
+}
+
+func validateAISettings(settings aiSettings) error {
+	if settings.Enabled && strings.TrimSpace(settings.Model) == "" {
+		return settingsInvalid("启用 AI 需要填写模型名称")
+	}
+	if settings.Timeout < 1 || settings.Timeout > 300 {
+		return settingsInvalid("ai timeout 须为 1-300 秒")
+	}
+	if settings.MaxOutputTokens < 16 || settings.MaxOutputTokens > 32768 {
+		return settingsInvalid("ai max_output_tokens 须为 16-32768")
+	}
+	if settings.Temperature < 0 || settings.Temperature > 2 {
+		return settingsInvalid("ai temperature 须为 0-2")
+	}
+	return nil
+}
+
+// updateAISettings 在 CAS 重试中基于最新文档应用修改并校验，避免并发保存互相覆盖。
+func (a *App) updateAISettings(mutate func(*aiSettings) error) (aiSettings, error) {
+	var saved aiSettings
+	_, err := updateTypedSetting(a, aiSettingsKey, decodeAISettings, func(v *aiSettings) error {
+		if err := mutate(v); err != nil {
+			return err
+		}
+		if err := validateAISettings(*v); err != nil {
+			return err
+		}
+		v.UpdatedNS = a.now().UnixNano()
+		saved = *v
+		return nil
+	})
+	return saved, err
+}
+
 func (a *App) saveAISettings(in aiSettings) (aiSettings, error) {
-	in.UpdatedNS = a.now().UnixNano()
-	encoded, err := json.Marshal(in)
-	if err != nil {
-		return aiSettings{}, err
-	}
-	if err := a.casSaveJSON(aiSettingsKey, encoded); err != nil {
-		return aiSettings{}, err
-	}
-	return in, nil
+	return a.updateAISettings(func(cur *aiSettings) error {
+		*cur = in
+		return nil
+	})
 }
 
 // aiKeySaved reports whether a key is stored for the given AI host, and its
@@ -206,7 +251,30 @@ func (a *App) saveAI(w http.ResponseWriter, r *http.Request) {
 		}
 		keyChanged = true
 	}
-	saved, err := a.saveAISettings(next)
+	var latestChanged bool
+	saved, err := a.updateAISettings(func(cur *aiSettings) error {
+		before := *cur
+		if body.Enabled != nil {
+			cur.Enabled = *body.Enabled
+		}
+		if body.BaseURL != "" {
+			cur.BaseURL = strings.TrimSuffix(strings.TrimSpace(body.BaseURL), "/")
+		}
+		if body.Model != "" {
+			cur.Model = strings.TrimSpace(body.Model)
+		}
+		if body.Timeout != nil {
+			cur.Timeout = *body.Timeout
+		}
+		if body.MaxOutputTokens != nil {
+			cur.MaxOutputTokens = *body.MaxOutputTokens
+		}
+		if body.Temperature != nil {
+			cur.Temperature = *body.Temperature
+		}
+		latestChanged = *cur != before
+		return nil
+	})
 	if err != nil {
 		if keyChanged {
 			if prevKeyFound {
@@ -215,10 +283,14 @@ func (a *App) saveAI(w http.ResponseWriter, r *http.Request) {
 				_, _ = a.vault.Delete(aiKeyRef)
 			}
 		}
+		if message, invalid := settingsValidationMessage(err); invalid {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": message})
+			return
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}
-	if (changed || keyChanged) && saved.Enabled {
+	if (changed || latestChanged || keyChanged) && saved.Enabled {
 		// AI changed while enabled: re-advise under the new configuration.
 		a.reviews.Reset()
 	}

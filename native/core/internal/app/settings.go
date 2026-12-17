@@ -36,13 +36,54 @@ func (a *App) loadJSONSetting(key []byte, out any) (bool, error) {
 	return true, nil
 }
 
-// casSaveJSON stores one marshalled settings document with the same
-// compare-and-swap retry the older settings writers use: up to 8 attempts
-// against a value that changed under the write.
+// casSaveJSON stores one fully precomputed document with compare-and-swap.
+// Callers whose value was read, modified and written back (RMW) must use
+// casMutateJSON/updateJSONSetting instead so a concurrent change is never
+// clobbered by a stale snapshot; keep this only for exact, non-RMW keys.
 func (a *App) casSaveJSON(key, encoded []byte) error {
 	return a.casMutateJSON(key, func(found bool, current []byte) ([]byte, error) {
 		return encoded, nil
 	})
+}
+
+// settingsValidationError carries a user-facing 4xx message from inside a
+// compare-and-swap mutate callback without leaking the callback loop.
+type settingsValidationError struct{ message string }
+
+func (e *settingsValidationError) Error() string { return e.message }
+
+func settingsInvalid(message string) error {
+	return &settingsValidationError{message: message}
+}
+
+func settingsValidationMessage(err error) (string, bool) {
+	var validation *settingsValidationError
+	if errors.As(err, &validation) {
+		return validation.message, true
+	}
+	return "", false
+}
+
+// updateTypedSetting re-reads the latest document on every CAS retry, decodes
+// it with decode, applies mutate, and stores the freshly encoded result.
+func updateTypedSetting[T any](a *App, key []byte, decode func(found bool, raw []byte) (T, error), mutate func(*T) error) (T, error) {
+	var out T
+	err := a.updateJSONSetting(key, func(found bool, raw []byte) ([]byte, error) {
+		value, err := decode(found, raw)
+		if err != nil {
+			return nil, err
+		}
+		if err := mutate(&value); err != nil {
+			return nil, err
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		out = value
+		return encoded, nil
+	})
+	return out, err
 }
 
 // casMutateJSON 在每次 CAS 重试时基于最新读取到的 current 重新计算最终字节，

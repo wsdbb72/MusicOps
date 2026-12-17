@@ -130,12 +130,12 @@ func (a *App) saveLibraryAutomationScanCache(doc libraryAutomationScanDocument) 
 	if doc.Files == nil {
 		doc.Files = map[string]cachedLibraryScan{}
 	}
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		return err
-	}
-	return a.casMutateJSON(libraryAutomationScanKey, func(found bool, current []byte) ([]byte, error) {
-		return raw, nil
+	// 增量合并到最新缓存而不是整文档写回：并发失效（refreshPublishedDigests）
+	// 删掉的条目不会被旧快照复活。
+	return a.updateLibraryAutomationScanCache(doc.Root, func(files map[string]cachedLibraryScan) {
+		for key, entry := range doc.Files {
+			files[key] = entry
+		}
 	})
 }
 
@@ -246,11 +246,22 @@ func (a *App) saveLibraryDuplicateCache(doc libraryAutomationScanDocument) error
 	if doc.Files == nil {
 		doc.Files = map[string]cachedLibraryScan{}
 	}
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		return err
-	}
-	return a.casSaveJSON(libraryDuplicateCacheKey, raw)
+	// 合并最新文档后再写入，避免并发指纹更新被旧快照覆盖。
+	return a.casMutateJSON(libraryDuplicateCacheKey, func(found bool, raw []byte) ([]byte, error) {
+		current := libraryAutomationScanDocument{Version: libraryDuplicateCacheVersion, Root: filepath.Clean(doc.Root), Files: map[string]cachedLibraryScan{}}
+		if found && len(raw) > 0 {
+			var existing libraryAutomationScanDocument
+			if json.Unmarshal(raw, &existing) == nil && existing.Files != nil && strings.EqualFold(filepath.Clean(existing.Root), filepath.Clean(doc.Root)) {
+				current = existing
+				current.Version = libraryDuplicateCacheVersion
+				current.Root = filepath.Clean(doc.Root)
+			}
+		}
+		for key, entry := range doc.Files {
+			current.Files[key] = entry
+		}
+		return json.Marshal(current)
+	})
 }
 
 // flacTrackTotal reads the explicit release length used by playlist album
@@ -284,26 +295,59 @@ func (a *App) saveLibraryAlbumAudit(doc libraryAlbumAuditDocument) error {
 	if doc.Albums == nil {
 		doc.Albums = map[string]libraryAlbumAuditRecord{}
 	}
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		return err
+	return a.casMutateJSON(libraryAlbumAuditKey, func(found bool, raw []byte) ([]byte, error) {
+		current := libraryAlbumAuditDocument{Version: 1, Root: filepath.Clean(doc.Root), Albums: map[string]libraryAlbumAuditRecord{}}
+		if found && len(raw) > 0 {
+			var existing libraryAlbumAuditDocument
+			if json.Unmarshal(raw, &existing) == nil && existing.Albums != nil && strings.EqualFold(filepath.Clean(existing.Root), filepath.Clean(doc.Root)) {
+				existing.Version = 1
+				existing.Root = filepath.Clean(doc.Root)
+				current = existing
+			}
+		}
+		for key, entry := range doc.Albums {
+			current.Albums[key] = entry
+		}
+		return json.Marshal(current)
+	})
+}
+
+func decodeLibraryAutomationSettings(found bool, raw []byte) (libraryAutomationSettings, error) {
+	out := defaultLibraryAutomationSettings()
+	if !found || len(raw) == 0 {
+		return out, nil
 	}
-	return a.casSaveJSON(libraryAlbumAuditKey, raw)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return libraryAutomationSettings{}, err
+	}
+	if out.IntervalHours < 1 || out.IntervalHours > 168 {
+		out.IntervalHours = 6
+	}
+	return out, nil
+}
+
+// updateLibraryAutomationSettings 在 CAS 重试中基于最新文档应用修改。
+func (a *App) updateLibraryAutomationSettings(mutate func(*libraryAutomationSettings) error) (libraryAutomationSettings, error) {
+	var saved libraryAutomationSettings
+	_, err := updateTypedSetting(a, libraryAutomationSettingsKey, decodeLibraryAutomationSettings, func(v *libraryAutomationSettings) error {
+		if err := mutate(v); err != nil {
+			return err
+		}
+		if v.IntervalHours < 1 || v.IntervalHours > 168 {
+			v.IntervalHours = 6
+		}
+		v.UpdatedNS = a.now().UnixNano()
+		saved = *v
+		return nil
+	})
+	return saved, err
 }
 
 func (a *App) saveLibraryAutomationSettings(in libraryAutomationSettings) (libraryAutomationSettings, error) {
-	if in.IntervalHours < 1 || in.IntervalHours > 168 {
-		in.IntervalHours = 6
-	}
-	in.UpdatedNS = a.now().UnixNano()
-	raw, err := json.Marshal(in)
-	if err != nil {
-		return libraryAutomationSettings{}, err
-	}
-	if err := a.casSaveJSON(libraryAutomationSettingsKey, raw); err != nil {
-		return libraryAutomationSettings{}, err
-	}
-	return in, nil
+	return a.updateLibraryAutomationSettings(func(cur *libraryAutomationSettings) error {
+		*cur = in
+		return nil
+	})
 }
 
 type cachedLibraryScan struct {
@@ -2934,34 +2978,31 @@ func (a *App) saveLibraryAutomationHandler(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
-	settings, err := a.loadLibraryAutomationSettings()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
-		return
-	}
-	if body.Enabled != nil {
-		settings.Enabled = *body.Enabled
-	}
-	if body.Scrape != nil {
-		settings.Scrape = *body.Scrape
-	}
-	if body.Dedupe != nil {
-		settings.Dedupe = *body.Dedupe
-	}
-	if body.Upgrade != nil {
-		settings.Upgrade = *body.Upgrade
-	}
-	if body.UpgradeHiRes != nil {
-		v := *body.UpgradeHiRes
-		settings.UpgradeHiRes = &v
-	}
-	if body.Expand != nil {
-		settings.Expand = *body.Expand
-	}
-	if body.IntervalHours != nil {
-		settings.IntervalHours = *body.IntervalHours
-	}
-	settings, err = a.saveLibraryAutomationSettings(settings)
+	settings, err := a.updateLibraryAutomationSettings(func(cur *libraryAutomationSettings) error {
+		if body.Enabled != nil {
+			cur.Enabled = *body.Enabled
+		}
+		if body.Scrape != nil {
+			cur.Scrape = *body.Scrape
+		}
+		if body.Dedupe != nil {
+			cur.Dedupe = *body.Dedupe
+		}
+		if body.Upgrade != nil {
+			cur.Upgrade = *body.Upgrade
+		}
+		if body.UpgradeHiRes != nil {
+			v := *body.UpgradeHiRes
+			cur.UpgradeHiRes = &v
+		}
+		if body.Expand != nil {
+			cur.Expand = *body.Expand
+		}
+		if body.IntervalHours != nil {
+			cur.IntervalHours = *body.IntervalHours
+		}
+		return nil
+	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return

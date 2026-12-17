@@ -34,14 +34,35 @@ func (a *App) loadQobuzSettings() (qobuzSettings, error) {
 	return out, nil
 }
 
-func (a *App) saveQobuzSettingsRecord(in qobuzSettings) error {
-	in.MaxFormatID = qobuz.NormalizeMaxFormatID(in.MaxFormatID)
-	in.UpdatedNS = a.now().UnixNano()
-	encoded, err := json.Marshal(in)
-	if err != nil {
-		return err
+func decodeQobuzSettings(found bool, raw []byte) (qobuzSettings, error) {
+	var out qobuzSettings
+	if !found || len(raw) == 0 {
+		return out, nil
 	}
-	return a.casSaveJSON(qobuzSettingsKey, encoded)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return qobuzSettings{}, err
+	}
+	out.MaxFormatID = qobuz.NormalizeMaxFormatID(out.MaxFormatID)
+	return out, nil
+}
+
+func (a *App) updateQobuzSettingsRecord(mutate func(*qobuzSettings) error) error {
+	_, err := updateTypedSetting(a, qobuzSettingsKey, decodeQobuzSettings, func(v *qobuzSettings) error {
+		if err := mutate(v); err != nil {
+			return err
+		}
+		v.MaxFormatID = qobuz.NormalizeMaxFormatID(v.MaxFormatID)
+		v.UpdatedNS = a.now().UnixNano()
+		return nil
+	})
+	return err
+}
+
+func (a *App) saveQobuzSettingsRecord(in qobuzSettings) error {
+	return a.updateQobuzSettingsRecord(func(cur *qobuzSettings) error {
+		*cur = in
+		return nil
+	})
 }
 
 func (a *App) loadQobuzCredentials() (qobuz.Credentials, bool) {
@@ -126,22 +147,19 @@ func (a *App) saveQobuzSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	settings, err := a.loadQobuzSettings()
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
-		return
-	}
 	creds, _ := a.loadQobuzCredentials()
 
 	if body.Clear {
 		creds = qobuz.Credentials{}
-		settings.Enabled = false
-		settings.UserID = ""
 		if _, err := a.vault.Set(qobuzStreamingRef, "{}", qobuzHost); err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
 		}
-		if err := a.saveQobuzSettingsRecord(settings); err != nil {
+		if err := a.updateQobuzSettingsRecord(func(cur *qobuzSettings) error {
+			cur.Enabled = false
+			cur.UserID = ""
+			return nil
+		}); err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
 		}
@@ -149,12 +167,8 @@ func (a *App) saveQobuzSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if body.MaxFormatID != nil {
-		settings.MaxFormatID = qobuz.NormalizeMaxFormatID(*body.MaxFormatID)
-	}
 	if body.UserID != nil {
-		settings.UserID = strings.TrimSpace(*body.UserID)
-		creds.UserID = settings.UserID
+		creds.UserID = strings.TrimSpace(*body.UserID)
 	}
 	secretUpdated := false
 	if body.UserAuthToken != nil && strings.TrimSpace(*body.UserAuthToken) != "" {
@@ -183,14 +197,22 @@ func (a *App) saveQobuzSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if body.Enabled != nil {
-		settings.Enabled = *body.Enabled
-	} else if secretUpdated {
-		// Automatically enable Qobuz priority when credentials are newly saved
-		// unless the caller explicitly asked to keep it disabled.
-		settings.Enabled = true
-	}
-	if err := a.saveQobuzSettingsRecord(settings); err != nil {
+	if err := a.updateQobuzSettingsRecord(func(cur *qobuzSettings) error {
+		if body.MaxFormatID != nil {
+			cur.MaxFormatID = *body.MaxFormatID
+		}
+		if body.UserID != nil {
+			cur.UserID = strings.TrimSpace(*body.UserID)
+		}
+		if body.Enabled != nil {
+			cur.Enabled = *body.Enabled
+		} else if secretUpdated {
+			// Automatically enable Qobuz priority when credentials are newly saved
+			// unless the caller explicitly asked to keep it disabled.
+			cur.Enabled = true
+		}
+		return nil
+	}); err != nil {
 		if secretUpdated {
 			if prevVaultFound {
 				_, _ = a.vault.Set(qobuzStreamingRef, prevVaultVal, qobuzHost)

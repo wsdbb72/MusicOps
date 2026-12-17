@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -71,6 +72,9 @@ func (a *App) publishPlaylistStream(ctx context.Context, held taskrepo.Token, jo
 	return a.finishPlaylistStreams(held, job, []publishReceipt{item}, "已取到可用音频并执行刮削，等待发布校验")
 }
 
+// releasePathFor 是 audiorelease.PathFor 的测试接缝，用于验证 PathFor 失败时的孤儿清理。
+var releasePathFor = audiorelease.PathFor
+
 func (a *App) ingestPlaylistStream(ctx context.Context, job workflow.Job, plan SearchPlan, path string, position int) (publishReceipt, error) {
 	root := a.workPath("incoming")
 	name, title, scrape, err := a.scrapePlaylistIncoming(ctx, root, filepath.Base(path), plan.ExpectedArtist, plan.AlbumArtist, plan.ExpectedTitle, plan.PlaylistTrack, position)
@@ -108,7 +112,7 @@ func (a *App) ingestPlaylistStream(ctx context.Context, job workflow.Job, plan S
 		a.rollbackPublishedStreamRelease(id, job.RootID, position, result, placed, wroteLyrics, root, path, name)
 	}
 	var found bool
-	placed, found, err = audiorelease.PathFor(a.engine, id)
+	placed, found, err = releasePathFor(a.engine, id)
 	if err != nil || !found {
 		rollback()
 		return publishReceipt{}, fmt.Errorf("已复制音频，但无法确认发布位置: %w", err)
@@ -129,8 +133,13 @@ func (a *App) ingestPlaylistStream(ctx context.Context, job workflow.Job, plan S
 	// 歌词写入成功后才清理旧有损文件；顺序颠倒时歌词失败回滚会把新旧两份都删掉。
 	if source := playlistStreamReplacementPath(plan); source != "" && !sameLibraryPath(source, placed) {
 		if err := a.removeSupersededLibrarySource(source, placed); err != nil {
-			rollback()
-			return publishReceipt{}, fmt.Errorf("无损文件已入库，但旧有损文件尚未清理: %w", err)
+			// 旧文件已不存在时它已被移除或本来缺失，新文件是唯一副本，绝不能回滚删除。
+			if _, statErr := os.Lstat(source); os.IsNotExist(statErr) {
+				log.Printf("旧有损文件已不在，保留新发布文件并继续: source=%s err=%v", source, err)
+			} else {
+				rollback()
+				return publishReceipt{}, fmt.Errorf("无损文件已入库，但旧有损文件尚未清理: %w", err)
+			}
 		}
 	}
 	a.ensureCompilationCoverForPath(placed)
@@ -141,14 +150,35 @@ func (a *App) ingestPlaylistStream(ctx context.Context, job workflow.Job, plan S
 // rollbackPublishedStreamRelease 回滚流媒体发布后失败的当前曲目：删除发布记录、
 // 本地索引、本次创建的库文件与歌词侧车，并清理 incoming staging。
 func (a *App) rollbackPublishedStreamRelease(id, rootID string, position int, result audiorelease.Result, placed string, wroteLyrics bool, stagingRoot, stagedPath, stagedName string) {
-	if placed != "" {
-		_ = audiorelease.RemoveIndexed(a.engine, libraryFileID(placed), libraryRootID(filepath.Dir(placed)), trackNumberFromName(filepath.Base(placed)))
-	}
-	_ = audiorelease.RemoveIndexed(a.engine, id, rootID, position)
-	if result.Created && placed != "" {
-		if removed, err := audiorelease.RemoveRolledBackFile(a.engine, placed, result.SHA256); err == nil && removed && wroteLyrics {
-			_ = os.Remove(lyricsSidecarPath(placed))
+	if placed == "" {
+		// PathFor 失败时仍需按 release 记录中的路径清理已发布文件与记录，避免孤儿文件。
+		if path, removed, err := audiorelease.RollbackPublished(a.engine, id, rootID, position, result.Created); err != nil {
+			log.Printf("回滚发布记录失败 id=%s err=%v", id, err)
+		} else if removed && wroteLyrics && path != "" {
+			_ = os.Remove(lyricsSidecarPath(path))
 		}
+		a.invalidatePlaylistLibraryCache()
+		removePublishedStreamStaging(stagingRoot, stagedPath, stagedName)
+		return
+	}
+	_ = audiorelease.RemoveIndexed(a.engine, libraryFileID(placed), libraryRootID(filepath.Dir(placed)), trackNumberFromName(filepath.Base(placed)))
+	// RollbackPublished 会根据记录删除已发布文件；若成功删除则同步清理本次写入的歌词侧车。
+	// 不能在它之后再调用一次 RemoveRolledBackFile：文件已不存在时该调用会返回 false。
+	path, removed, err := audiorelease.RollbackPublished(a.engine, id, rootID, position, result.Created)
+	if err != nil {
+		log.Printf("回滚流媒体发布记录失败 id=%s err=%v", id, err)
+	}
+	if !removed && result.Created {
+		if fallbackRemoved, fallbackErr := audiorelease.RemoveRolledBackFile(a.engine, placed, result.SHA256); fallbackErr == nil && fallbackRemoved {
+			removed = true
+		}
+	}
+	if removed && wroteLyrics {
+		target := path
+		if target == "" {
+			target = placed
+		}
+		_ = os.Remove(lyricsSidecarPath(target))
 	}
 	a.invalidatePlaylistLibraryCache()
 	removePublishedStreamStaging(stagingRoot, stagedPath, stagedName)
@@ -193,7 +223,11 @@ func (a *App) removeSupersededLibrarySource(source, published string) error {
 	}
 	info, err := os.Lstat(sourceAbs)
 	if os.IsNotExist(err) {
-		return removeIndexed()
+		// 旧文件本来就不在，新文件是唯一副本：索引清理失败只记录告警，绝不因此回滚新文件。
+		if indexErr := removeIndexed(); indexErr != nil {
+			log.Printf("旧有损文件已不存在，清理旧索引失败（已保留新文件）: source=%s err=%v", sourceAbs, indexErr)
+		}
+		return nil
 	}
 	if err != nil {
 		return err
@@ -201,10 +235,40 @@ func (a *App) removeSupersededLibrarySource(source, published string) error {
 	if !info.Mode().IsRegular() {
 		return errors.New("旧音频不是普通文件")
 	}
-	if err := os.Remove(sourceAbs); err != nil {
+	// 先移除旧索引再删旧文件：若索引清理失败，旧文件仍在且可由调用方安全回滚新文件，
+	// 不会出现旧文件已删、索引失败导致新文件也被回滚、新旧两份都丢的情况。
+	if err := removeIndexed(); err != nil {
 		return err
 	}
-	return removeIndexed()
+	if err := os.Remove(sourceAbs); err != nil {
+		if _, statErr := os.Lstat(sourceAbs); os.IsNotExist(statErr) {
+			// 并发或已经删除：旧文件已不在，不影响新文件。
+			return nil
+		}
+		// 删除失败时旧文件仍在，尝试恢复旧索引，便于调用方回滚新文件后可重试。
+		if _, _, indexErr := a.indexOldLibraryPath(sourceAbs); indexErr != nil {
+			log.Printf("旧有损文件删除失败，恢复旧索引也失败: source=%s err=%v index_err=%v", sourceAbs, err, indexErr)
+		}
+		return err
+	}
+	return nil
+}
+
+// indexOldLibraryPath 将已存在的旧库文件重新登记到索引（用于删除失败后的恢复）。
+func (a *App) indexOldLibraryPath(path string) (audiorelease.Existing, bool, error) {
+	root := a.libraryDir()
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return audiorelease.Existing{}, false, errors.New("发布文件不在当前音乐库")
+	}
+	track := trackNumberFromName(filepath.Base(path))
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))
+	item := audiorelease.Existing{
+		RequestID: libraryFileID(path), RootID: libraryRootID(filepath.Dir(path)), Track: track,
+		Path: path, Library: root, Format: ext, SourceName: "stream-release", MetadataOnly: true,
+	}
+	ok, err := audiorelease.IndexExisting(a.engine, item)
+	return item, ok, err
 }
 func (a *App) indexReleasedPath(path string) error {
 	root := a.libraryDir()

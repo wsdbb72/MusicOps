@@ -30,11 +30,10 @@ func (a *App) pipelinePaused() bool {
 }
 
 func (a *App) setPipelinePaused(paused bool) error {
-	encoded, err := json.Marshal(map[string]any{"paused": paused, "updated_ns": a.now().UnixNano()})
+	err := a.updateJSONSetting(pipelinePauseKey, func(found bool, raw []byte) ([]byte, error) {
+		return json.Marshal(map[string]any{"paused": paused, "updated_ns": a.now().UnixNano()})
+	})
 	if err != nil {
-		return err
-	}
-	if err = a.casSaveJSON(pipelinePauseKey, encoded); err != nil {
 		return err
 	}
 	a.mu.Lock()

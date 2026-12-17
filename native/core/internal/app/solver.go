@@ -81,16 +81,41 @@ func (a *App) loadSolverSettings() (solverSettings, error) {
 	return out, nil
 }
 
+func decodeSolverSettings(found bool, raw []byte) (solverSettings, error) {
+	out := defaultSolverSettings()
+	if !found || len(raw) == 0 {
+		return out, nil
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return solverSettings{}, err
+	}
+	if !out.Explicit && out.Managed {
+		if _, ok := (&App{}).engineBinary(engineSolver); ok {
+			out.Enabled, out.AutoStart = true, true
+		}
+	}
+	return out, nil
+}
+
+// updateSolverSettings 在 CAS 重试中基于最新文档应用修改，避免并发保存覆盖字段。
+func (a *App) updateSolverSettings(mutate func(*solverSettings) error) (solverSettings, error) {
+	var saved solverSettings
+	_, err := updateTypedSetting(a, solverSettingsKey, decodeSolverSettings, func(v *solverSettings) error {
+		if err := mutate(v); err != nil {
+			return err
+		}
+		v.UpdatedNS = a.now().UnixNano()
+		saved = *v
+		return nil
+	})
+	return saved, err
+}
+
 func (a *App) saveSolverSettings(in solverSettings) (solverSettings, error) {
-	in.UpdatedNS = a.now().UnixNano()
-	encoded, err := json.Marshal(in)
-	if err != nil {
-		return solverSettings{}, err
-	}
-	if err := a.casSaveJSON(solverSettingsKey, encoded); err != nil {
-		return solverSettings{}, err
-	}
-	return in, nil
+	return a.updateSolverSettings(func(cur *solverSettings) error {
+		*cur = in
+		return nil
+	})
 }
 
 // solverTarget is the loopback solver address and the managed-service token.
@@ -187,37 +212,36 @@ func (a *App) saveSolver(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
-	previous, err := a.loadSolverSettings()
+	saved, err := a.updateSolverSettings(func(cur *solverSettings) error {
+		cur.Explicit = true
+		if body.Managed != nil {
+			cur.Managed = *body.Managed
+		}
+		if body.Enabled != nil {
+			cur.Enabled = *body.Enabled
+		}
+		if body.BaseURL != "" {
+			cur.BaseURL = strings.TrimSpace(body.BaseURL)
+		}
+		if body.Timeout != nil {
+			cur.Timeout = *body.Timeout
+		}
+		if body.Executable != "" {
+			cur.Executable = strings.TrimSpace(body.Executable)
+		}
+		if body.AutoStart != nil {
+			cur.AutoStart = *body.AutoStart
+		}
+		if err := validateSolverSettings(*cur); err != nil {
+			return settingsInvalid(err.Error())
+		}
+		return nil
+	})
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
-		return
-	}
-	next := previous
-	next.Explicit = true
-	if body.Managed != nil {
-		next.Managed = *body.Managed
-	}
-	if body.Enabled != nil {
-		next.Enabled = *body.Enabled
-	}
-	if body.BaseURL != "" {
-		next.BaseURL = strings.TrimSpace(body.BaseURL)
-	}
-	if body.Timeout != nil {
-		next.Timeout = *body.Timeout
-	}
-	if body.Executable != "" {
-		next.Executable = strings.TrimSpace(body.Executable)
-	}
-	if body.AutoStart != nil {
-		next.AutoStart = *body.AutoStart
-	}
-	if err := validateSolverSettings(next); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": err.Error()})
-		return
-	}
-	saved, err := a.saveSolverSettings(next)
-	if err != nil {
+		if message, invalid := settingsValidationMessage(err); invalid {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": message})
+			return
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}

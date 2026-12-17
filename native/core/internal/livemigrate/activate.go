@@ -373,9 +373,10 @@ func importLibrary(engine *dataengine.Engine, db *sql.DB, libraryRoot string) ([
 				MetadataOnly: true,
 			})
 			if err != nil {
-				// 迁移时单条旧文件缺失、无权限或格式不支持只跳过并记入 Notes，
+				// 迁移时单条旧文件缺失、无权限、格式不支持或记录冲突只跳过并记入 Notes，
 				// 不让一条陈旧记录导致整次迁移永久失败；存储/引擎级错误仍中止。
-				if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) || errors.Is(err, dataengine.ErrInvalidRequest) {
+				if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) ||
+					errors.Is(err, dataengine.ErrInvalidRequest) || errors.Is(err, audiorelease.ErrConflict) {
 					notes = append(notes, fmt.Sprintf("跳过旧库文件 %s：%v", path, err))
 					skipped = true
 					break

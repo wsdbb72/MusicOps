@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -157,6 +158,14 @@ func (a *App) translateLyricsForScrape(ctx context.Context, lyrics, artist, albu
 		contextText += "（专辑：" + strings.TrimSpace(album) + "）"
 	}
 	translated := make(map[int]string, len(candidates))
+	// 整份歌词共享一个总预算（2×单次上游超时），避免多 chunk 循环长期占满全局翻译槽位。
+	translateSettings, _ := a.loadAISettings()
+	translateTimeout := time.Duration(translateSettings.Timeout) * time.Second
+	if translateTimeout <= 0 {
+		translateTimeout = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, translateTimeout*2)
+	defer cancel()
 	// Group lines so each upstream request stays well below the output token
 	// budget while avoiding one HTTP call per lyric line.
 	const (
@@ -164,6 +173,9 @@ func (a *App) translateLyricsForScrape(ctx context.Context, lyrics, artist, albu
 		maxRunesPerChunk = 1200
 	)
 	for start := 0; start < len(candidates); {
+		if ctx.Err() != nil {
+			break
+		}
 		end := start
 		runes := 0
 		for end < len(candidates) && end-start < maxLinesPerChunk {

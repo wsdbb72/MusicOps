@@ -30,7 +30,6 @@ import (
 	"strings"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/cookies"
-	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/trackersearch"
 )
 
@@ -71,56 +70,42 @@ func (a *App) loadCookieSettings() (cookieSettings, error) {
 }
 
 func (a *App) updateCookieSiteState(site string, state cookieSiteState) (cookieSettings, error) {
-	for attempt := 0; attempt < 8; attempt++ {
-		var current []byte
-		var present bool
-		if err := a.engine.View(func(v *dataengine.View) error {
-			var err error
-			current, present, err = v.Get(cookieSettingsKey)
-			return err
-		}); err != nil {
-			return cookieSettings{}, err
+	return a.updateCookieSettings(func(doc *cookieSettings) {
+		if doc.Sites == nil {
+			doc.Sites = map[string]cookieSiteState{}
 		}
-		var doc cookieSettings
-		if present && len(current) > 0 {
-			if err := json.Unmarshal(current, &doc); err != nil {
-				return cookieSettings{}, err
+		doc.Sites[site] = state
+	})
+}
+
+func (a *App) updateCookieSettings(mutate func(*cookieSettings)) (cookieSettings, error) {
+	var saved cookieSettings
+	err := a.updateJSONSetting(cookieSettingsKey, func(found bool, raw []byte) ([]byte, error) {
+		doc := cookieSettings{Sites: map[string]cookieSiteState{}}
+		if found && len(raw) > 0 {
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				return nil, err
 			}
 		}
 		if doc.Sites == nil {
 			doc.Sites = map[string]cookieSiteState{}
 		}
-		doc.Sites[site] = state
+		if mutate != nil {
+			mutate(&doc)
+		}
 		doc.UpdatedNS = a.now().UnixNano()
-		encoded, err := json.Marshal(doc)
-		if err != nil {
-			return cookieSettings{}, err
-		}
-		conditions := []dataengine.Condition{{Key: cookieSettingsKey, Absent: true}}
-		if present {
-			conditions = []dataengine.Condition{{Key: cookieSettingsKey, Value: current}}
-		}
-		ok, err := a.engine.CompareAndSwap(conditions, []dataengine.Mutation{{Key: cookieSettingsKey, Value: encoded}})
-		if err != nil {
-			return cookieSettings{}, err
-		}
-		if ok {
-			return doc, nil
-		}
-	}
-	return cookieSettings{}, errors.New("cookie settings changed under the write")
+		saved = doc
+		return json.Marshal(doc)
+	})
+	return saved, err
 }
 
 func (a *App) saveCookieSettings(in cookieSettings) (cookieSettings, error) {
-	in.UpdatedNS = a.now().UnixNano()
-	encoded, err := json.Marshal(in)
-	if err != nil {
-		return cookieSettings{}, err
-	}
-	if err := a.casSaveJSON(cookieSettingsKey, encoded); err != nil {
-		return cookieSettings{}, err
-	}
-	return in, nil
+	return a.updateCookieSettings(func(doc *cookieSettings) {
+		for site, state := range in.Sites {
+			doc.Sites[site] = state
+		}
+	})
 }
 
 // savedCookie returns the Cookie header for one site's saved cookie, built

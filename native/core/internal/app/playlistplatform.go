@@ -282,9 +282,23 @@ func (a *App) loadPlaylistSources() (map[string]playlistSourceEntry, bool, error
 		cleaned[k] = entry
 	}
 	if dirty {
-		if encoded, marshalErr := json.Marshal(cleaned); marshalErr == nil {
-			_ = a.casSaveJSON([]byte("app/settings/playlist-sources"), encoded)
-		}
+		_ = a.casMutateJSON([]byte("app/settings/playlist-sources"), func(found bool, rawBytes []byte) ([]byte, error) {
+			if !found || len(rawBytes) == 0 {
+				return rawBytes, nil
+			}
+			var latest map[string]json.RawMessage
+			if err := json.Unmarshal(rawBytes, &latest); err != nil {
+				return rawBytes, nil
+			}
+			cleaned := make(map[string]playlistSourceEntry, len(latest))
+			for k, v := range latest {
+				var entry playlistSourceEntry
+				if json.Unmarshal(v, &entry) == nil {
+					cleaned[k] = entry
+				}
+			}
+			return json.Marshal(cleaned)
+		})
 	}
 	return cleaned, true, nil
 }
@@ -482,6 +496,8 @@ func sameRemoteID(raw any, id string) bool {
 }
 
 func (a *App) writeSavedPlaylist(slug, name string, tracks []playlistTrack) error {
+	// 旧订阅 ID 可能含大写/非法字符，按统一规则规范化后再写入文件。
+	slug = normalizeSubscriptionPlaylistID(slug)
 	if !playlistSlugPattern.MatchString(slug) {
 		return errors.New("歌单名称无法保存")
 	}

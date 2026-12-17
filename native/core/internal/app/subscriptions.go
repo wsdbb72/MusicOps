@@ -53,6 +53,21 @@ func (a *App) subscriptionPath() string {
 	return filepath.Join(a.Dir, "subscriptions.json")
 }
 
+// normalizeSubscriptionPlaylistID 把旧版遗留的歌单 ID（例如含大写的
+// youtube-PL...）规范化为可安全写入 .m3u 的小写 slug；已是合法 slug 的 ID
+// 原样返回。
+func normalizeSubscriptionPlaylistID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" || playlistSlugPattern.MatchString(id) {
+		return id
+	}
+	slug := playlistSlug(id)
+	if slug != "" && playlistSlugPattern.MatchString(slug) {
+		return slug
+	}
+	return id
+}
+
 func (a *App) loadSubscriptions() ([]playlistSubscription, error) {
 	data, err := os.ReadFile(a.subscriptionPath())
 	if err != nil {
@@ -68,7 +83,21 @@ func (a *App) loadSubscriptions() ([]playlistSubscription, error) {
 	if rows == nil {
 		rows = []playlistSubscription{}
 	}
-	return rows, nil
+	// 读取时兼容旧版未 slug 化的订阅 ID，并对规范化后重复的条目去重。
+	normalized := make([]playlistSubscription, 0, len(rows))
+	seen := make(map[string]int, len(rows))
+	for _, row := range rows {
+		row.PlaylistID = normalizeSubscriptionPlaylistID(row.PlaylistID)
+		if idx, dup := seen[row.PlaylistID]; dup && row.PlaylistID != "" {
+			if len(row.Seen) > len(normalized[idx].Seen) || row.LastChecked > normalized[idx].LastChecked {
+				normalized[idx] = row
+			}
+			continue
+		}
+		seen[row.PlaylistID] = len(normalized)
+		normalized = append(normalized, row)
+	}
+	return normalized, nil
 }
 
 func (a *App) storeSubscriptions(rows []playlistSubscription) error {
@@ -100,7 +129,14 @@ func (a *App) saveSubscription(w http.ResponseWriter, r *http.Request) {
 		Platform        string `json:"platform"`
 		RemoteID        string `json:"remote_id"`
 	}
-	if err := decode(r, &body); err != nil || (body.Artist == "" && !playlistSlugPattern.MatchString(body.PlaylistID)) || (body.Artist != "" && body.PlaylistID != "") {
+	if err := decode(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
+		return
+	}
+	if body.Artist == "" {
+		body.PlaylistID = normalizeSubscriptionPlaylistID(body.PlaylistID)
+	}
+	if (body.Artist == "" && !playlistSlugPattern.MatchString(body.PlaylistID)) || (body.Artist != "" && body.PlaylistID != "") {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
@@ -193,7 +229,12 @@ func (a *App) pauseSubscription(w http.ResponseWriter, r *http.Request) {
 		PlaylistID string `json:"playlist_id"`
 		Paused     bool   `json:"paused"`
 	}
-	if err := decode(r, &body); err != nil || !playlistSlugPattern.MatchString(body.PlaylistID) {
+	if err := decode(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
+		return
+	}
+	body.PlaylistID = normalizeSubscriptionPlaylistID(body.PlaylistID)
+	if !playlistSlugPattern.MatchString(body.PlaylistID) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
@@ -216,7 +257,12 @@ func (a *App) deleteSubscription(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		PlaylistID string `json:"playlist_id"`
 	}
-	if err := decode(r, &body); err != nil || !playlistSlugPattern.MatchString(body.PlaylistID) {
+	if err := decode(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
+		return
+	}
+	body.PlaylistID = normalizeSubscriptionPlaylistID(body.PlaylistID)
+	if !playlistSlugPattern.MatchString(body.PlaylistID) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
@@ -251,7 +297,12 @@ func (a *App) checkSubscription(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		PlaylistID string `json:"playlist_id"`
 	}
-	if err := decode(r, &body); err != nil || !playlistSlugPattern.MatchString(body.PlaylistID) {
+	if err := decode(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
+		return
+	}
+	body.PlaylistID = normalizeSubscriptionPlaylistID(body.PlaylistID)
+	if !playlistSlugPattern.MatchString(body.PlaylistID) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
@@ -284,6 +335,7 @@ func (a *App) runDueSubscriptions() {
 }
 
 func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]any, error) {
+	playlistID = normalizeSubscriptionPlaylistID(playlistID)
 	if !a.subscriptionCheckMu.TryLock() {
 		return nil, errors.New("已有订阅正在检查，请稍后重试")
 	}
@@ -305,6 +357,8 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 		return nil, errSubscriptionNotFound
 	}
 	row := rows[index]
+	// 旧版未 slug 化的 ID 在本次检查写回时一并迁移为规范化 ID。
+	row.PlaylistID = playlistID
 	if row.Paused && !manual {
 		a.mu.Unlock()
 		return map[string]any{"ok": true, "subscription": row, "queued": 0, "job_ids": []string{}, "downloaded": false}, nil
@@ -820,10 +874,19 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 }
 
 func (a *App) readSavedPlaylist(id string) ([]playlistTrack, string, error) {
+	raw := strings.TrimSpace(id)
+	id = normalizeSubscriptionPlaylistID(raw)
 	if !playlistSlugPattern.MatchString(id) {
 		return nil, "", errors.New("歌单 ID 无效")
 	}
-	data, err := os.ReadFile(filepath.Join(a.savedPlaylistsDir(), id+".m3u"))
+	dir := a.savedPlaylistsDir()
+	data, err := os.ReadFile(filepath.Join(dir, id+".m3u"))
+	if err != nil && raw != "" && raw != id {
+		// 兼容旧版未 slug 化 ID 保存的文件（例如 youtube-PL...）。
+		if legacy := filepath.Base(raw); legacy == raw && legacy != "." && legacy != ".." && !strings.ContainsAny(legacy, `/\`) {
+			data, err = os.ReadFile(filepath.Join(dir, legacy+".m3u"))
+		}
+	}
 	if err != nil {
 		return nil, "", errors.New("找不到该歌单")
 	}
@@ -835,6 +898,7 @@ func (a *App) readSavedPlaylist(id string) ([]playlistTrack, string, error) {
 }
 
 func (a *App) updateStoredSubscription(row playlistSubscription) error {
+	row.PlaylistID = normalizeSubscriptionPlaylistID(row.PlaylistID)
 	return a.rewriteSubscription(row.PlaylistID, func(rows []playlistSubscription) ([]playlistSubscription, error) {
 		for i := range rows {
 			if rows[i].PlaylistID == row.PlaylistID {
@@ -875,6 +939,7 @@ func sharedSubscriptionArtist(tracks []playlistTrack) string {
 }
 
 func (a *App) upsertStoredSubscription(row playlistSubscription) error {
+	row.PlaylistID = normalizeSubscriptionPlaylistID(row.PlaylistID)
 	return a.rewriteSubscription(row.PlaylistID, func(rows []playlistSubscription) ([]playlistSubscription, error) {
 		for i := range rows {
 			if rows[i].PlaylistID == row.PlaylistID {
@@ -887,6 +952,7 @@ func (a *App) upsertStoredSubscription(row playlistSubscription) error {
 }
 
 func (a *App) updateSubscription(id string, edit func(*playlistSubscription)) (playlistSubscription, error) {
+	id = normalizeSubscriptionPlaylistID(id)
 	var updated playlistSubscription
 	err := a.rewriteSubscription(id, func(rows []playlistSubscription) ([]playlistSubscription, error) {
 		for i := range rows {
@@ -902,6 +968,7 @@ func (a *App) updateSubscription(id string, edit func(*playlistSubscription)) (p
 }
 
 func (a *App) rewriteSubscription(id string, edit func([]playlistSubscription) ([]playlistSubscription, error)) error {
+	id = normalizeSubscriptionPlaylistID(id)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	rows, err := a.loadSubscriptions()

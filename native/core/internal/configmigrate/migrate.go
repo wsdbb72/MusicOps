@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
+	"github.com/wsdbb72/MusicOps/native/core/internal/sqliteuri"
 	"github.com/wsdbb72/MusicOps/native/core/internal/vault"
 
 	_ "modernc.org/sqlite"
@@ -562,7 +563,5 @@ func nativeStorePresent(dir string) bool {
 }
 
 func sqliteReadOnlyDSN(path string) string {
-	// 对 URI 特殊字符转义，避免临时路径含 #/?/% 时 SQLite URI 解析失败。
-	escaped := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(filepath.ToSlash(path))
-	return "file:" + escaped + "?mode=ro&_pragma=query_only(1)"
+	return sqliteuri.ReadOnlyDSN(path)
 }

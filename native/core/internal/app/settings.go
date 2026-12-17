@@ -40,29 +40,15 @@ func (a *App) loadJSONSetting(key []byte, out any) (bool, error) {
 // compare-and-swap retry the older settings writers use: up to 8 attempts
 // against a value that changed under the write.
 func (a *App) casSaveJSON(key, encoded []byte) error {
-	for attempt := 0; attempt < 8; attempt++ {
-		var current []byte
-		var present bool
-		if err := a.engine.View(func(v *dataengine.View) error {
-			var err error
-			current, present, err = v.Get(key)
-			return err
-		}); err != nil {
-			return err
-		}
-		conditions := []dataengine.Condition{{Key: key, Absent: true}}
-		if present {
-			conditions = []dataengine.Condition{{Key: key, Value: current}}
-		}
-		ok, err := a.engine.CompareAndSwap(conditions, []dataengine.Mutation{{Key: key, Value: encoded}})
-		if err != nil {
-			return err
-		}
-		if ok {
-			return nil
-		}
-	}
-	return errors.New("settings changed under the write")
+	return a.casMutateJSON(key, func(found bool, current []byte) ([]byte, error) {
+		return encoded, nil
+	})
+}
+
+// casMutateJSON 在每次 CAS 重试时基于最新读取到的 current 重新计算最终字节，
+// 避免用入口处的旧快照覆盖并发更新（例如扫描缓存条目被并发失效）。
+func (a *App) casMutateJSON(key []byte, mutate func(found bool, current []byte) ([]byte, error)) error {
+	return a.updateJSONSetting(key, mutate)
 }
 
 // updateJSONSetting applies mutate to the stored document and writes the

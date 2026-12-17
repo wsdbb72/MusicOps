@@ -94,6 +94,12 @@ func (a *App) fetchNetease(ctx context.Context, spec remotePlatform, origin, id,
 			}
 		}
 	}
+	// 详情接口返回空 songs（版权下架/灰歌/异常空数组）时不能当成完整的空歌单，
+	// 否则会用空列表覆盖本地已有名单和订阅。真实空歌单由 trackCount==0 且无
+	// trackIds/tracks 区分。
+	if len(tracks) == 0 && (len(ids) > 0 || len(rawTracks) > 0 || decoded.Playlist.TrackCount > 0) {
+		return remotePlaylist{}, errors.New("网易云音乐歌单没有可读曲目")
+	}
 	name := decoded.Playlist.Name
 	if name == "" {
 		name = spec.Name

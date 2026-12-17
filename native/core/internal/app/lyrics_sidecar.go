@@ -63,8 +63,17 @@ func writeLyricsSidecarWithMode(audioPath, lyrics string, overwrite bool) error 
 	if !lyricsTextUsable(body) {
 		return errors.New("lrc: refusing lyrics with masked word placeholders")
 	}
-	if overwrite {
-		if err := replaceFileAtomically(lrc.SidecarPath(audioPath), []byte(body+"\n"), 0); err != nil {
+	standard := lrc.SidecarPath(audioPath)
+	// 零字节/占位（不可用）的 .lrc 虽已存在，但不是用户有效歌词：no-overwrite
+	// 模式下也要允许原子覆盖修复，否则回填任务会永远卡在 already exists。
+	replace := overwrite
+	if !replace {
+		if info, err := os.Stat(standard); err == nil && info.Mode().IsRegular() && !lyricsSidecarFileUsable(standard) {
+			replace = true
+		}
+	}
+	if replace {
+		if err := replaceFileAtomically(standard, []byte(body+"\n"), 0); err != nil {
 			return err
 		}
 	} else {

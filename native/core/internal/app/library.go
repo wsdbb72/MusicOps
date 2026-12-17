@@ -989,6 +989,9 @@ type mergeReceipt struct {
 	Moved     []mergeMove `json:"moved"`
 	CreatedNS int64       `json:"created_ns"`
 	Restored  bool        `json:"restored"`
+	// RestoredCount 记录已成功恢复的 Moved 前缀长度，使恢复中途失败后重试
+	// 可以跳过已完成项并最终收敛。
+	RestoredCount int `json:"restored_count,omitempty"`
 }
 
 // mergeMove is one quarantined file (audio or its sidecar).
@@ -1102,11 +1105,28 @@ func (a *App) duplicateMerge(w http.ResponseWriter, r *http.Request) {
 	// Fill the keeper's empty fields from the duplicates before anything
 	// moves (Python duplicates.py parity): a loser often carries the genre or
 	// the date the keeper lost. A failure here refuses the merge with nothing
-	// moved yet.
-	filled, err := a.fillMissingTags(group)
+	// moved yet. The keeper backup stays alive until the merge commits so any
+	// later failure rolls the tag write back together with the file moves.
+	filled, commitTags, rollbackTags, err := a.fillMissingTagsTransaction(group)
 	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "code": "MERGE_TAG_FAILED", "error": "补写标签失败，文件没有移动", "restored": tagMutationRestored(err)})
 		return
+	}
+	tagsCommitted := false
+	defer func() {
+		if !tagsCommitted && rollbackTags != nil {
+			if rollbackErr := rollbackTags(); rollbackErr != nil {
+				log.Printf("duplicate merge tag rollback failed group_id=%s err=%v", group.GroupID, rollbackErr)
+			}
+		}
+	}()
+	commitTagWrite := func() {
+		if !tagsCommitted {
+			tagsCommitted = true
+			if commitTags != nil {
+				commitTags()
+			}
+		}
 	}
 	if len(filled) > 0 {
 		// fillMissingTags rewrote the keeper's bytes and refreshed its digest.
@@ -1248,12 +1268,14 @@ func (a *App) duplicateMerge(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "MERGE_CONFLICT"})
 			return
 		}
+		commitTagWrite()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "replayed": true, "merge_id": existing.MergeID, "group_id": existing.GroupID, "kept": existing.Keep, "quarantined": existing.Moved})
 		return
 	}
 	// The keeper is proven to satisfy the same playlist bindings as every
 	// quarantined copy above. Keep the immutable playlist index warm; each
 	// removed path is still re-verified and the keeper now answers the row.
+	commitTagWrite()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "merge_id": receipt.MergeID, "group_id": receipt.GroupID, "kept": receipt.Keep, "quarantined": receipt.Moved, "filled_fields": filled, "aliases_linked": aliasesLinked})
 }
 
@@ -1407,16 +1429,31 @@ func tagMutationRestored(err error) bool {
 }
 
 func (a *App) fillMissingTags(group *duplicateGroup) ([]string, error) {
+	filled, commit, _, err := a.fillMissingTagsTransaction(group)
+	if err != nil {
+		return nil, err
+	}
+	if commit != nil {
+		commit()
+	}
+	return filled, nil
+}
+
+// fillMissingTagsTransaction applies the same fill but keeps the keeper backup
+// until commit is called. rollback restores the original keeper bytes and
+// refreshes its published digest; callers that fail after filling must invoke
+// it so a failed merge never leaves keeper tags changed without a receipt.
+func (a *App) fillMissingTagsTransaction(group *duplicateGroup) ([]string, func(), func() error, error) {
 	if group == nil || group.Keep == nil || group.Keep.File == "" {
-		return nil, dataengine.ErrInvalidRequest
+		return nil, nil, nil, dataengine.ErrInvalidRequest
 	}
 	keeperPath := a.libraryFilePath(group.Keep.LibraryDir, group.Keep.File)
 	if !strings.EqualFold(filepath.Ext(keeperPath), ".flac") {
-		return nil, nil
+		return nil, nil, nil, nil
 	}
 	keeper, err := readFLACTagsPrefix(keeperPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	candidates := map[string]map[string]bool{}
 	for _, file := range group.Files {
@@ -1468,18 +1505,18 @@ func (a *App) fillMissingTags(group *duplicateGroup) ([]string, error) {
 		}
 	}
 	if len(updates) == 0 {
-		return nil, nil
+		return nil, nil, nil, nil
 	}
 	if err := checkNotHardlinked(keeperPath); err != nil {
-		return nil, &tagMutationError{restored: true, err: err}
+		return nil, nil, nil, &tagMutationError{restored: true, err: err}
 	}
 	backup, err := backupFile(keeperPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	fail := func(cause error) ([]string, error) {
+	fail := func(cause error) ([]string, func(), func() error, error) {
 		restored, resultErr := restoreBackupOnFailure(keeperPath, backup, cause)
-		return nil, &tagMutationError{restored: restored, err: resultErr}
+		return nil, nil, nil, &tagMutationError{restored: restored, err: resultErr}
 	}
 	if err := writeFLACTags(keeperPath, updates); err != nil {
 		return fail(err)
@@ -1491,8 +1528,15 @@ func (a *App) fillMissingTags(group *duplicateGroup) ([]string, error) {
 	if _, err := audiorelease.RefreshPathDigests(a.engine, []string{keeperPath}); err != nil {
 		return fail(err)
 	}
-	_ = os.Remove(backup)
-	return filled, nil
+	commit := func() { _ = os.Remove(backup) }
+	rollback := func() error {
+		if err := restoreBackup(keeperPath, backup); err != nil {
+			return err
+		}
+		_, err := audiorelease.RefreshPathDigests(a.engine, []string{keeperPath})
+		return err
+	}
+	return filled, commit, rollback, nil
 }
 
 // mergeSeedingGuard refuses a merge whose files qBittorrent still holds. A
@@ -1795,77 +1839,131 @@ func (a *App) duplicateRestore(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "replayed": true, "merge_id": receipt.MergeID, "restored": receipt.Moved, "records_recovered": recovered})
 		return
 	}
-	// Verify every quarantined file first; restore nothing until all check out.
-	for _, move := range receipt.Moved {
-		digest, err := hashFile(move.Quarantine)
-		if err != nil || digest != move.SHA256 {
+	if receipt.RestoredCount < 0 || receipt.RestoredCount > len(receipt.Moved) {
+		receipt.RestoredCount = 0
+	}
+	// Verify every quarantined file first (streaming hash, never whole-file
+	// ReadFile); restore nothing until all check out. A previous interrupted
+	// restore may already have moved earlier items back, which is recognized by
+	// the matching destination digest even when the receipt was not updated.
+	for i, move := range receipt.Moved {
+		if i < receipt.RestoredCount {
+			if digest, err := hashFile(move.From); err != nil || digest != move.SHA256 {
+				writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "RESTORE_CONFLICT", "error": "已恢复文件已变化或丢失，拒绝恢复"})
+				return
+			}
+			continue
+		}
+		if digest, err := hashFile(move.Quarantine); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if destDigest, destErr := hashFile(move.From); destErr == nil && destDigest == move.SHA256 {
+					continue
+				}
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "RESTORE_CONFLICT", "error": "隔离区文件已变化或丢失，拒绝恢复"})
+			return
+		} else if digest != move.SHA256 {
 			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "RESTORE_CONFLICT", "error": "隔离区文件已变化或丢失，拒绝恢复"})
 			return
 		}
-		if existing, err := os.ReadFile(move.From); err == nil {
-			sum := sha256.Sum256(existing)
-			if hex.EncodeToString(sum[:]) != move.SHA256 {
+		if destDigest, err := hashFile(move.From); err == nil {
+			if destDigest != move.SHA256 {
 				writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "RESTORE_CONFLICT", "error": "目标位置已有不同内容，拒绝覆盖"})
 				return
 			}
 			// The destination already holds identical bytes: the
 			// quarantine copy is redundant, drop it below.
-		}
-	}
-	restored := []mergeMove{}
-	for _, move := range receipt.Moved {
-		if existing, err := os.ReadFile(move.From); err == nil {
-			sum := sha256.Sum256(existing)
-			if hex.EncodeToString(sum[:]) == move.SHA256 {
-				_ = os.Remove(move.Quarantine)
-				restored = append(restored, move)
-				removeEmptyParents(filepath.Dir(move.Quarantine), filepath.Join(a.Dir, "quarantine"))
-				continue
-			}
-		}
-		if err := os.MkdirAll(filepath.Dir(move.From), 0o700); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE"})
-			return
-		}
-		if err := moveCheckedFile(move.Quarantine, move.From, move.SHA256); err != nil {
+		} else if !errors.Is(err, os.ErrNotExist) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": err.Error()})
 			return
 		}
+	}
+	persistReceipt := func() error {
+		var current []byte
+		present := false
+		if err := a.engine.View(func(v *dataengine.View) error {
+			raw, ok, err := v.Get(mergeReceiptKey(receipt.MergeID))
+			if err == nil && ok {
+				current, present = raw, true
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+		if !present {
+			return errors.New("receipt missing")
+		}
+		encoded, err := json.Marshal(receipt)
+		if err != nil {
+			return err
+		}
+		ok, err := mergeReceiptCompareAndSwap(
+			a.engine,
+			[]dataengine.Condition{{Key: mergeReceiptKey(receipt.MergeID), Value: current}},
+			[]dataengine.Mutation{{Key: mergeReceiptKey(receipt.MergeID), Value: encoded}},
+		)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("receipt changed concurrently")
+		}
+		return nil
+	}
+	reportReceiptError := func(cause error) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": "files restored but the receipt could not be updated: " + cause.Error()})
+	}
+	restored := []mergeMove{}
+	for i, move := range receipt.Moved {
+		if i < receipt.RestoredCount {
+			restored = append(restored, move)
+			continue
+		}
+		destMatches := false
+		if digest, err := hashFile(move.From); err == nil {
+			if digest != move.SHA256 {
+				writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "RESTORE_CONFLICT", "error": "目标位置已有不同内容，拒绝覆盖"})
+				return
+			}
+			destMatches = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": err.Error()})
+			return
+		}
+		if destMatches {
+			if err := os.Remove(move.Quarantine); err != nil && !errors.Is(err, os.ErrNotExist) {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": err.Error()})
+				return
+			}
+		} else {
+			if err := os.MkdirAll(filepath.Dir(move.From), 0o700); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE"})
+				return
+			}
+			if err := moveCheckedFile(move.Quarantine, move.From, move.SHA256); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": err.Error()})
+				return
+			}
+		}
 		restored = append(restored, move)
+		receipt.RestoredCount = i + 1
+		if i == len(receipt.Moved)-1 {
+			receipt.Restored = true
+		}
+		// 每恢复一项就持久化进度，失败后可重试并跳过已完成项。
+		if err := persistReceipt(); err != nil {
+			reportReceiptError(err)
+			return
+		}
 		removeEmptyParents(filepath.Dir(move.Quarantine), filepath.Join(a.Dir, "quarantine"))
 	}
-	receipt.Restored = true
-	encoded, err := json.Marshal(receipt)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE"})
-		return
-	}
-	// Best effort: the files are already back; a lost receipt update is
-	// reported, not hidden, so a second restore replays from the files.
-	// The condition is the exact bytes read, so a concurrent change to
-	// the receipt fails instead of overwriting.
-	var current []byte
-	_ = a.engine.View(func(v *dataengine.View) error {
-		raw, ok, err := v.Get(mergeReceiptKey(receipt.MergeID))
-		if err == nil && ok {
-			current = raw
+	if !receipt.Restored {
+		receipt.Restored = true
+		receipt.RestoredCount = len(receipt.Moved)
+		if err := persistReceipt(); err != nil {
+			reportReceiptError(err)
+			return
 		}
-		return err
-	})
-	ok, err := mergeReceiptCompareAndSwap(
-		a.engine,
-		[]dataengine.Condition{{Key: mergeReceiptKey(receipt.MergeID), Value: current}},
-		[]dataengine.Mutation{{Key: mergeReceiptKey(receipt.MergeID), Value: encoded}},
-	)
-	if err != nil || !ok {
-		message := "files restored but the receipt could not be updated"
-		if err != nil {
-			message += ": " + err.Error()
-		} else {
-			message += ": receipt changed concurrently"
-		}
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": message})
-		return
 	}
 	a.invalidatePlaylistLibraryCache()
 	recovered, recoveryErrors := a.recoverRestoredMergeRecords(restored)
@@ -2202,6 +2300,9 @@ func (a *App) artistFolderRelocate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
+	// 与去重合并/恢复串行化，避免同一库文件在目录整理与隔离之间竞态。
+	a.duplicateMu.Lock()
+	defer a.duplicateMu.Unlock()
 	plans, err := a.planArtistFolders()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE"})

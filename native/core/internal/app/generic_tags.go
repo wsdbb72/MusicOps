@@ -276,6 +276,11 @@ func genericFFmpegMetadataArgs(path, tempPath string, updates map[string][]strin
 			continue
 		}
 		key := genericFFmpegMetadataKey(field)
+		if key == "artists" {
+			// ARTISTS 是 Vorbis comment 的多艺人字段；MP3/M4A 等非 FLAC 容器
+			// 不接受也不应该写出这个非标准键。
+			continue
+		}
 		value := strings.Join(values, " / ")
 		if key == "album_artist" {
 			value = primaryAlbumArtistValue(values...)
@@ -322,38 +327,59 @@ func writeGenericFLACTags(ctx context.Context, path string, updates map[string][
 	for key, values := range current.Raw {
 		merged[strings.ToUpper(strings.TrimSpace(key))] = append([]string(nil), values...)
 	}
-	fields := make([]string, 0, len(updates))
-	if rawArtist, ok := updates["ARTIST"]; ok {
-		artists := normalizedArtistValues(rawArtist)
-		if extra, okExtra := updates["ARTISTS"]; okExtra && len(extra) > 0 {
-			if parsed := normalizedArtistValues(extra); len(parsed) > 0 {
-				artists = parsed
-			}
-		}
-		if len(rawArtist) == 0 {
-			delete(merged, "ARTIST")
-			delete(merged, "ARTISTS")
-		} else if len(artists) > 1 {
-			merged["ARTIST"] = []string{artistDisplayCredit(artists)}
-			merged["ARTISTS"] = append([]string(nil), artists...)
-			if _, explicit := updates["ALBUMARTISTS"]; !explicit {
-				merged["ALBUMARTISTS"] = append([]string(nil), artists...)
-			}
-		} else if len(artists) > 0 {
-			merged["ARTIST"] = []string{artistDisplayCredit(artists)}
-			delete(merged, "ARTISTS")
-		}
-		deleteArtistAliasTags(merged)
-	}
+	normalized := make(map[string][]string, len(updates))
 	for field, values := range updates {
 		key := genericVorbisTagKey(field)
 		if key == "" {
 			continue
 		}
+		normalized[key] = append([]string(nil), values...)
+	}
+	fields := make([]string, 0, len(normalized))
+	rawArtist, hasArtist := normalized["ARTIST"]
+	extraArtists, hasArtists := normalized["ARTISTS"]
+	if hasArtist || hasArtists {
+		raw := rawArtist
+		if !hasArtist {
+			raw = extraArtists
+		}
+		artists := normalizedArtistValues(raw)
+		if hasArtists && len(extraArtists) > 0 {
+			if parsed := normalizedArtistValues(extraArtists); len(parsed) > 0 {
+				artists = parsed
+			}
+		}
+		explicitDelete := hasArtist && len(rawArtist) == 0 && !hasArtists
+		if explicitDelete || len(artists) == 0 {
+			delete(merged, "ARTIST")
+			delete(merged, "ARTISTS")
+		} else if len(artists) > 1 {
+			merged["ARTIST"] = []string{artistDisplayCredit(artists)}
+			merged["ARTISTS"] = append([]string(nil), artists...)
+			if _, explicit := normalized["ALBUMARTISTS"]; !explicit {
+				merged["ALBUMARTISTS"] = append([]string(nil), artists...)
+			}
+		} else {
+			merged["ARTIST"] = []string{artistDisplayCredit(artists)}
+			if hasArtists {
+				merged["ARTISTS"] = append([]string(nil), artists...)
+			} else {
+				delete(merged, "ARTISTS")
+			}
+		}
+		deleteArtistAliasTags(merged)
+		if hasArtist || hasArtists {
+			fields = append(fields, "artist")
+		}
+		if hasArtists || len(artists) > 1 {
+			fields = append(fields, "artists")
+		}
+	}
+	for key, values := range normalized {
 		if key == "ARTIST" || key == "ARTISTS" {
 			continue
 		}
-		fields = append(fields, strings.ToLower(field))
+		fields = append(fields, strings.ToLower(key))
 		if len(values) == 0 {
 			delete(merged, key)
 			continue
@@ -394,7 +420,18 @@ func writeGenericFLACTags(ctx context.Context, path string, updates map[string][
 	}
 	_ = os.Remove(backup)
 	sort.Strings(fields)
+	fields = compactSortedStrings(fields)
 	return fields, nil
+}
+
+func compactSortedStrings(values []string) []string {
+	out := values[:0]
+	for _, value := range values {
+		if len(out) == 0 || out[len(out)-1] != value {
+			out = append(out, value)
+		}
+	}
+	return out
 }
 
 func writeGenericTags(ctx context.Context, path string, updates map[string][]string) ([]string, error) {
@@ -448,6 +485,9 @@ func writeGenericTags(ctx context.Context, path string, updates map[string][]str
 	_ = os.Remove(backup)
 	fields := make([]string, 0, len(updates))
 	for field := range updates {
+		if genericFFmpegMetadataKey(field) == "artists" {
+			continue
+		}
 		fields = append(fields, strings.ToLower(field))
 	}
 	return fields, nil

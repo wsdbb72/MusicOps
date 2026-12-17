@@ -59,7 +59,10 @@ func Normalize(value string) string {
 	return textnorm.Fold(value)
 }
 
-// Tokens returns the sorted, deduplicated canonical version tokens in text.
+// Tokens returns the sorted canonical version tokens in text, preserving
+// multiplicity. A title whose body already contains "Live" or "Remix" must not
+// collapse to the same token multiset as the studio version when a parenthesized
+// qualifier adds the same word again ("Live Forever" vs "Live Forever (Live)").
 // "完整版" is intentionally treated as filler so the historical
 // "触电 (完整版)" == "觸電" behaviour stays intact.
 func Tokens(text string) []string {
@@ -67,10 +70,10 @@ func Tokens(text string) []string {
 	if folded == "" {
 		return nil
 	}
-	seen := map[string]struct{}{}
+	out := []string{}
 	for _, item := range patterns {
-		if item.expr.MatchString(folded) {
-			seen[item.token] = struct{}{}
+		for range item.expr.FindAllStringIndex(folded, -1) {
+			out = append(out, item.token)
 		}
 	}
 	for _, match := range speedMultiplier.FindAllStringSubmatch(folded, -1) {
@@ -81,14 +84,10 @@ func Tokens(text string) []string {
 		if err != nil {
 			continue
 		}
-		seen["speed:"+strconv.FormatFloat(value, 'f', -1, 64)+"x"] = struct{}{}
+		out = append(out, "speed:"+strconv.FormatFloat(value, 'f', -1, 64)+"x")
 	}
-	if len(seen) == 0 {
+	if len(out) == 0 {
 		return nil
-	}
-	out := make([]string, 0, len(seen))
-	for token := range seen {
-		out = append(out, token)
 	}
 	sort.Strings(out)
 	return out

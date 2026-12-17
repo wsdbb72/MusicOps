@@ -1650,6 +1650,34 @@ func ingestFileMatchesTrackOnly(plan downloadPlan, source, torrentPath string) b
 	return true
 }
 
+// rollbackOwnership records, per receipt, what this run itself wrote to disk.
+// Release may adopt identical bytes that another root (or the user) already has
+// at the same path, so a cancel must only ever delete a file this run created
+// and nobody else references, and a lyrics sidecar only when this run wrote it.
+type rollbackOwnership struct {
+	createdAudio bool
+	wroteLyrics  bool
+}
+
+// rollbackPublishReceipts 回滚本次下载入库已经发布的曲目记录与自建文件；当前
+// 曲目在 Release 成功后立即纳入 receipts/owned，以便后续步骤失败时一并回滚。
+func rollbackPublishReceipts(engine *dataengine.Engine, rootJobID string, receipts []publishReceipt, owned []rollbackOwnership) {
+	for i, r := range receipts {
+		pos, _ := strconv.Atoi(r.TrackID)
+		if err := audiorelease.RemoveIndexed(engine, r.RequestID, rootJobID, pos); err != nil {
+			// The record is still there: its file must stay with it.
+			continue
+		}
+		if r.Path == "" || i >= len(owned) || !owned[i].createdAudio {
+			continue
+		}
+		removed, err := audiorelease.RemoveRolledBackFile(engine, r.Path, r.SHA256)
+		if err == nil && removed && owned[i].wroteLyrics {
+			_ = os.Remove(lyricsSidecarPath(r.Path))
+		}
+	}
+}
+
 func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution, plan downloadPlan, meta qbittorrent.Metainfo, seedDir string) ([]publishReceipt, error) {
 	incoming, library := a.workPath("incoming"), a.libraryDir()
 	if err := os.MkdirAll(incoming, 0o700); err != nil || os.MkdirAll(library, 0o700) != nil {
@@ -1689,31 +1717,9 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 		return nil, err
 	}
 	receipts := []publishReceipt{}
-	// rollbackOwned records, per receipt, what this run itself wrote to disk.
-	// Release may adopt identical bytes that another root (or the user)
-	// already has at the same path, so a cancel must only ever delete a file
-	// this run created and nobody else references, and a lyrics sidecar only
-	// when this run wrote it.
-	type rollbackOwnership struct {
-		createdAudio bool
-		wroteLyrics  bool
-	}
 	rollbackOwned := []rollbackOwnership{}
 	rollbackReceipts := func() {
-		for i, r := range receipts {
-			pos, _ := strconv.Atoi(r.TrackID)
-			if err := audiorelease.RemoveIndexed(a.engine, r.RequestID, plan.RootJobID, pos); err != nil {
-				// The record is still there: its file must stay with it.
-				continue
-			}
-			if r.Path == "" || i >= len(rollbackOwned) || !rollbackOwned[i].createdAudio {
-				continue
-			}
-			removed, err := audiorelease.RemoveRolledBackFile(a.engine, r.Path, r.SHA256)
-			if err == nil && removed && rollbackOwned[i].wroteLyrics {
-				_ = os.Remove(lyricsSidecarPath(r.Path))
-			}
-		}
+		rollbackPublishReceipts(a.engine, plan.RootJobID, receipts, rollbackOwned)
 		if len(receipts) > 0 {
 			a.invalidatePlaylistLibraryCache()
 		}
@@ -1850,29 +1856,32 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 			return nil, downloadError(class, "入库失败："+filepath.Base(f.Path))
 		}
 		a.invalidatePlaylistLibraryCache()
+		// Release 成功后立即把当前曲目纳入回滚状态；后续任何一步失败时
+		// rollbackReceipts 才会连同当前曲目一起删除记录与已创建文件。
+		receipts = append(receipts, publishReceipt{
+			TrackID: strconv.Itoa(position), RequestID: result.RequestID, SHA256: result.SHA256,
+			Format: result.Format, Origin: result.Origin, SourceName: result.SourceName,
+			DecodeState: result.DecodeState, Scrape: scrape,
+		})
+		rollbackOwned = append(rollbackOwned, rollbackOwnership{createdAudio: result.Created})
+		currentIdx := len(receipts) - 1
 		publishedPath, pathFound, pathErr := audiorelease.PathFor(a.engine, result.RequestID)
 		if pathErr != nil || !pathFound {
 			cleanupIncoming(copiedName, convertedName, incomingName)
 			rollbackReceipts()
 			return nil, downloadError("INGEST_FAILED", "已发布音频，但无法确认最终入库路径")
 		}
-		wroteLyrics := false
+		receipts[currentIdx].Path = publishedPath
 		if scrape != nil && scrape.lyrics != "" && !hasLyricsSidecar(publishedPath) {
 			if err := writeLyricsSidecar(publishedPath, scrape.lyrics); err != nil {
 				cleanupIncoming(copiedName, convertedName, incomingName)
 				rollbackReceipts()
 				return nil, downloadError("SCRAPE_FAILED", "歌词侧车写入失败")
 			}
-			wroteLyrics = true
+			rollbackOwned[currentIdx].wroteLyrics = true
 		}
 		a.ensureCompilationCoverForPath(publishedPath)
 		cleanupIncoming(copiedName, convertedName, incomingName)
-		receipts = append(receipts, publishReceipt{
-			TrackID: strconv.Itoa(position), RequestID: result.RequestID, Path: publishedPath, SHA256: result.SHA256,
-			Format: result.Format, Origin: result.Origin, SourceName: result.SourceName,
-			DecodeState: result.DecodeState, Scrape: scrape,
-		})
-		rollbackOwned = append(rollbackOwned, rollbackOwnership{createdAudio: result.Created, wroteLyrics: wroteLyrics})
 	}
 	if len(receipts) == 0 {
 		if present > 0 {

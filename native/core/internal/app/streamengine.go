@@ -748,7 +748,7 @@ func streamPlaylistCardMatches(plan SearchPlan, song streamSong) bool {
 	if trackTitle == "" {
 		trackTitle = strings.TrimSpace(neteasePlaylistTitle(plan))
 	}
-	if trackTitle != "" && !streamGelatoRemixAlias(plan, song) && streamVersionConflict(trackTitle, song.Name) {
+	if trackTitle != "" && !streamGelatoRemixAlias(plan, song) && !streamGelatoBilingualAlias(plan, song) && streamVersionConflict(trackTitle, song.Name) {
 		return false
 	}
 	if streamAlbumVersionConflict(streamExpectedVersionText(plan, trackTitle), song.Album) {
@@ -764,7 +764,7 @@ func streamTitleIdentityMatches(plan SearchPlan, song streamSong) bool {
 	if neteaseAlternateTitleMatches(expected, song.Name) {
 		return true
 	}
-	if streamGelatoRemixAlias(plan, song) {
+	if streamGelatoRemixAlias(plan, song) || streamGelatoBilingualAlias(plan, song) {
 		return true
 	}
 	expectedCompact := compactIdentityText(expected)
@@ -791,7 +791,31 @@ func streamTitleIdentityMatches(plan SearchPlan, song streamSong) bool {
 func streamGelatoRemixAlias(plan SearchPlan, song streamSong) bool {
 	return compactIdentityText(strings.TrimSpace(plan.PlaylistTrack)) == "兔子舞" &&
 		strings.Contains(compactIdentityText(strings.TrimSpace(plan.ExpectedArtist)), "gelato") &&
+		strings.Contains(compactIdentityText(strings.TrimSpace(song.Name)), "兔子舞") &&
+		normalizeKey(plan.ExpectedTitle) == normalizeKey(song.Album) &&
 		plan.ExpectedDuration > 0 && song.Duration > 0 && absInt(song.Duration-plan.ExpectedDuration) <= 3
+}
+
+// streamGelatoBilingualAlias 只放行同一首 Gelato 录音的已知英文发行名
+// （Penguin's Game / Penguin's Game (Extended Version)）：要求艺人、专辑同名
+// 且时长一致，避免把任意同长度曲目当作兔子舞。
+func streamGelatoBilingualAlias(plan SearchPlan, song streamSong) bool {
+	if compactIdentityText(strings.TrimSpace(plan.PlaylistTrack)) != "兔子舞" {
+		return false
+	}
+	if !strings.Contains(compactIdentityText(strings.TrimSpace(plan.ExpectedArtist)), "gelato") {
+		return false
+	}
+	if !strings.Contains(compactIdentityText(strings.TrimSpace(song.Artist)), "gelato") {
+		return false
+	}
+	if compactIdentityText(stripNeteaseTitleQualifiers(song.Name)) != "penguinsgame" {
+		return false
+	}
+	if normalizeKey(song.Album) != normalizeKey(song.Name) {
+		return false
+	}
+	return plan.ExpectedDuration > 0 && song.Duration > 0 && absInt(song.Duration-plan.ExpectedDuration) <= 3
 }
 func (a *App) streamDownload(ctx context.Context, base string, song *streamSong, token string) ([]byte, string, error) {
 	endpoint, err := url.Parse(base + "/download")

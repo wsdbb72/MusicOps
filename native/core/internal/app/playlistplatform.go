@@ -98,6 +98,13 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 	if body.Save || body.Subscribe || body.Enqueue {
 		slug = playlistSlug(body.Platform + "-" + body.PlaylistID)
 	}
+	// 绝不拿空的远端曲目覆盖本地已有的非空名单；把它当作不完整远端走下面的
+	// 复用逻辑，保留本地完整名单与订阅基准。
+	if complete && len(remote.Tracks) == 0 && slug != "" {
+		if localTracks, _, readErr := a.readSavedPlaylist(slug); readErr == nil && len(localTracks) > 0 {
+			complete = false
+		}
+	}
 	// A partial remote response must not overwrite a complete saved list. It
 	// can still drive the same ingestion task from that list: blocking behind
 	// a permanently truncated public response is less useful than preserving
@@ -477,6 +484,11 @@ func sameRemoteID(raw any, id string) bool {
 func (a *App) writeSavedPlaylist(slug, name string, tracks []playlistTrack) error {
 	if !playlistSlugPattern.MatchString(slug) {
 		return errors.New("歌单名称无法保存")
+	}
+	if len(tracks) == 0 {
+		if existing, _, readErr := a.readSavedPlaylist(slug); readErr == nil && len(existing) > 0 {
+			return errors.New("远端歌单为空，拒绝覆盖本地非空歌单")
+		}
 	}
 	dir := a.savedPlaylistsDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {

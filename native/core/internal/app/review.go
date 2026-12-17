@@ -224,7 +224,15 @@ func (a *App) rebuildReviewReport(job workflow.Job, plan SearchPlan, observation
 			report.Sites = append(report.Sites, searchdecision.SiteReport{Site: name, Status: status, ExpectedTitle: plan.ExpectedTitle})
 			continue
 		}
-		row, _, _ := summarizeSite(plan, name, observation)
+		row, picks, _ := summarizeSiteCandidates(plan, name, observation)
+		if plan.Scene == "upgrade" && name == site && candidateID != "" {
+			for _, pick := range picks {
+				if pick.id == candidateID && localUpgradeAdmits(plan, pick.hit) {
+					report.QualityImproved = true
+					break
+				}
+			}
+		}
 		report.Sites = append(report.Sites, row)
 	}
 	return report

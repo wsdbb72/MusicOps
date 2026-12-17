@@ -46,6 +46,17 @@ type Options struct {
 	Logger     *log.Logger
 }
 
+// migrateProfileBestEffort 在启动核心前尽量迁移旧版配置。迁移失败只记录日志，
+// 由核心启动后通过 /v1/migration 暴露真实状态，不能因为坏旧库阻断桌面窗口。
+func migrateProfileBestEffort(profile string, logger *log.Logger) {
+	if logger == nil {
+		logger = log.New(os.Stderr, "musicops-desktop: ", log.LstdFlags)
+	}
+	if _, err := configmigrate.MaybeMigrate(profile); err != nil {
+		logger.Printf("profile migration failed; continuing startup: %v", err)
+	}
+}
+
 // Run resolves the profile, runs any config migration, starts the core
 // supervisor, and runs the Wails window until it closes. The supervisor is
 // stopped on shutdown (and again on return; Stop is idempotent).
@@ -65,9 +76,7 @@ func Run(opts Options) error {
 	// Linux-only no-op on Windows/macOS; kept for the shared flow.
 	LinuxDefaultKeyFile()
 
-	if _, err := configmigrate.MaybeMigrate(profile); err != nil {
-		return fmt.Errorf("profile migration failed: %w", err)
-	}
+	migrateProfileBestEffort(profile, logger)
 
 	sup := New(profile, opts.CoreBinary)
 	if err := sup.Start(context.Background()); err != nil {
@@ -152,12 +161,12 @@ func Run(opts Options) error {
 		Windows: &wailswindows.Options{
 			Theme: wailswindows.Dark,
 			CustomTheme: &wailswindows.ThemeSettings{
-				DarkModeTitleBar:  wailswindows.RGB(21, 26, 24),
-				DarkModeTitleText: wailswindows.RGB(236, 234, 228),
-				DarkModeBorder:    wailswindows.RGB(44, 54, 50),
-				LightModeTitleBar: wailswindows.RGB(243, 241, 236),
+				DarkModeTitleBar:   wailswindows.RGB(21, 26, 24),
+				DarkModeTitleText:  wailswindows.RGB(236, 234, 228),
+				DarkModeBorder:     wailswindows.RGB(44, 54, 50),
+				LightModeTitleBar:  wailswindows.RGB(243, 241, 236),
 				LightModeTitleText: wailswindows.RGB(27, 31, 29),
-				LightModeBorder:   wailswindows.RGB(214, 210, 200),
+				LightModeBorder:    wailswindows.RGB(214, 210, 200),
 			},
 		},
 		Mac: &wailsmac.Options{

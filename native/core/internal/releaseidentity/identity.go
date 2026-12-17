@@ -196,10 +196,65 @@ func observationLevel(query Query, observation *Observation) Result {
 	if unknownArtist(query.Artists) || unknownArtist(observation.Artists) {
 		return Result{Status: "unresolved", Reason: "unknown_artist"}
 	}
-	if releaseConflict(query, *observation) || recordingVersion(query.Title, query.Edition) != recordingVersion(observation.Album, observation.Edition) {
+	albumVersionConflict := strictText(query.Album) != "" && strictText(observation.Album) != "" &&
+		recordingVersion(query.Album, query.Edition) != recordingVersion(observation.Album, observation.Edition)
+	if releaseConflict(query, *observation) || albumVersionConflict {
+		return Result{Status: "conflict", Reason: "edition_or_release_conflict"}
+	}
+	if trackVersionConflict(query, *observation) {
 		return Result{Status: "conflict", Reason: "edition_or_release_conflict"}
 	}
 	return Result{Status: "ready", ReleaseID: strings.TrimSpace(observation.ReleaseID)}
+}
+
+// baseTrackTitle strips version-qualifier words and punctuation so a query
+// title like "So What (Live)" can be compared with the matching catalogue row
+// "So What" for version conflicts without conflating unrelated tracks.
+func baseTrackTitle(title string) string {
+	trimmed := versionMarkers.ReplaceAllString(strictText(title), " ")
+	var b strings.Builder
+	for _, r := range trimmed {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func trackVersionConflict(query Query, observation Observation) bool {
+	artists := artistKey(query.Artists)
+	if artists == "" || strings.TrimSpace(query.Title) == "" {
+		return false
+	}
+	queryVersion := recordingVersion(query.Title, query.Edition)
+	queryBase := baseTrackTitle(query.Title)
+	foundBase := false
+	for _, track := range observation.Tracks {
+		if artistKey(track.Artists) != artists {
+			continue
+		}
+		if !durationClose(QueryDuration{query.Duration, query.HasDuration}, QueryDuration{track.Duration, track.HasDuration}) {
+			continue
+		}
+		if strictText(track.Title) == strictText(query.Title) {
+			return queryVersion != recordingVersion(track.Title, observation.Edition)
+		}
+		if queryBase != "" && baseTrackTitle(track.Title) == queryBase {
+			foundBase = true
+		}
+	}
+	if !foundBase {
+		return false
+	}
+	for _, track := range observation.Tracks {
+		if artistKey(track.Artists) != artists || baseTrackTitle(track.Title) != queryBase {
+			continue
+		}
+		if queryVersion == recordingVersion(track.Title, observation.Edition) {
+			return false
+		}
+	}
+	return true
 }
 
 func releaseConflict(query Query, observation Observation) bool {
@@ -226,6 +281,9 @@ func trackMatches(query Query, observation Observation) bool {
 		}
 		if !durationClose(QueryDuration{query.Duration, query.HasDuration}, QueryDuration{track.Duration, track.HasDuration}) {
 			continue
+		}
+		if recordingVersion(query.Title, query.Edition) != recordingVersion(track.Title, observation.Edition) {
+			return false
 		}
 		return true
 	}

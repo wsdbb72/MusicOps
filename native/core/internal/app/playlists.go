@@ -27,6 +27,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -56,8 +58,12 @@ func validPlaylistJobID(id string) bool {
 
 // playlistSlug derives a file slug from a display name: lowercase,
 // non-alphanumerics become "-", runs collapse, trimmed to 80 chars.
+// A name made entirely of non-ASCII characters (for example 「华语精选」) would
+// otherwise produce an empty slug; fall back to a deterministic ASCII hash so
+// the same name always maps to the same saved file.
 func playlistSlug(name string) string {
-	lower := strings.ToLower(strings.TrimSpace(name))
+	trimmed := strings.TrimSpace(name)
+	lower := strings.ToLower(trimmed)
 	var b strings.Builder
 	lastDash := true
 	for _, r := range lower {
@@ -74,6 +80,10 @@ func playlistSlug(name string) string {
 	slug := strings.Trim(b.String(), "-")
 	if len(slug) > 80 {
 		slug = strings.Trim(slug[:80], "-")
+	}
+	if slug == "" {
+		sum := sha256.Sum256([]byte(trimmed))
+		slug = "playlist-" + hex.EncodeToString(sum[:6])
 	}
 	return slug
 }

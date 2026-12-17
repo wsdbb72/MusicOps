@@ -121,3 +121,39 @@ func TestLyricsBackfillIsIdempotent(t *testing.T) {
 func jsonUnmarshalString(raw string, out any) error {
 	return json.Unmarshal([]byte(raw), out)
 }
+
+func TestLyricsBackfillRepairsZeroByteAndPlaceholderSidecar(t *testing.T) {
+	application := newApp(t)
+	library := filepath.Join(application.Dir, "lib-zero-lrc")
+	album := filepath.Join(library, "Artist", "Album")
+	if err := os.MkdirAll(album, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	audio := flacWithDuration(t, 120)
+	for name, placeholder := range map[string][]byte{
+		"01 zero.flac":        nil,
+		"02 placeholder.flac": []byte("****"),
+	} {
+		path := filepath.Join(album, name)
+		if err := os.WriteFile(path, audio, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := flactags.Write(path, flactags.Tags{Title: name, Lyrics: "[00:01.00]from tag"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(lyricsSidecarPath(path), placeholder, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post(t, application, "/v1/settings/library", map[string]any{"library_dir": library})
+	report := runBackfill(t, application, false)
+	if report["written"] != float64(2) || report["skipped"] != float64(0) {
+		t.Fatalf("unusable sidecars were not repaired: %v", report)
+	}
+	for _, name := range []string{"01 zero.flac", "02 placeholder.flac"} {
+		body, err := os.ReadFile(lyricsSidecarPath(filepath.Join(album, name)))
+		if err != nil || !strings.Contains(string(body), "from tag") {
+			t.Fatalf("%s sidecar=%q err=%v", name, body, err)
+		}
+	}
+}

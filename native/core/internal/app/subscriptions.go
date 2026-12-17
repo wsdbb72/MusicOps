@@ -340,7 +340,13 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 		}
 		remoteTruncated, remotePreview = remote.Truncated, remote.Preview
 		remoteTrackCount = len(remote.Tracks)
-		if remote.Truncated || remote.Preview {
+		emptyPreserved := false
+		if len(remote.Tracks) == 0 && !remote.Truncated && !remote.Preview {
+			if localTracks, _, readErr := a.readSavedPlaylist(playlistID); readErr == nil && len(localTracks) > 0 {
+				emptyPreserved = true
+			}
+		}
+		if remote.Truncated || remote.Preview || emptyPreserved {
 			// Preserve a canonical saved list while still merging any newly added
 			// remote tracks so large playlists (e.g. NetEase playlists with a few
 			// unavailable/grey tracks) never silently drop newly liked songs.
@@ -374,6 +380,8 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 			kind := "截断"
 			if remote.Preview {
 				kind = "预览"
+			} else if emptyPreserved {
+				kind = "空"
 			}
 			if addedFromRemote > 0 {
 				incompleteNotice = fmt.Sprintf("远端只返回%s名单（%d 首），已合并新增 %d 首至本地名单（共 %d 首）核对", kind, remoteTrackCount, addedFromRemote, len(tracks))
@@ -733,6 +741,12 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 		for _, track := range tracks {
 			if track.NeteaseSongID <= 0 {
 				allHaveSongIDs = false
+			}
+			if track.NeteaseAlbumID <= 0 {
+				// 首条或任意一条缺少专辑 ID 都不能视为同一专辑，否则会把混合
+				// 专辑误判为同一张并生成错误的 album 身份证据。
+				allSameAlbum = false
+				continue
 			}
 			if albumID == 0 {
 				albumID = track.NeteaseAlbumID

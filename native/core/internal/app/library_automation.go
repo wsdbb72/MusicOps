@@ -2182,12 +2182,10 @@ func (a *App) writeAutomationArtworkMode(ctx context.Context, path string, overw
 }
 
 // flacHasValidFrontCover 确认磁盘上的 FLAC 当前确实带有可解码的前封面。
+// 只读 metadata block，不把整首音频载入内存。
 func flacHasValidFrontCover(path string) bool {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	return validCoverBytes(flactags.FrontCover(raw))
+	picture, err := flactags.ReadFrontCover(path)
+	return err == nil && validCoverBytes(picture)
 }
 
 // automationEmbedCover 允许回归测试注入内嵌失败；生产使用真实 FLAC 原子嵌入。

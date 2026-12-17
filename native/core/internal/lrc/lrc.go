@@ -35,6 +35,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode/utf16"
 )
 
@@ -357,6 +358,47 @@ func WriteSidecarRaw(audioPath, content string) error {
 	return writeSidecarFile(SidecarPath(audioPath), content)
 }
 
+var linkFile = os.Link
+
+func linkUnsupported(err error) bool {
+	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) ||
+		errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EXDEV)
+}
+
+// publishNoOverwrite 原子发布到不存在目标。优先 hard link；文件系统不支持硬链接时
+// 回退到 O_CREATE|O_EXCL 占位，冲突仍返回 os.ErrExist，绝不覆盖已有文件。
+func publishNoOverwrite(tmpName, path, content string) error {
+	err := linkFile(tmpName, path)
+	if err == nil {
+		return nil
+	}
+	if !linkUnsupported(err) {
+		return err
+	}
+	out, createErr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if createErr != nil {
+		return createErr
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = out.Close()
+			_ = os.Remove(path)
+		}
+	}()
+	if _, writeErr := out.WriteString(content); writeErr != nil {
+		return writeErr
+	}
+	if syncErr := out.Sync(); syncErr != nil {
+		return syncErr
+	}
+	if closeErr := out.Close(); closeErr != nil {
+		return closeErr
+	}
+	cleanup = false
+	return nil
+}
+
 func writeSidecarFile(path, content string) error {
 	if existing, err := os.ReadFile(path); err == nil {
 		if string(existing) == content {
@@ -384,9 +426,9 @@ func writeSidecarFile(path, content string) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("lrc: close temp sidecar: %w", err)
 	}
-	// 用 hard link 原子发布且绝不覆盖已有目标：并发写入同一目标时只有一个成功，
+	// 用 hard link（或 O_EXCL 回退）原子发布且绝不覆盖已有目标：并发写入同一目标时只有一个成功，
 	// 其余按“已存在不同内容”拒绝，避免 Rename 的检查-重命名 TOCTOU。
-	if err := os.Link(tmpName, path); err != nil {
+	if err := publishNoOverwrite(tmpName, path, content); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			if existing, readErr := os.ReadFile(path); readErr == nil && string(existing) == content {
 				return nil

@@ -85,6 +85,23 @@ func TestCheckManifest(t *testing.T) {
 	}
 }
 
+func TestCheckManifestAcceptsWindowsBackslashPaths(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "tools", "ffmpeg.exe"), "ffmpeg-binary")
+	data, err := os.ReadFile(filepath.Join(root, "tools", "ffmpeg.exe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	raw, _ := json.Marshal([]map[string]any{{
+		"path": `tools\ffmpeg.exe`, "size": len(data), "sha256": hex.EncodeToString(sum[:]),
+	}})
+	writeFile(t, filepath.Join(root, "manifest.json"), string(raw))
+	if err := CheckManifest(root, "manifest.json", true); err != nil {
+		t.Fatalf("Windows backslash manifest path was rejected: %v", err)
+	}
+}
+
 func TestCheckManifestRejectsPathTraversal(t *testing.T) {
 	parent := t.TempDir()
 	root := filepath.Join(parent, "bundle")

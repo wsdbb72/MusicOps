@@ -528,13 +528,14 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := catalogClient
-	if strings.TrimSpace(body.CatalogBaseURL) != "" {
-		if !loopbackURL(body.CatalogBaseURL) {
+	if trimmed := strings.TrimSpace(body.CatalogBaseURL); trimmed != "" {
+		base, baseErr := a.catalogOverrideBase(trimmed)
+		if baseErr != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 			return
 		}
 		client = musicbrainz.NewClient()
-		client.BaseURL = body.CatalogBaseURL
+		client.BaseURL = base
 	}
 	lookup, err := identifyCatalogLookup(r.Context(), client, a.engine, catalogIdentifyRequest{
 		Artist: artist, Album: album, Title: title,
@@ -1569,6 +1570,20 @@ func imageBytes(body []byte) bool {
 	// that produced covers cut off halfway through the file.
 	_, _, err = image.Decode(bytes.NewReader(body))
 	return err == nil
+}
+
+// catalogOverrideBase 校验请求体里的 catalog_base_url 覆盖。生产不接受任何
+// 请求体覆盖，避免被用来探测或访问任意本机端口；测试 App 通过 seam 放行
+// loopback HTTP 测试服务。
+func (a *App) catalogOverrideBase(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	if a != nil && a.allowCatalogLoopbackOverride && loopbackURL(raw) {
+		return strings.TrimRight(raw, "/"), nil
+	}
+	return "", errors.New("目录地址覆盖仅限测试环境的本机回环地址")
 }
 
 func loopbackURL(raw string) bool {

@@ -22,14 +22,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/wsdbb72/MusicOps/native/core/internal/media/platform/egress"
 	"github.com/wsdbb72/MusicOps/native/core/internal/qbittorrent"
 )
+
+// artworkLookupNetIP 仅供测试注入域名解析；生产为 nil，由 egress 使用默认解析器。
+var artworkLookupNetIP func(ctx context.Context, network, host string) ([]netip.Addr, error)
 
 // artworkTarget is one resolved request: the full URL without the query, the
 // header name and the raw value. An empty target means "do not fetch".
@@ -139,19 +144,17 @@ func artworkOverrideBase(raw string) (string, error) {
 
 func isPublicArtworkHost(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || isMetadataArtworkHost(host) {
 		return false
 	}
 	if strings.Contains(host, "%") {
 		return false
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast() ||
-			ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {
-			return false
-		}
-		_, cgnat, _ := net.ParseCIDR("100.64.0.0/10")
-		return cgnat == nil || !cgnat.Contains(ip)
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return egress.IsPublicIP(ip)
+	}
+	if ip, numeric, ok := parseLegacyIPv4(host); numeric {
+		return ok && egress.IsPublicIP(ip)
 	}
 	for _, suffix := range []string{".local", ".lan", ".internal", ".home.arpa"} {
 		if strings.HasSuffix(host, suffix) {
@@ -162,6 +165,99 @@ func isPublicArtworkHost(host string) bool {
 	return strings.Contains(host, ".")
 }
 
+func isNumericLabel(label string) bool {
+	if label == "" {
+		return false
+	}
+	if strings.HasPrefix(label, "0x") || strings.HasPrefix(label, "0X") {
+		if len(label) == 2 {
+			return false
+		}
+		for _, r := range label[2:] {
+			if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F') {
+				return false
+			}
+		}
+		return true
+	}
+	for _, r := range label {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseNumericLabel(label string) (uint64, bool) {
+	if strings.HasPrefix(label, "0x") || strings.HasPrefix(label, "0X") {
+		value, err := strconv.ParseUint(label[2:], 16, 64)
+		return value, err == nil
+	}
+	if len(label) > 1 && label[0] == '0' {
+		value, err := strconv.ParseUint(label[1:], 8, 64)
+		return value, err == nil
+	}
+	value, err := strconv.ParseUint(label, 10, 64)
+	return value, err == nil
+}
+
+// parseLegacyIPv4 解析 inet_aton 风格的非标准 IPv4 数字形式（127.1、2130706433、
+// 0x7f000001、0177.0.0.1 等）。第二个返回值表示主机名是否“看起来是纯数字地址”，
+// 这样非法数字形式不会被误当成普通域名放行。
+func parseLegacyIPv4(host string) (netip.Addr, bool, bool) {
+	if host == "" || strings.Contains(host, ":") {
+		return netip.Addr{}, false, false
+	}
+	parts := strings.Split(host, ".")
+	numeric := true
+	for _, part := range parts {
+		if !isNumericLabel(part) {
+			numeric = false
+			break
+		}
+	}
+	if !numeric {
+		return netip.Addr{}, false, false
+	}
+	if len(parts) == 0 || len(parts) > 4 {
+		return netip.Addr{}, true, false
+	}
+	values := make([]uint64, len(parts))
+	for i, part := range parts {
+		value, ok := parseNumericLabel(part)
+		if !ok {
+			return netip.Addr{}, true, false
+		}
+		values[i] = value
+	}
+	var raw uint64
+	switch len(values) {
+	case 1:
+		if values[0] > 0xffffffff {
+			return netip.Addr{}, true, false
+		}
+		raw = values[0]
+	case 2:
+		if values[0] > 0xff || values[1] > 0xffffff {
+			return netip.Addr{}, true, false
+		}
+		raw = values[0]<<24 | values[1]
+	case 3:
+		if values[0] > 0xff || values[1] > 0xff || values[2] > 0xffff {
+			return netip.Addr{}, true, false
+		}
+		raw = values[0]<<24 | values[1]<<16 | values[2]
+	case 4:
+		for _, value := range values {
+			if value > 0xff {
+				return netip.Addr{}, true, false
+			}
+		}
+		raw = values[0]<<24 | values[1]<<16 | values[2]<<8 | values[3]
+	}
+	return netip.AddrFrom4([4]byte{byte(raw >> 24), byte(raw >> 16), byte(raw >> 8), byte(raw)}), true, true
+}
+
 func isLoopbackArtworkHost(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if host == "" {
@@ -170,8 +266,11 @@ func isLoopbackArtworkHost(host string) bool {
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return true
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Unmap().IsLoopback()
+	}
+	if ip, numeric, ok := parseLegacyIPv4(host); numeric {
+		return ok && ip.IsLoopback()
 	}
 	return false
 }
@@ -187,13 +286,18 @@ func isMetadataArtworkHost(host string) bool {
 	if host == "metadata" || host == "instance-data" {
 		return true
 	}
-	if ip := net.ParseIP(host); ip != nil {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
 		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
 			return true
 		}
-		if ip.Equal(net.ParseIP("169.254.169.254")) || ip.Equal(net.ParseIP("fd00:ec2::254")) {
+		if ip == netip.MustParseAddr("169.254.169.254") || ip == netip.MustParseAddr("fd00:ec2::254") {
 			return true
 		}
+		return false
+	}
+	if ip, numeric, ok := parseLegacyIPv4(host); numeric && ok {
+		return egress.IsPublicIP(ip) == false && (ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip == netip.MustParseAddr("169.254.169.254"))
 	}
 	return false
 }
@@ -299,6 +403,11 @@ func artworkGET(ctx context.Context, target artworkTarget, query url.Values) ([]
 	if err != nil {
 		return nil, false, err
 	}
+	if target.PublicOnly {
+		if parsed.Scheme != "https" || !isPublicArtworkHost(parsed.Hostname()) {
+			return nil, false, errors.New("歌词/封面覆盖地址只允许公网 HTTPS")
+		}
+	}
 	if target.Value != "" {
 		request.Header.Set(target.Header, target.Value)
 	}
@@ -307,22 +416,7 @@ func artworkGET(ctx context.Context, target artworkTarget, query url.Values) ([]
 	// is re-validated. With a saved authorization value only same-origin
 	// redirects are allowed: that value belongs to the configured origin and
 	// must not travel to wherever a redirect points.
-	var transport *http.Transport
-	if target.PublicOnly {
-		dialer := &net.Dialer{Timeout: 5 * time.Second}
-		transport = &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				host, _, err := net.SplitHostPort(addr)
-				if err != nil || !isPublicArtworkHost(host) {
-					return nil, errors.New("歌词/封面覆盖地址解析到本机、私网或元数据地址")
-				}
-				return dialer.DialContext(ctx, network, addr)
-			},
-		}
-		defer transport.CloseIdleConnections()
-	}
-	client := &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	redirectCheck := func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 3 {
 			return errors.New("歌词/封面服务重定向过多")
 		}
@@ -336,9 +430,21 @@ func artworkGET(ctx context.Context, target artworkTarget, query url.Values) ([]
 			return err
 		}
 		return nil
-	}}
-	if transport != nil {
-		client.Transport = transport
+	}
+	var client *http.Client
+	if target.PublicOnly {
+		// 覆盖地址走 PublicOnly 出站策略：解析全部目标 IP 并拒绝内网/回环/元数据地址；
+		// 配置代理时也会先校验目标解析结果，且不继承环境变量代理。
+		options := egress.Options{Policy: egress.PublicOnly, MaxRedirects: 3, Timeout: 12 * time.Second, LookupNetIP: artworkLookupNetIP}
+		policyClient, clientErr := egress.NewClient(options)
+		if clientErr != nil {
+			return nil, false, clientErr
+		}
+		policyClient.CheckRedirect = redirectCheck
+		client = policyClient
+		defer client.CloseIdleConnections()
+	} else {
+		client = &http.Client{Timeout: 12 * time.Second, CheckRedirect: redirectCheck}
 	}
 	response, err := client.Do(request)
 	if err != nil {

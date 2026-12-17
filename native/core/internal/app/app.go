@@ -97,46 +97,51 @@ type App struct {
 	lyricsHTTPClient   *http.Client
 	// incomingAudioLimit is a test seam; zero uses audiorelease.MaxAudioBytes.
 	incomingLimitOverride int64
-	mu                    sync.Mutex
-	secretGen             map[string]uint64
-	keyedMu               sync.Mutex
-	keyedLocks            map[string]*keyedMutex
-	lifeMu                sync.Mutex
-	lifeCtx               context.Context
-	lifeCancel            context.CancelFunc
-	libraryFilesMu        sync.Mutex
-	libraryFilesRoot      string
-	libraryFilesAt        time.Time
-	libraryFilesCache     []string
-	libraryFilesCached    bool
-	subscriptionCheckMu   sync.Mutex
-	background            sync.WaitGroup
-	backgroundMu          sync.Mutex
-	backgroundActive      map[string]int
-	duplicateMu           sync.Mutex
-	duplicateScanMu       sync.Mutex
-	duplicateScanStateMu  sync.Mutex
-	duplicateScanRunning  bool
-	duplicateScanCancel   context.CancelFunc
-	duplicateScanReport   duplicateScanReport
-	duplicateScanLatest   *duplicateScanResult
-	neteaseRecoveryMu     sync.Mutex
-	playlistAuditMu       sync.Mutex
-	proxySaveMu           sync.Mutex
-	panicLogMu            sync.Mutex
-	secrets               map[string]string
-	deletedTorrents       map[string]struct{}
-	proxyConfigErr        string
-	stopSubs              chan struct{}
-	stopReconcile         chan struct{}
-	stopAutoReview        chan struct{}
-	stopLibraryAuto       chan struct{}
-	libraryAutomation     *libraryAutomationState
-	autoReviewMu          sync.Mutex
-	autoReviewRetryAt     map[string]time.Time
-	autoReviewAttempts    map[string]int
-	autoReviewRuntime     autoReviewRuntime
-	jobCountRollup        jobCountCache
+	// allowCatalogLoopbackOverride 只供测试使用：打开后请求体才能把目录地址覆盖到
+	// 本机测试服务；生产始终拒绝任意 catalog_base_url 覆盖。
+	allowCatalogLoopbackOverride bool
+	mu                           sync.Mutex
+	secretGen                    map[string]uint64
+	secretSeq                    uint64
+	keyedMu                      sync.Mutex
+	keyedLocks                   map[string]*keyedMutex
+	lifeMu                       sync.Mutex
+	lifeCtx                      context.Context
+	lifeCancel                   context.CancelFunc
+	lifeClosed                   bool
+	libraryFilesMu               sync.Mutex
+	libraryFilesRoot             string
+	libraryFilesAt               time.Time
+	libraryFilesCache            []string
+	libraryFilesCached           bool
+	subscriptionCheckMu          sync.Mutex
+	background                   sync.WaitGroup
+	backgroundMu                 sync.Mutex
+	backgroundActive             map[string]int
+	duplicateMu                  sync.Mutex
+	duplicateScanMu              sync.Mutex
+	duplicateScanStateMu         sync.Mutex
+	duplicateScanRunning         bool
+	duplicateScanCancel          context.CancelFunc
+	duplicateScanReport          duplicateScanReport
+	duplicateScanLatest          *duplicateScanResult
+	neteaseRecoveryMu            sync.Mutex
+	playlistAuditMu              sync.Mutex
+	proxySaveMu                  sync.Mutex
+	panicLogMu                   sync.Mutex
+	secrets                      map[string]string
+	deletedTorrents              map[string]struct{}
+	proxyConfigErr               string
+	stopSubs                     chan struct{}
+	stopReconcile                chan struct{}
+	stopAutoReview               chan struct{}
+	stopLibraryAuto              chan struct{}
+	libraryAutomation            *libraryAutomationState
+	autoReviewMu                 sync.Mutex
+	autoReviewRetryAt            map[string]time.Time
+	autoReviewAttempts           map[string]int
+	autoReviewRuntime            autoReviewRuntime
+	jobCountRollup               jobCountCache
 	// lastTokenRead bounds the background balance reads to one per site per
 	// minute. The ledger's read hold only exists for failures; a successful
 	// read leaves no trace there, and a 30-second ticker would otherwise read
@@ -559,11 +564,7 @@ func (a *App) setNow(fn func() time.Time) {
 func (a *App) remember(jobID, cookie string) uint64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.secretGen == nil {
-		a.secretGen = map[string]uint64{}
-	}
-	a.secretGen[jobID]++
-	gen := a.secretGen[jobID]
+	gen := a.nextSecretGenerationLocked(jobID)
 	if cookie == "" {
 		delete(a.secrets, jobID)
 		return gen
@@ -578,15 +579,43 @@ func (a *App) secret(jobID string) string {
 	return a.secrets[jobID]
 }
 
+const maxSecretGenerations = 2048
+
+func (a *App) nextSecretGenerationLocked(key string) uint64 {
+	if a.secretGen == nil {
+		a.secretGen = map[string]uint64{}
+	}
+	a.secretSeq++
+	gen := a.secretSeq
+	a.secretGen[key] = gen
+	if len(a.secretGen) > maxSecretGenerations {
+		// 先清理已没有对应凭据的旧版本号；全局递增版本号保证清理后重新写入
+		// 不会复用旧版本，因此不会破坏失败回滚的 CAS 判定。
+		for k := range a.secretGen {
+			if _, active := a.secrets[k]; !active {
+				delete(a.secretGen, k)
+			}
+		}
+		if len(a.secretGen) > maxSecretGenerations {
+			for k := range a.secretGen {
+				if k == key {
+					continue
+				}
+				delete(a.secretGen, k)
+				if len(a.secretGen) <= maxSecretGenerations {
+					break
+				}
+			}
+		}
+	}
+	return gen
+}
+
 func (a *App) rememberDownload(jobID, site, value string) uint64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	key := jobID + "/" + site
-	if a.secretGen == nil {
-		a.secretGen = map[string]uint64{}
-	}
-	a.secretGen[key]++
-	gen := a.secretGen[key]
+	gen := a.nextSecretGenerationLocked(key)
 	if value == "" {
 		delete(a.secrets, key)
 		return gen
@@ -602,14 +631,16 @@ func (a *App) forgetSearchVersions(jobID string, cookieGen, dicmusicGen, orpheus
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.secretGen[jobID] == cookieGen {
-		delete(a.secrets, jobID)
-	}
-	if a.secretGen[jobID+"/dicmusic"] == dicmusicGen {
-		delete(a.secrets, jobID+"/dicmusic")
-	}
-	if a.secretGen[jobID+"/orpheus"] == orpheusGen {
-		delete(a.secrets, jobID+"/orpheus")
+	for key, gen := range map[string]uint64{
+		jobID:               cookieGen,
+		jobID + "/dicmusic": dicmusicGen,
+		jobID + "/orpheus":  orpheusGen,
+	} {
+		if gen == 0 || a.secretGen[key] != gen {
+			continue
+		}
+		delete(a.secrets, key)
+		delete(a.secretGen, key)
 	}
 }
 
@@ -619,9 +650,10 @@ func (a *App) forget(jobID string) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	delete(a.secrets, jobID)
-	delete(a.secrets, jobID+"/dicmusic")
-	delete(a.secrets, jobID+"/orpheus")
+	for _, key := range []string{jobID, jobID + "/dicmusic", jobID + "/orpheus"} {
+		delete(a.secrets, key)
+		delete(a.secretGen, key)
+	}
 }
 
 func (a *App) forgetTaskRoot(taskID string) {

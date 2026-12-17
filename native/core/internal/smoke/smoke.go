@@ -410,14 +410,16 @@ func CheckManifest(bundleDir, manifestRel string, required bool) error {
 	}
 	seen := map[string]bool{}
 	for _, e := range entries {
-		if e.Path == "" || strings.Contains(e.Path, "\\") || strings.HasPrefix(e.Path, "/") || filepath.IsAbs(filepath.FromSlash(e.Path)) {
+		// Windows 打包脚本会写入 tools\ffmpeg.exe 这类反斜杠路径；先统一成 POSIX 斜杠再做相对路径与穿越校验。
+		normalized := strings.ReplaceAll(e.Path, "\\", "/")
+		if normalized == "" || strings.HasPrefix(normalized, "/") || filepath.IsAbs(filepath.FromSlash(normalized)) || hasWindowsDrivePrefix(normalized) {
 			return fmt.Errorf("manifest entry %q is not a relative bundle path", e.Path)
 		}
-		cleaned := path.Clean(e.Path)
-		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || !filepath.IsLocal(filepath.FromSlash(e.Path)) {
+		cleaned := path.Clean(normalized)
+		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || !filepath.IsLocal(filepath.FromSlash(normalized)) {
 			return fmt.Errorf("manifest entry %q escapes the bundle", e.Path)
 		}
-		full := filepath.Join(bundleDir, filepath.FromSlash(e.Path))
+		full := filepath.Join(bundleDir, filepath.FromSlash(normalized))
 		rel, relErr := filepath.Rel(bundleDir, full)
 		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 			return fmt.Errorf("manifest entry %q escapes the bundle", e.Path)
@@ -511,6 +513,14 @@ func CheckManifest(bundleDir, manifestRel string, required bool) error {
 		}
 	}
 	return nil
+}
+
+func hasWindowsDrivePrefix(name string) bool {
+	if len(name) < 2 || name[1] != ':' {
+		return false
+	}
+	c := name[0]
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
 }
 
 // isMachO reports whether data starts with a Mach-O magic: thin

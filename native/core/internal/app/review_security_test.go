@@ -6,9 +6,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +37,12 @@ func TestArtworkBodyOverrideRejectsLocalPrivateAndMetadataHosts(t *testing.T) {
 		"https://169.254.169.254",
 		"https://metadata.google.internal",
 		"https://lrcapi",
+		"https://127.1",
+		"https://2130706433",
+		"https://0x7f000001",
+		"https://0177.0.0.1",
+		"https://169.254.169.254",
+		"https://100.64.1.1",
 	}
 	for _, base := range bad {
 		if _, _, err := application.artworkTargets(base, ""); err == nil {
@@ -44,6 +54,39 @@ func TestArtworkBodyOverrideRejectsLocalPrivateAndMetadataHosts(t *testing.T) {
 	}
 	if _, _, err := application.artworkTargets("https://lyrics.example.com", ""); err != nil {
 		t.Fatalf("public override rejected: %v", err)
+	}
+}
+
+func TestArtworkPublicOverrideRejectsLoopbackDNSAndEnvProxy(t *testing.T) {
+	proxyCalled := atomic.Bool{}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyCalled.Store(true)
+		http.Error(w, "proxy should not be used", http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("HTTP_PROXY", proxy.URL)
+	previous := artworkLookupNetIP
+	artworkLookupNetIP = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	t.Cleanup(func() { artworkLookupNetIP = previous })
+	target := artworkTarget{URL: "https://loopback-resolve.example/lyrics", PublicOnly: true}
+	if _, _, err := artworkGET(context.Background(), target, url.Values{}); err == nil {
+		t.Fatal("public override accepted a domain resolving to 127.0.0.1")
+	}
+	if proxyCalled.Load() {
+		t.Fatal("public override request went through environment proxy")
+	}
+	artworkLookupNetIP = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+	}
+	target.URL = "https://metadata-resolve.example/lyrics"
+	if _, _, err := artworkGET(context.Background(), target, url.Values{}); err == nil {
+		t.Fatal("public override accepted a domain resolving to metadata address")
+	}
+	if proxyCalled.Load() {
+		t.Fatal("public override request unexpectedly used environment proxy")
 	}
 }
 
@@ -252,6 +295,65 @@ func TestRelocationIndexFindsAlbumEntries(t *testing.T) {
 	}
 }
 
+func TestCatalogBaseURLOverrideRejectedInProduction(t *testing.T) {
+	var called atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called.Store(true)
+		http.Error(w, "should not be called", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	application := newApp(t)
+	application.allowCatalogLoopbackOverride = false
+	apiPath, _ := writeTaggedFLAC(t, application, "catalog-guard.flac", flactags.Tags{
+		Title: "Opening", Artists: []string{"Some Artist"}, Album: "First Album", TrackNumber: 1,
+	})
+	code, decoded := mediaPost(t, application, "/v1/library/metadata", map[string]any{
+		"path": apiPath, "artist": "Some Artist", "album": "First Album", "title": "Opening",
+		"catalog_base_url": server.URL,
+	})
+	if code != http.StatusBadRequest || called.Load() {
+		t.Fatalf("metadata override: code=%d called=%v body=%v", code, called.Load(), decoded)
+	}
+	scrapeCode, scrapeDecoded := scrapePost(t, application, map[string]any{
+		"paths": []string{apiPath}, "catalog_base_url": server.URL,
+	})
+	if scrapeCode != http.StatusBadRequest || called.Load() {
+		t.Fatalf("scrape override: code=%d called=%v body=%v", scrapeCode, called.Load(), scrapeDecoded)
+	}
+	if _, err := application.catalogOverrideBase("https://musicbrainz.org"); err == nil {
+		t.Fatal("production accepted public catalog override")
+	}
+}
+
+func TestFlacHasValidFrontCoverReadsOnlyMetadata(t *testing.T) {
+	raw := syntheticFLAC(t, false)
+	embedded, err := flactags.EmbedFrontCover(raw, jpegBody())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "large-cover.flac")
+	if err := os.WriteFile(path, embedded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 追加 64 MiB 稀疏音频区；旧实现 os.ReadFile 会整文件分配，新实现只读 metadata。
+	if err := os.Truncate(path, 64<<20); err != nil {
+		t.Fatal(err)
+	}
+	before, after := new(runtime.MemStats), new(runtime.MemStats)
+	runtime.GC()
+	runtime.ReadMemStats(before)
+	if !flacHasValidFrontCover(path) {
+		t.Fatal("valid embedded front cover was not detected")
+	}
+	runtime.ReadMemStats(after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 8<<20 {
+		t.Fatalf("cover check allocated %d bytes, likely read the entire FLAC", allocated)
+	}
+	if flacHasValidFrontCover(filepath.Join(t.TempDir(), "missing.flac")) {
+		t.Fatal("missing file reported a valid cover")
+	}
+}
+
 func TestCloseCancelsLifecycleAndWaitsForBackgroundJobs(t *testing.T) {
 	root := t.TempDir()
 	application, err := Open(filepath.Join(root, "state"), filepath.Join(root, "backups"), "test-password-16b")
@@ -292,6 +394,106 @@ func TestWorkflowJobViewReusesProvidedTaskRead(t *testing.T) {
 	view := (&App{}).workflowJobViewWithTask(job, task, nil)
 	if view.ExecutionState != "running" || view.TaskProgress != 42.5 || view.TaskPhase != "search_phase" || view.TaskMessage != "searching" || view.UpdatedNS != 99 {
 		t.Fatalf("view = %+v", view)
+	}
+}
+
+func TestSecretGenerationBoundedAndReuseSafe(t *testing.T) {
+	application := newApp(t)
+	for i := 0; i < maxSecretGenerations+200; i++ {
+		jobID := "job-gen-" + strconv.Itoa(i)
+		_ = application.remember(jobID, "session=one")
+		_ = application.rememberDownload(jobID, "dicmusic", "dic")
+	}
+	application.mu.Lock()
+	capSize := len(application.secretGen)
+	application.mu.Unlock()
+	if capSize > maxSecretGenerations+4 {
+		t.Fatalf("secretGen grew unbounded with active entries: %d", capSize)
+	}
+	for i := 0; i < maxSecretGenerations+200; i++ {
+		application.forget("job-gen-" + strconv.Itoa(i))
+	}
+	old := application.remember("job-reuse", "session=old")
+	application.forget("job-reuse")
+	fresh := application.remember("job-reuse", "session=new")
+	if fresh <= old {
+		t.Fatalf("generation reused after forget: old=%d new=%d", old, fresh)
+	}
+	application.forgetSearchVersions("job-reuse", old, 0, 0)
+	if got := application.secret("job-reuse"); got != "session=new" {
+		t.Fatalf("stale rollback after reuse deleted new cookie: %q", got)
+	}
+}
+
+func TestStartBackgroundRejectedAfterLifecycleClosed(t *testing.T) {
+	root := t.TempDir()
+	application, err := Open(filepath.Join(root, "state"), filepath.Join(root, "backups"), "test-password-16b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	application.startBackgroundContext("hold-close", func(ctx context.Context) {
+		close(started)
+		<-ctx.Done()
+		<-release
+	})
+	<-started
+	closed := make(chan error, 1)
+	go func() { closed <- application.Close() }()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		application.lifeMu.Lock()
+		isClosed := application.lifeClosed
+		application.lifeMu.Unlock()
+		if isClosed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Close did not mark lifecycle closed")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	ran := atomic.Bool{}
+	application.startBackgroundContext("late", func(context.Context) { ran.Store(true) })
+	close(release)
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Close did not finish")
+	}
+	if ran.Load() {
+		t.Fatal("background task started after Close closed the lifecycle")
+	}
+	if snap := application.backgroundSnapshot(); len(snap) != 0 {
+		t.Fatalf("late background task was tracked: %v", snap)
+	}
+}
+
+func TestReviewWorkflowJobsProjectsReviewIDsAndExecutionState(t *testing.T) {
+	application := newApp(t)
+	torrent := buildTestTorrent(t, []testTorrentFile{{"01.wav", pcmWAV(100)}})
+	job := candidateJob(t, application, "review-view", torrent)
+	views, _, err := application.reviewWorkflowJobs(nil, 10)
+	if err != nil || len(views) == 0 {
+		t.Fatalf("reviewWorkflowJobs views=%v err=%v", views, err)
+	}
+	found := false
+	for _, view := range views {
+		for _, id := range view.NeedsReviewJobIDs {
+			if id == job.ID {
+				found = true
+				if view.AIReviewEligible != (len(view.ReviewJobIDs) > 0) {
+					t.Fatalf("AIReviewEligible=%v ReviewJobIDs=%v", view.AIReviewEligible, view.ReviewJobIDs)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("needs-review job %s missing from projected review list: %+v", job.ID, views)
 	}
 }
 

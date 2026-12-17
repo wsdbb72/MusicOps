@@ -456,3 +456,64 @@ func TestStreamEngineStopsCandidateWalkOnRateLimit(t *testing.T) {
 		t.Fatalf("path=%q class=%q downloads=%v", path, class, downloads)
 	}
 }
+
+func TestStreamCandidateScoreRejectsCantoneseCoverOfNightDancer(t *testing.T) {
+	plan := SearchPlan{ExpectedTitle: "NIGHT DANCER", ExpectedArtist: "imase", ExpectedDuration: 210}
+	cover := streamSong{ID: "cover", Source: "qq", Name: "NIGHT DANCER", Artist: "常颖杰", Album: "NIGHT DANCER(粤语版)", Duration: 210}
+	if _, ok := streamCandidateScore(plan, cover); ok {
+		t.Fatal("cover with a different artist was accepted")
+	}
+	// Even when the engine repeats the requested artist, an album-level
+	// language qualifier must reject the candidate.
+	cover.Artist = "imase"
+	if _, ok := streamCandidateScore(plan, cover); ok {
+		t.Fatal("cover album with language qualifier was accepted")
+	}
+	cover.Album = "NIGHT DANCER"
+	if _, ok := streamCandidateScore(plan, cover); !ok {
+		t.Fatal("exact original candidate was rejected")
+	}
+	// A candidate that omitted the artist credit must not bypass artist identity.
+	cover.Artist = ""
+	if _, ok := streamCandidateScore(plan, cover); ok {
+		t.Fatal("candidate with empty artist bypassed artist identity")
+	}
+	// A different longer title with the same duration must not match by substring.
+	other := streamSong{ID: "other", Source: "qq", Name: "Hello World", Artist: "imase", Album: "Album", Duration: 210}
+	if _, ok := streamCandidateScore(SearchPlan{ExpectedTitle: "Hello", ExpectedArtist: "imase", ExpectedDuration: 210}, other); ok {
+		t.Fatal("longer unrelated title matched by substring")
+	}
+}
+
+func TestNeteaseTitleDurationRecoveryRejectsCantoneseCover(t *testing.T) {
+	downloads := []string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"songs":[{"id":"cover","source":"qq","name":"NIGHT DANCER","artist":"常颖杰","album":"NIGHT DANCER(粤语版)","duration":210},{"id":"plain-cover","source":"qq","name":"NIGHT DANCER","artist":"常颖杰","album":"NIGHT DANCER","duration":210}]}`))
+		case "/download":
+			downloads = append(downloads, r.URL.Query().Get("id"))
+			http.NotFound(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	application := newApp(t)
+	t.Setenv("MUSICOPS_ENGINE_URL", server.URL)
+	plan := SearchPlan{ExpectedTitle: "NIGHT DANCER", ExpectedArtist: "imase", PlaylistTrack: "NIGHT DANCER", ExpectedDuration: 210}
+	anchor := &neteaseSong{Name: "NIGHT DANCER", Artists: []string{"imase"}, Album: "NIGHT DANCER", DurationMS: 210000}
+	path, note, _ := application.recoverNeteaseByTitleDuration(t.Context(), plan, anchor)
+	if path != "" || len(downloads) != 0 {
+		t.Fatalf("cover was accepted: path=%q note=%q downloads=%v", path, note, downloads)
+	}
+	// A generic compilation anchor must not turn title+duration alone into an
+	// artist-free wildcard either.
+	genericPlan := SearchPlan{ExpectedTitle: "NIGHT DANCER", ExpectedArtist: "群星", PlaylistTrack: "NIGHT DANCER", ExpectedDuration: 210}
+	genericAnchor := &neteaseSong{Name: "NIGHT DANCER", Artists: []string{"群星"}, Album: "NIGHT DANCER", DurationMS: 210000}
+	path, _, _ = application.recoverNeteaseByTitleDuration(t.Context(), genericPlan, genericAnchor)
+	if path != "" || len(downloads) != 0 {
+		t.Fatalf("generic anchor accepted a cover by another artist: path=%q downloads=%v", path, downloads)
+	}
+}

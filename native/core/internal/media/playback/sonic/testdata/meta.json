@@ -1,0 +1,17 @@
+{
+  "sample_rate": 16000,
+  "samples": 96000,
+  "frame_size": 512,
+  "hop_size": 256,
+  "bands": 96,
+  "frames": 376,
+  "patch_size": 128,
+  "patch_hop": 62,
+  "patches": 5,
+  "embedding_dim": 1280,
+  "model": "discogs-effnet-bsdynamic-1.onnx",
+  "model_sha256": "a280825b334797cf677939db8cd5762c0392aedd0ca6415dbc1cd083f045e43c",
+  "cosine_vs_essentia_tf_pipeline": 0.986995,
+  "essentia_version": "2.1-beta6-dev",
+  "onnxruntime_version": "1.32.0"
+}

@@ -218,6 +218,37 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/settings/solver/test", a.testSolver)
 	mux.HandleFunc("POST /v1/settings/streaming/test", a.testStreamingEngine)
 	mux.HandleFunc("POST /v1/sources/lookup", a.lookupSources)
+	mux.HandleFunc("GET /v1/media/sources", a.mediaSourcesHandler)
+	mux.HandleFunc("POST /v1/media/lyrics", a.mediaLyricsLookup)
+	mux.HandleFunc("POST /v1/media/releases", a.mediaReleasesLookup)
+	mux.HandleFunc("POST /v1/media/covers", a.mediaCoversLookup)
+	mux.HandleFunc("POST /v1/media/artist-media", a.mediaArtistMediaLookup)
+	mux.HandleFunc("POST /v1/media/parse", a.mediaParseFile)
+	mux.HandleFunc("POST /v1/media/analyze", a.mediaAnalyzeFile)
+	mux.HandleFunc("POST /v1/media/replaygain", a.mediaReplayGain)
+	mux.HandleFunc("POST /v1/media/identify", a.mediaIdentify)
+	mux.HandleFunc("POST /v1/media/organize", a.mediaOrganizePreview)
+	mux.HandleFunc("POST /v1/media/fields/resolve", a.mediaFieldsResolve)
+	mux.HandleFunc("GET /v1/media/artwork/{key}", a.mediaArtworkGet)
+	mux.HandleFunc("GET /v1/media/similar/stats", a.mediaSimilarStats)
+	mux.HandleFunc("POST /v1/media/similar/index", a.mediaSimilarIndex)
+	mux.HandleFunc("POST /v1/media/similar/select", a.mediaSimilarSelect)
+	mux.HandleFunc("POST /v1/media/similar/seeded", a.mediaSimilarSeeded)
+	mux.HandleFunc("POST /v1/media/similar/tags", a.mediaSimilarTags)
+	mux.HandleFunc("POST /v1/media/similar/daily", a.mediaSimilarDaily)
+	mux.HandleFunc("GET /v1/media/scrobble/status", a.mediaScrobbleStatus)
+	mux.HandleFunc("POST /v1/media/scrobble/lastfm", a.mediaScrobbleLastFM)
+	mux.HandleFunc("POST /v1/media/scrobble/listenbrainz", a.mediaScrobbleListenBrainz)
+	mux.HandleFunc("POST /v1/media/names/nearby", a.mediaNamesNearby)
+	mux.HandleFunc("POST /v1/media/names/patch", a.mediaNamesPatch)
+	mux.HandleFunc("GET /v1/media/dsp/opra/stats", a.mediaOPRAStats)
+	mux.HandleFunc("GET /v1/media/dsp/opra/notice", a.mediaOPRANotice)
+	mux.HandleFunc("POST /v1/media/dsp/opra/search", a.mediaOPRASearch)
+	mux.HandleFunc("POST /v1/media/dsp/opra/eqs", a.mediaOPRAEQs)
+	mux.HandleFunc("POST /v1/media/dsp/opra/map", a.mediaOPRAMap)
+	mux.HandleFunc("POST /v1/media/dsp/opra/import", a.mediaOPRAImport)
+	mux.HandleFunc("POST /v1/media/tags/diff", a.mediaTagsDiff)
+	mux.HandleFunc("POST /v1/media/playlists/draft", a.mediaPlaylistDraft)
 	mux.HandleFunc("GET /v1/settings/streaming/netease", a.neteaseCookieView)
 	mux.HandleFunc("POST /v1/settings/streaming/netease", a.saveNeteaseCookie)
 	mux.HandleFunc("GET /v1/settings/streaming/qobuz", a.qobuzSettingsView)
@@ -1874,6 +1905,12 @@ func writeMigration(w http.ResponseWriter, report sqlitemigrate.Report, err erro
 }
 
 func decode(r *http.Request, target any) error {
+	return decodeLimit(r, target, 1<<20)
+}
+
+// decodeLimit 读取不超过 maxBytes 的 JSON 请求体；超出上限时明确拒绝，
+// 避免大请求被静默截断后解析出意外的部分对象。
+func decodeLimit(r *http.Request, target any, maxBytes int64) error {
 	defer r.Body.Close()
 	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
 		mediaType, _, err := mime.ParseMediaType(ct)
@@ -1881,7 +1918,17 @@ func decode(r *http.Request, target any) error {
 			return errors.New("unsupported content type")
 		}
 	}
-	decoder := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	if maxBytes <= 0 {
+		maxBytes = 1 << 20
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(raw)) > maxBytes {
+		return errors.New("request body too large")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(target)
 }

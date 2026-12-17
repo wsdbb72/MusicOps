@@ -65,13 +65,41 @@ func (a *App) recoverNeteaseByTitleDuration(ctx context.Context, plan SearchPlan
 			delta int64
 		}
 		matches := make([]candidate, 0, len(cards))
+		anchorExpectedText := strings.TrimSpace(anchor.Name)
+		if album := strings.TrimSpace(anchor.Album); album != "" && normalizeKey(album) != normalizeKey(anchorExpectedText) {
+			anchorExpectedText += " " + album
+		}
+		planArtists := splitPlaylistArtists(plan.ExpectedArtist)
+		planGeneric := len(planArtists) > 0 && neteasePlaylistArtistsAreGeneric(planArtists)
+		anchorGeneric := neteasePlaylistArtistsAreGeneric(anchor.Artists)
 		for _, card := range cards {
 			if !neteaseAlternateTitleMatches(anchor.Name, card.Name) {
 				continue
 			}
-			artistFlexible := neteasePlaylistArtistsAreGeneric(anchor.Artists) ||
-				neteasePlaylistArtistsAreGeneric(splitPlaylistArtists(plan.ExpectedArtist))
-			if !artistFlexible && !neteaseAlternateArtistsMatch(anchor.Artists, splitPlaylistArtists(card.Artist)) {
+			if streamVersionConflict(anchor.Name, card.Name) {
+				continue
+			}
+			// A cover single often keeps the exact track title while its
+			// album says "(粤语版)" / "(Cover)" / "(Remixes)". Reject that.
+			if streamAlbumVersionConflict(anchorExpectedText, card.Album) {
+				continue
+			}
+			cardArtists := splitPlaylistArtists(card.Artist)
+			artistOK := neteaseAlternateArtistsMatch(anchor.Artists, cardArtists)
+			if !artistOK && len(planArtists) > 0 && !planGeneric {
+				artistOK = neteaseAlternateArtistsMatch(planArtists, cardArtists)
+			}
+			if !artistOK {
+				artistOK = neteaseAlternateMissingArtistsNamedInTitle(card.Name, anchor.Artists, cardArtists)
+			}
+			// Preserve the soundtrack-uploader case: a playlist credited to
+			// "Various Artists" with a concrete anchor performer may match a
+			// compilation uploader credit. Both sides generic is too weak and
+			// lets covers by unrelated singers pass on title+duration alone.
+			if !artistOK && planGeneric && !anchorGeneric {
+				artistOK = true
+			}
+			if !artistOK {
 				continue
 			}
 			delta := int64(1 << 62)

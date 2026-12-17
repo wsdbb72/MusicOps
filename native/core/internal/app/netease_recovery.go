@@ -93,8 +93,16 @@ func (a *App) neteaseAlternateCandidates(ctx context.Context, plan SearchPlan, a
 	}
 	candidates := make([]ranked, 0, len(songs))
 	seen := map[int64]bool{}
+	anchorExpectedText := firstNonEmpty(anchor.Name, plan.PlaylistTrack)
+	if album := strings.TrimSpace(anchor.Album); album != "" && normalizeKey(album) != normalizeKey(anchorExpectedText) {
+		anchorExpectedText += " " + album
+	}
 	for order, item := range songs {
 		if item.ID <= 0 || item.ID == anchor.ID || seen[item.ID] || !neteaseAlternateTitleMatches(firstNonEmpty(anchor.Name, plan.PlaylistTrack), item.Name) {
+			continue
+		}
+		if streamVersionConflict(firstNonEmpty(anchor.Name, plan.PlaylistTrack), item.Name) ||
+			streamAlbumVersionConflict(anchorExpectedText, item.Album.Name) {
 			continue
 		}
 		artists := make([]string, 0, len(item.Artists))
@@ -104,6 +112,7 @@ func (a *App) neteaseAlternateCandidates(ctx context.Context, plan SearchPlan, a
 			}
 		}
 		sameAlbumID := anchor.AlbumID > 0 && item.Album.ID == anchor.AlbumID
+		sameAlbumName := normalizeKey(normalizePlaylistAlbumTitle(item.Album.Name)) == normalizeKey(normalizePlaylistAlbumTitle(anchor.Album))
 		exactArtists := sameNeteaseArtists(wantArtists, artists)
 		drift := int64(0)
 		comparableDuration := anchor.DurationMS > 0 && item.Duration > 0
@@ -122,9 +131,10 @@ func (a *App) neteaseAlternateCandidates(ctx context.Context, plan SearchPlan, a
 		}
 		if compilationArtist {
 			// "Various Artists" and "群星" are compilation labels rather than
-			// durable performer credits. Require a compatible title/version and
-			// an almost identical duration, while rejecting missing artists.
-			if len(artists) == 0 || !comparableDuration || drift > neteaseAlternateSubsetDurationTolerance {
+			// durable performer credits. Title and duration alone let covers by
+			// unrelated singers in; require the same release as well.
+			if len(artists) == 0 || !comparableDuration || drift > neteaseAlternateSubsetDurationTolerance ||
+				(!sameAlbumID && !sameAlbumName) {
 				continue
 			}
 		} else if !neteaseAlternateArtistsMatch(wantArtists, artists) {

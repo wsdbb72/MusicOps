@@ -18,6 +18,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/configmigrate"
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/livemigrate"
+	"github.com/wsdbb72/MusicOps/native/core/internal/media/dsp/opra"
 	"github.com/wsdbb72/MusicOps/native/core/internal/qobuz"
 	"github.com/wsdbb72/MusicOps/native/core/internal/reviewai"
 	"github.com/wsdbb72/MusicOps/native/core/internal/roon"
@@ -143,6 +144,27 @@ type App struct {
 	engines        map[engineName]*engineProcess
 	engineStopCh   chan struct{}
 	engineStopping bool
+	// mediaSourcesSet is the lazily built MusicOps external-source client
+	// set. mediaSourcesOverride is a test seam that points clients at fakes.
+	mediaSourcesMu       sync.Mutex
+	mediaSourcesSet      *mediaSources
+	mediaSourcesOverride *mediaSources
+	// mediaSimilar holds the in-memory sonic similarity/tag index. The state is
+	// loaded lazily from media-similar/index.json; disk writes are serialized
+	// outside mediaSimilarMu so readers are not blocked by large snapshots.
+	mediaSimilarMu     sync.Mutex
+	mediaSimilar       *mediaSimilarState
+	mediaSimilarSaveMu sync.Mutex
+	mediaSimilarGen    uint64
+	// mediaOPRAOverride replaces the embedded OPRA catalog in tests.
+	mediaOPRAOverride *opra.Catalog
+	// mediaScrobbleHTTPClient is a test seam; production lazily builds an
+	// egress client that follows the configured outbound proxy.
+	mediaScrobbleMu         sync.Mutex
+	mediaScrobbleEgress     *http.Client
+	mediaScrobbleHTTPClient *http.Client
+	mediaLastFMBase         string
+	mediaListenBrainzBase   string
 	// librarySettingsMu guards the last successfully loaded/saved library settings
 	// so transient store read errors do not silently fall back to the default dir.
 	librarySettingsMu     sync.RWMutex

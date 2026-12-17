@@ -44,11 +44,11 @@ var patterns = []tokenPattern{
 	{"guitar", regexp.MustCompile(`(?i)\bguitar\b|吉他版`)},
 	{"short", regexp.MustCompile(`(?i)\bshort\b|短版|片段`)},
 	{"ringtone", regexp.MustCompile(`(?i)\bringtone\b|铃声|鈴聲`)},
-	{"lang-en", regexp.MustCompile(`(?i)\benglish\b|英文版|英语版|英語版`)},
-	{"lang-zh", regexp.MustCompile(`(?i)\bmandarin\b|\bchinese\b|中文版|国语版|國語版|华语版|華語版`)},
-	{"lang-yue", regexp.MustCompile(`(?i)\bcantonese\b|粤语版|粵語版`)},
-	{"lang-ja", regexp.MustCompile(`(?i)\bjapanese\b|日语版|日語版|日文版`)},
-	{"lang-ko", regexp.MustCompile(`(?i)\bkorean\b|韩语版|韓語版|韩文版|韓文版`)},
+	{"lang-en", regexp.MustCompile(`(?i)\benglish\b|英文版?|英语版?|英語版?`)},
+	{"lang-zh", regexp.MustCompile(`(?i)\bmandarin\b|\bchinese\b|中文版?|国语版?|國語版?|华语版?|華語版?`)},
+	{"lang-yue", regexp.MustCompile(`(?i)\bcantonese\b|粤语版?|粵語版?`)},
+	{"lang-ja", regexp.MustCompile(`(?i)\bjapanese\b|日语版?|日語版?|日文版?|日本語`)},
+	{"lang-ko", regexp.MustCompile(`(?i)\bkorean\b|韩语版?|韓語版?|韩文版?|韓文版?`)},
 }
 
 var speedMultiplier = regexp.MustCompile(`(?i)\b(\d+(?:\.\d+)?)\s*x\b`)
@@ -111,4 +111,40 @@ func Equal(left, right string) bool {
 // direction (the candidate has a qualifier the request lacks, or vice versa).
 func Conflict(expected, candidate string) bool {
 	return !Equal(expected, candidate)
+}
+
+// albumQualifierTokens are the version qualifiers that matter when they appear
+// on an album or release name. Broad soundtrack tokens such as "tv", "anime",
+// "game" and "piano" are deliberately excluded: TV animation soundtracks are
+// ordinary albums, not a different recording of every track on them.
+var albumQualifierTokens = map[string]struct{}{
+	"live": {}, "remix": {}, "instrumental": {}, "karaoke": {}, "acoustic": {},
+	"cover": {}, "demo": {}, "spedup": {}, "slowed": {}, "pitch": {},
+	"nightcore": {}, "ringtone": {}, "lang-en": {}, "lang-zh": {},
+	"lang-yue": {}, "lang-ja": {}, "lang-ko": {},
+}
+
+// AlbumConflict reports whether a candidate album carries a recording-version
+// or language qualifier (for example "NIGHT DANCER(粤语版)" or "The Remixes")
+// that the expected title/album does not. Track-name checks alone miss covers
+// whose track title is unchanged while the release name declares the version.
+func AlbumConflict(expected, candidateAlbum string) bool {
+	if candidateAlbum == "" {
+		return false
+	}
+	want := map[string]struct{}{}
+	for _, token := range Tokens(expected) {
+		if _, ok := albumQualifierTokens[token]; ok {
+			want[token] = struct{}{}
+		}
+	}
+	for _, token := range Tokens(candidateAlbum) {
+		if _, ok := albumQualifierTokens[token]; !ok {
+			continue
+		}
+		if _, ok := want[token]; !ok {
+			return true
+		}
+	}
+	return false
 }

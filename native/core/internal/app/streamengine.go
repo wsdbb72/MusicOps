@@ -539,8 +539,13 @@ func streamCandidateScore(plan SearchPlan, song streamSong) (int64, bool) {
 		if !streamTitleIdentityMatches(plan, song) {
 			return 0, false
 		}
-		if strings.TrimSpace(plan.ExpectedArtist) != "" && strings.TrimSpace(song.Artist) != "" && !streamArtistIdentityMatches(plan.ExpectedArtist, song.Artist) {
-			return 0, false
+		// A known artist on the request must be present on the candidate.
+		// Treating an empty candidate artist as acceptable let unidentified
+		// covers slip through when the engine omitted the credit.
+		if strings.TrimSpace(plan.ExpectedArtist) != "" {
+			if strings.TrimSpace(song.Artist) == "" || !streamArtistIdentityMatches(plan.ExpectedArtist, song.Artist) {
+				return 0, false
+			}
 		}
 		if plan.ExpectedDuration > 0 && song.Duration > 0 && absInt(song.Duration-plan.ExpectedDuration) > 3 {
 			return 0, false
@@ -548,6 +553,9 @@ func streamCandidateScore(plan SearchPlan, song streamSong) (int64, bool) {
 		if streamVersionConflict(expectedTitle, song.Name) {
 			return 0, false
 		}
+	}
+	if streamAlbumVersionConflict(streamExpectedVersionText(plan, playlistTrack), song.Album) {
+		return 0, false
 	}
 
 	score := int64(0)
@@ -686,8 +694,34 @@ func streamVersionConflict(expected, candidate string) bool {
 	return songversion.Conflict(foldPlaylistMatchText(expected), foldPlaylistMatchText(candidate))
 }
 
+// streamExpectedVersionText combines the requested track title and album title
+// so a legitimate version qualifier already present on the request (for example
+// "NIGHT DANCER (粤语版)") remains accepted while a qualifier only on a cover
+// album is rejected.
+func streamExpectedVersionText(plan SearchPlan, playlistTrack string) string {
+	title := strings.TrimSpace(playlistTrack)
+	if title == "" {
+		title = strings.TrimSpace(plan.ExpectedTitle)
+	}
+	album := strings.TrimSpace(plan.ExpectedTitle)
+	if title != "" && album != "" && normalizeKey(title) != normalizeKey(album) {
+		return title + " " + album
+	}
+	if title != "" {
+		return title
+	}
+	return album
+}
+
+func streamAlbumVersionConflict(expected, candidateAlbum string) bool {
+	return songversion.AlbumConflict(foldPlaylistMatchText(expected), foldPlaylistMatchText(candidateAlbum))
+}
+
 func streamPlaylistCardMatches(plan SearchPlan, song streamSong) bool {
 	if !streamArtistIdentityMatches(plan.ExpectedArtist, song.Artist) || !streamTitleIdentityMatches(plan, song) {
+		return false
+	}
+	if streamAlbumVersionConflict(streamExpectedVersionText(plan, plan.PlaylistTrack), song.Album) {
 		return false
 	}
 	return plan.ExpectedDuration <= 0 || song.Duration <= 0 || absInt(song.Duration-plan.ExpectedDuration) <= 3
@@ -714,7 +748,11 @@ func streamTitleIdentityMatches(plan SearchPlan, song streamSong) bool {
 	if plan.ExpectedDuration > 0 && song.Duration > 0 && absInt(song.Duration-plan.ExpectedDuration) <= 3 &&
 		!streamVersionConflict(expected, song.Name) {
 		base := compactIdentityText(stripNeteaseTitleQualifiers(expected))
-		if base != "" && strings.Contains(candidateCompact, base) {
+		candidateBase := compactIdentityText(stripNeteaseTitleQualifiers(song.Name))
+		// Compare the complete base title rather than a substring: a short
+		// request title like "Hello" must not admit an unrelated longer track
+		// such as "Hello World" merely because the durations are close.
+		if base != "" && base == candidateBase {
 			return true
 		}
 	}

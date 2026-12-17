@@ -78,3 +78,48 @@ func TestEqualIsStrictlyBidirectional(t *testing.T) {
 		}
 	}
 }
+
+func TestAlbumConflictRejectsTranslatedAndCoverReleases(t *testing.T) {
+	cases := []struct {
+		expected string
+		album    string
+		conflict bool
+	}{
+		{"NIGHT DANCER", "NIGHT DANCER", false},
+		{"NIGHT DANCER NIGHT DANCER", "NIGHT DANCER(粤语版)", true},
+		{"NIGHT DANCER", "NIGHT DANCER (Cantonese Version)", true},
+		{"Song (Live)", "Song (Live at Tokyo)", false},
+		{"Song", "Song (Live at Tokyo)", true},
+		{"Song", "Song (Remixes)", true},
+		{"進撃の巨人 Original Soundtrack", "TVアニメ「進撃の巨人」オリジナルサウンドトラック", false},
+		{"Song", "Song (English Version)", true},
+	}
+	for _, tc := range cases {
+		if got := AlbumConflict(tc.expected, tc.album); got != tc.conflict {
+			t.Errorf("AlbumConflict(%q, %q) = %v, want %v", tc.expected, tc.album, got, tc.conflict)
+		}
+	}
+}
+
+func TestLanguageTokensRecognizeShortQualifiers(t *testing.T) {
+	cases := map[string]string{
+		"歌曲（粤语）":             "lang-yue",
+		"歌曲（国语）":             "lang-zh",
+		"歌曲（日语）":             "lang-ja",
+		"歌曲（韩语）":             "lang-ko",
+		"歌曲（英文）":             "lang-en",
+		"歌曲 Cantonese Cover": "lang-yue",
+	}
+	for input, want := range cases {
+		tokens := Tokens(input)
+		found := false
+		for _, token := range tokens {
+			if token == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("Tokens(%q) = %v, want token %q", input, tokens, want)
+		}
+	}
+}

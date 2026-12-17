@@ -56,6 +56,7 @@ func (a *App) restoreOutboundProxy() error {
 		a.setProxyConfigError(err)
 		return err
 	}
+	syncMediaEgressProxy()
 	a.setProxyConfigError(nil)
 	return nil
 }
@@ -126,6 +127,7 @@ func (a *App) saveOutboundProxy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "PROXY_APPLY_FAILED", "error": err.Error()})
 		return
 	}
+	syncMediaEgressProxy()
 	a.setProxyConfigError(nil)
 	a.proxySaveMu.Unlock()
 	// The downloader inherited its environment when it started. Retire it only

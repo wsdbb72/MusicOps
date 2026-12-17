@@ -1,3 +1,11 @@
+MusicOps 1.0.96
+
+- **媒体资料与整理能力**：新增 `/v1/media/*` 接口与 `internal/media` 纯 Go 模块，覆盖外部资料源（MusicBrainz、LRCLIB、Cover Art Archive、Fanart.tv、TheAudioDB、Wikidata、Wikipedia、Commons、AcoustID）、歌词/发行/封面/艺人资料、曲库文件解析、响度与 ReplayGain 建议、Chromaprint 指纹识别、整理分组预览与字段多层解析、标签差异预览、歌单草稿（保序去重与时长汇总）、名称近似与错字修正、Last.fm/ListenBrainz 听歌记录提交。
+- **声学相似与每日推荐**：内置声学向量/标签索引（支持增量 Upsert、按 ID 删除、写时复制与确定性落盘）、相似/多种子/每日混合推荐与流派标签统计。
+- **内置 OPRA 耳机均衡目录**：`/v1/media/dsp/opra/*` 提供厂商/产品/EQ 检索、映射（最多 32 段并钳位）与 AutoEq/Equalizer APO 文本导入，可直接转换为 `dsp/peq` 段参数；数据按 CC BY-SA 4.0 保留来源与许可说明。
+- **选源与选版修复**：歌曲版本冲突识别接入选源/恢复链路，降低错版（如语言/版本不符）音频入库概率。
+- **接口加固与成本优化**：请求体上限明确拒绝超限；曲库相对路径增加符号链接逃逸校验；封面内容寻址缓存支持长期缓存与 `If-None-Match` 304；听歌记录走统一出站代理客户端并支持播放门槛过滤；索引落盘移出读锁且按 ID 排序。
+
 MusicOps 1.0.95
 
 - **多歌手专辑艺人标签补齐（Navidrome 合作专辑归属）**：在保持 `ALBUMARTIST` 单值主艺人（兼容 Plex）的同时，写入多值 `ALBUMARTISTS` 标签，供 Navidrome 把合作专辑挂到每位合作歌手主页。修复 1.0.94 后 Navidrome 点击第二歌手看不到合作专辑的问题。

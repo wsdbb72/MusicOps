@@ -18,7 +18,6 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/configmigrate"
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/livemigrate"
-	"github.com/wsdbb72/MusicOps/native/core/internal/media/dsp/opra"
 	"github.com/wsdbb72/MusicOps/native/core/internal/qobuz"
 	"github.com/wsdbb72/MusicOps/native/core/internal/reviewai"
 	"github.com/wsdbb72/MusicOps/native/core/internal/roon"
@@ -156,8 +155,6 @@ type App struct {
 	mediaSimilar       *mediaSimilarState
 	mediaSimilarSaveMu sync.Mutex
 	mediaSimilarGen    uint64
-	// mediaOPRAOverride replaces the embedded OPRA catalog in tests.
-	mediaOPRAOverride *opra.Catalog
 	// mediaScrobbleHTTPClient is a test seam; production lazily builds an
 	// egress client that follows the configured outbound proxy.
 	mediaScrobbleMu         sync.Mutex

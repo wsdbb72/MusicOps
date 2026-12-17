@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/wsdbb72/MusicOps/native/core/internal/media/dsp/sdm"
+	"github.com/wsdbb72/MusicOps/native/core/internal/media/playback/dsdio/sdm"
 )
 
 const frameRate = 75

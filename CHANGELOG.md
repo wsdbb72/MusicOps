@@ -1,3 +1,11 @@
+MusicOps 1.0.97
+
+- **移除未使用的 DSP/OPRA 模块**：服务器对音乐播放与音效无消费方，删除 `internal/media/dsp/`（含内嵌约 1 MB OPRA 数据与 6 个 `/v1/media/dsp/opra/*` 接口），缩减二进制体积；仅被 DSD 测试生成器引用的 `sdm` 迁移至 `playback/dsdio/sdm`。
+- **新增离线内容指纹接口**：`POST /v1/media/fingerprint` 无需 ffmpeg/fpcalc 即可计算 FLAC/MP3/M4A/OGG/WAV/APE/WV/AIFF/DSF/DFF 与标签无关的内容指纹，支持单文件与最多 200 条批量，用于去重与跨库比对。
+- **新增元数据规范化接口**：`POST /v1/media/metadata/normalize` 暴露艺人署名拆分、标准艺人串、标题 feat 嘉宾、合辑占位判定、发行类型/版本后缀解析、流派拆分与古典目录号识别。
+- **新增歌曲版本冲突判定接口**：`POST /v1/media/titles/compare` 复用流媒体选源同一套规则，返回双方版本限定词与标题/专辑版本冲突结果，便于入库前复核候选。
+- **文档同步**：移除 OPRA 相关说明并补充上述接口示例。
+
 MusicOps 1.0.96
 
 - **媒体资料与整理能力**：新增 `/v1/media/*` 接口与 `internal/media` 纯 Go 模块，覆盖外部资料源（MusicBrainz、LRCLIB、Cover Art Archive、Fanart.tv、TheAudioDB、Wikidata、Wikipedia、Commons、AcoustID）、歌词/发行/封面/艺人资料、曲库文件解析、响度与 ReplayGain 建议、Chromaprint 指纹识别、整理分组预览与字段多层解析、标签差异预览、歌单草稿（保序去重与时长汇总）、名称近似与错字修正、Last.fm/ListenBrainz 听歌记录提交。

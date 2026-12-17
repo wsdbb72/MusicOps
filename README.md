@@ -68,7 +68,7 @@ MusicOps 是一个纯 Go 单核心（零 Python 运行时依赖）的自托管�
 | **多平台歌单与歌手订阅** | 支持网易云、QQ 音乐、酷狗、酷我、汽水、咪咕、Apple Music、Spotify、YouTube 公开歌单及 `.m3u` / `.csv` / `.json` / `.xlsx` 导入；**所有已接入平台的公开歌单均支持周期自动订阅与增量入库（不止网易云）**，同时支持网易云歌手订阅。 |
 | **AI 自动核对与安全队列** | 后台持续自动核对候选与历史证据，支持单条与跨页批量「AI 核对」；所有队列阶段通过 Pebble 原子条件批写推进，限流与短暂故障按 10/30/60 分钟有界退避重试，永不伪造成功。 |
 | **整库刮削与歌词封面** | MusicBrainz 识别发行身份 + Discogs 补充候选；按 LrcApi 契约抓取歌词与封面，歌词同步写入音频 `LYRICS` 标签及同名 `.lrc` 侧车文件（完美兼容 Roon / Plex / Navidrome）。 |
-| **媒体资料与整理引擎** | 内置 MusicBrainz、LRCLIB、Cover Art Archive、Fanart.tv、TheAudioDB、Wikidata、Wikipedia、Commons 与 AcoustID 检索（统一限流、来源冷却、磁盘缓存与出站代理）；支持艺人资料/头像、封面校验与内容寻址缓存、歌词、音频标签/容器解析、响度/峰值/波形分析与 ReplayGain 建议、Chromaprint 指纹、整理分组预览、标签差异预览与字段多层解析；提供声学向量/标签相似检索与每日混合推荐、名称近似与错字修正、内置 OPRA 耳机均衡目录与文本导入，以及 Last.fm / ListenBrainz 听歌记录提交。 |
+| **媒体资料与整理引擎** | 内置 MusicBrainz、LRCLIB、Cover Art Archive、Fanart.tv、TheAudioDB、Wikidata、Wikipedia、Commons 与 AcoustID 检索（统一限流、来源冷却、磁盘缓存与出站代理）；支持艺人资料/头像、封面校验与内容寻址缓存、歌词、音频标签/容器解析、响度/峰值/波形分析与 ReplayGain 建议、Chromaprint 指纹、整理分组预览、标签差异预览与字段多层解析；提供声学向量/标签相似检索与每日混合推荐、名称近似与错字修正、离线内容指纹、元数据规范化与歌曲版本冲突判定，以及 Last.fm / ListenBrainz 听歌记录提交。 |
 | **去重合并与音质升级** | 基于真实音频解码与声学指纹区分不同发行、母带与声道；旧副本移入可恢复隔离区，自动保护做种中文件；自动扫描有损与低规格文件并发起无损/Hi-Res 升级。 |
 | **SSD 暂存配额保护** | 默认限制音频暂存目录最多 **8 GiB**，并要求目标磁盘至少保留 **2 GiB** 可用空间；音频校验入库后自动回收对应临时副本，避免缓存写满磁盘。 |
 | **桌面原生体验与 Roon 控制** | Windows 版支持高 DPI 无漂移 9 帧 DIB 窗口/任务栏图标及原生右下角系统托盘（单击/双击唤起置顶、右键快捷菜单）；内置 Roon 扩展支持播放区查看、切歌与音量控制。 |
@@ -167,12 +167,9 @@ POST /v1/media/scrobble/lastfm    Last.fm 正在播放/听歌记录提交
 POST /v1/media/scrobble/listenbrainz  ListenBrainz 正在播放/听歌记录提交
 POST /v1/media/names/nearby       名称近似/错字判定
 POST /v1/media/names/patch        按本地拼写修正外部名称错字
-GET  /v1/media/dsp/opra/stats     内置 OPRA 耳机均衡目录规模与许可
-GET  /v1/media/dsp/opra/notice    OPRA 来源说明与许可证全文
-POST /v1/media/dsp/opra/search    检索 OPRA 耳机/设备产品
-POST /v1/media/dsp/opra/eqs       列出产品下的均衡配置
-POST /v1/media/dsp/opra/map       映射 EQ 为钳位后的参数均衡段
-POST /v1/media/dsp/opra/import    解析 AutoEq / Equalizer APO 均衡文本
+POST /v1/media/fingerprint        离线内容指纹（无需 ffmpeg，支持单文件/批量）
+POST /v1/media/metadata/normalize 艺人/标题/发行类型/流派与古典编号规范化
+POST /v1/media/titles/compare     歌曲版本与专辑版本限定词冲突判定
 ```
 
 可选环境变量：`MUSICOPS_FANARTTV_KEY`、`MUSICOPS_FANARTTV_CLIENT_KEY`、`MUSICOPS_THEAUDIODB_KEY`、`MUSICOPS_ACOUSTID_APPLICATION`、`MUSICOPS_ACOUSTID_USER`、`MUSICOPS_LASTFM_API_KEY`、`MUSICOPS_LASTFM_SHARED_SECRET`、`MUSICOPS_LASTFM_SESSION_KEY`、`MUSICOPS_LISTENBRAINZ_TOKEN`。完整参数与示例见 [媒体资料与整理接口](docs/媒体资料与整理接口.md)。

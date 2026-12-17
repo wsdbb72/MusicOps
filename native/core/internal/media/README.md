@@ -13,6 +13,5 @@ MusicOps 的媒体资料、解析、音频分析与整理内部包，不依赖�
 - `listening/`：播放次数门槛与 `played_seconds` 校验。
 - `playlist/`：歌单草稿保序去重与时长汇总。
 - `curation/`：名称近似判定与错字修正。
-- `playback/dsdio/`、`playback/sonic/`、`playback/analysis/`、`playback/fingerprint/`：DSD/DFF 解析、声学标签编解码、ffmpeg 响度/峰值/静音/波形分析与 Chromaprint 指纹。
-- `dsp/`：PEQ、卷积、重采样、抖动、下混、淡入淡出、响度归一等音频处理；`dsp/opra/` 内置 OPRA 耳机参数均衡目录、文本导入与映射。
+- `playback/dsdio/`、`playback/sonic/`、`playback/analysis/`、`playback/fingerprint/`：DSD/DFF 解析（含测试信号调制 `dsdio/sdm`）、声学标签编解码、ffmpeg 响度/峰值/静音/波形分析与 Chromaprint 指纹。
 - `platform/`：出站代理/地址策略、版本信息、UUID、i18n 小工具。

@@ -98,6 +98,17 @@ type App struct {
 	// incomingAudioLimit is a test seam; zero uses audiorelease.MaxAudioBytes.
 	incomingLimitOverride int64
 	mu                    sync.Mutex
+	secretGen             map[string]uint64
+	keyedMu               sync.Mutex
+	keyedLocks            map[string]*keyedMutex
+	lifeMu                sync.Mutex
+	lifeCtx               context.Context
+	lifeCancel            context.CancelFunc
+	libraryFilesMu        sync.Mutex
+	libraryFilesRoot      string
+	libraryFilesAt        time.Time
+	libraryFilesCache     []string
+	libraryFilesCached    bool
 	subscriptionCheckMu   sync.Mutex
 	background            sync.WaitGroup
 	backgroundMu          sync.Mutex
@@ -240,7 +251,8 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 		return nil, fmt.Errorf("open native Pebble store: %w", err)
 	}
 	progress("native_store_ready", "Pebble opened and schema checked")
-	app := &App{Dir: dir, Backup: backup, password: password, engine: engine, tasks: taskrepo.New(engine), searcher: &trackersearch.Client{ReadInterval: 2 * time.Second}, now: time.Now, secrets: map[string]string{}, autoReviewRetryAt: map[string]time.Time{}, libraryAutomation: &libraryAutomationState{}}
+	app := &App{Dir: dir, Backup: backup, password: password, engine: engine, tasks: taskrepo.New(engine), searcher: &trackersearch.Client{ReadInterval: 2 * time.Second}, now: time.Now, secrets: map[string]string{}, secretGen: map[string]uint64{}, autoReviewRetryAt: map[string]time.Time{}, libraryAutomation: &libraryAutomationState{}}
+	app.initLifecycle()
 	engine.SetChangeObserver(app.observeNativeChanges)
 	progress("outbound_proxy", "loading saved proxy before the scheduler starts")
 	if proxyErr := app.restoreOutboundProxy(); proxyErr != nil {
@@ -425,28 +437,7 @@ func (a *App) whenPipelineRunning(handler scheduler.Handler) scheduler.Handler {
 }
 
 func (a *App) startBackground(name string, fn func()) {
-	if a == nil || fn == nil {
-		return
-	}
-	a.backgroundMu.Lock()
-	if a.backgroundActive == nil {
-		a.backgroundActive = map[string]int{}
-	}
-	a.backgroundActive[name]++
-	a.backgroundMu.Unlock()
-	a.background.Add(1)
-	go func() {
-		defer func() {
-			a.backgroundMu.Lock()
-			a.backgroundActive[name]--
-			if a.backgroundActive[name] <= 0 {
-				delete(a.backgroundActive, name)
-			}
-			a.backgroundMu.Unlock()
-			a.background.Done()
-		}()
-		fn()
-	}()
+	a.startBackgroundContext(name, func(context.Context) { fn() })
 }
 
 func (a *App) backgroundSnapshot() map[string]int {
@@ -464,6 +455,7 @@ func (a *App) Close() error {
 	if a == nil {
 		return nil
 	}
+	a.cancelLifecycle()
 	a.mu.Lock()
 	stop := a.stopSubs
 	stopReconcile := a.stopReconcile
@@ -510,10 +502,12 @@ func (a *App) Close() error {
 	}()
 	backgroundCtx, cancelBackground := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelBackground()
+	backgroundTimedOut := false
 	select {
 	case <-backgroundDone:
 	case <-backgroundCtx.Done():
 		// 后台等待超时后仍需继续停止执行器与托管子进程，避免孤儿进程和资源泄漏。
+		backgroundTimedOut = true
 		shutdownErr = fmt.Errorf("%w: background tasks still running: %v", scheduler.ErrShutdownPending, a.backgroundSnapshot())
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -531,11 +525,11 @@ func (a *App) Close() error {
 	a.stopManagedSolver()
 	a.stopEngines()
 	a.closeRoon()
-	if !runnerStopped {
-		// A timed-out executor still owns the Pebble store. Closing it
-		// underneath that goroutine turns an orderly shutdown into corrupt
-		// task writes; the process exit is safer, and startup recovery will
-		// reconcile the durable owner on the next launch.
+	if !runnerStopped || backgroundTimedOut {
+		// A timed-out executor or background task still owns the Pebble store.
+		// Closing it underneath that goroutine turns an orderly shutdown into
+		// corrupt task writes; the process exit is safer, and startup recovery
+		// will reconcile the durable owner on the next launch.
 		return shutdownErr
 	}
 	if err := a.engine.Close(); err != nil {
@@ -562,14 +556,20 @@ func (a *App) setNow(fn func() time.Time) {
 	a.nowMu.Unlock()
 }
 
-func (a *App) remember(jobID, cookie string) {
+func (a *App) remember(jobID, cookie string) uint64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.secretGen == nil {
+		a.secretGen = map[string]uint64{}
+	}
+	a.secretGen[jobID]++
+	gen := a.secretGen[jobID]
 	if cookie == "" {
 		delete(a.secrets, jobID)
-		return
+		return gen
 	}
 	a.secrets[jobID] = cookie
+	return gen
 }
 
 func (a *App) secret(jobID string) string {
@@ -578,15 +578,39 @@ func (a *App) secret(jobID string) string {
 	return a.secrets[jobID]
 }
 
-func (a *App) rememberDownload(jobID, site, value string) {
+func (a *App) rememberDownload(jobID, site, value string) uint64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	key := jobID + "/" + site
+	if a.secretGen == nil {
+		a.secretGen = map[string]uint64{}
+	}
+	a.secretGen[key]++
+	gen := a.secretGen[key]
 	if value == "" {
 		delete(a.secrets, key)
-		return
+		return gen
 	}
 	a.secrets[key] = value
+	return gen
+}
+
+// forgetSearchVersions 只回滚调用方自己写入的凭据版本；期间有新请求写入更高版本时保留新凭据。
+func (a *App) forgetSearchVersions(jobID string, cookieGen, dicmusicGen, orpheusGen uint64) {
+	if jobID == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.secretGen[jobID] == cookieGen {
+		delete(a.secrets, jobID)
+	}
+	if a.secretGen[jobID+"/dicmusic"] == dicmusicGen {
+		delete(a.secrets, jobID+"/dicmusic")
+	}
+	if a.secretGen[jobID+"/orpheus"] == orpheusGen {
+		delete(a.secrets, jobID+"/orpheus")
+	}
 }
 
 func (a *App) forget(jobID string) {

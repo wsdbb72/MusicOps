@@ -995,6 +995,12 @@ func (a *App) invalidatePlaylistLibraryCache() {
 	a.playlistIndexCache = playlistLibraryIndex{}
 	a.playlistIndexCached = false
 	a.playlistEntriesMu.Unlock()
+	a.libraryFilesMu.Lock()
+	a.libraryFilesCache = nil
+	a.libraryFilesCached = false
+	a.libraryFilesAt = time.Time{}
+	a.libraryFilesRoot = ""
+	a.libraryFilesMu.Unlock()
 }
 func indexPlaylistLibrary(engine *dataengine.Engine, entries []audiorelease.Entry) playlistLibraryIndex {
 	index, _ := indexPlaylistLibraryContext(context.Background(), engine, entries)
@@ -2152,20 +2158,23 @@ func (a *App) supersedePlaylistFamily(root string) error {
 	return nil
 }
 
-func (a *App) replacementPlaylistJobID(base string, revision uint64) (string, error) {
+func (a *App) replacementPlaylistJobID(base string, revision uint64) (string, bool, error) {
 	for attempt := int64(0); attempt < 64; attempt++ {
-		seed := fmt.Sprintf("%s/%d/%d/%d", base, revision, a.now().UnixNano(), attempt)
+		seed := fmt.Sprintf("%s/%d/%d", base, revision, attempt)
 		sum := sha256.Sum256([]byte(seed))
 		candidate := base + "-r-" + hex.EncodeToString(sum[:6])
 		existing, err := a.flows.Job(candidate)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if existing == nil {
-			return candidate, nil
+			return candidate, false, nil
+		}
+		if !existing.CancelRequested && playlistJobTargetReusable(existing.Stage) {
+			return candidate, true, nil
 		}
 	}
-	return "", fmt.Errorf("could not allocate a replacement playlist job id")
+	return "", false, fmt.Errorf("could not allocate a replacement playlist job id")
 }
 
 // startPlaylistAlbumJob creates one expand job. The album is the unit the
@@ -2202,7 +2211,10 @@ func (a *App) startPlaylistAlbumJobWithStatus(ctx context.Context, client *music
 	jobKey, _ := json.Marshal(parts)
 	sum := sha256.Sum256(jobKey)
 	baseJobID := "trk-" + slug + "-" + hex.EncodeToString(sum[:6])
+	unlockBase := a.lockKey("playlist:" + baseJobID)
+	defer unlockBase()
 	jobID := baseJobID
+	replacing := false
 	existing, err := a.flows.Job(baseJobID)
 	if err != nil {
 		return "", false, err
@@ -2211,13 +2223,15 @@ func (a *App) startPlaylistAlbumJobWithStatus(ctx context.Context, client *music
 		if !existing.CancelRequested && playlistJobTargetReusable(existing.Stage) {
 			return baseJobID, true, nil
 		}
-		if err := a.supersedePlaylistFamily(baseJobID); err != nil {
-			return "", false, err
-		}
-		jobID, err = a.replacementPlaylistJobID(baseJobID, existing.Revision)
+		var reusedReplacement bool
+		jobID, reusedReplacement, err = a.replacementPlaylistJobID(baseJobID, existing.Revision)
 		if err != nil {
 			return "", false, err
 		}
+		if reusedReplacement {
+			return jobID, true, nil
+		}
+		replacing = true
 	}
 	identity := a.playlistIdentity(ctx, client, jobID, row)
 	if err := ctx.Err(); err != nil {
@@ -2256,6 +2270,15 @@ func (a *App) startPlaylistAlbumJobWithStatus(ctx context.Context, client *music
 		Priority: 10, Payload: raw, Evidence: []workflow.EvidenceInput{evidence}, NowNS: a.now().UnixNano(),
 	}); err != nil {
 		return "", false, err
+	}
+	// 先成功创建替换任务，再取消旧任务：替换任务创建失败时旧任务保持原状。
+	// 若随后取消失败，撤掉刚创建的替换任务并返回错误，避免并发/重试产生重复任务。
+	if replacing {
+		if err := a.supersedePlaylistFamily(baseJobID); err != nil {
+			nowNS := a.now().UnixNano()
+			_, _ = a.flows.Control(boundedReviewRequestID("cancel-replacement-"+jobID+"-"+strconv.FormatInt(nowNS, 10)), jobID, "cancel", nowNS)
+			return "", false, err
+		}
 	}
 	return jobID, false, nil
 }

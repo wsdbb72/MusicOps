@@ -101,6 +101,11 @@ func TestReviewAcceptTwoQualifiedSitesViaHTTP(t *testing.T) {
 		t.Fatal(data["actions"])
 	}
 
+	forged := postReview(t, application, "search:album-two", map[string]any{"action": "accept", "site": "dicmusic", "candidate_id": "dicmusic:999"})
+	if forged.Code != http.StatusBadRequest {
+		t.Fatalf("unobserved candidate on an observed site must be rejected: %d %s", forged.Code, forged.Body.String())
+	}
+
 	recorder := postReview(t, application, "search:album-two", map[string]any{"action": "accept", "site": "dicmusic", "candidate_id": candidateID})
 	if recorder.Code != http.StatusOK {
 		t.Fatal(recorder.Code, recorder.Body.String())
@@ -398,6 +403,23 @@ func TestPreflightSyntheticViaHTTP(t *testing.T) {
 	}
 	if dirContains(t, application.Dir, "session=preflight") {
 		t.Fatal("preflight cookie was written to the native store")
+	}
+
+	// A saved Vault cookie must never be sent to a caller-supplied base_url.
+	vaultKey(t)
+	saved := newApp(t)
+	saveTestCookie(t, saved, "dicmusic")
+	leaked := atomic.Bool{}
+	savedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != "" {
+			leaked.Store(true)
+		}
+		io.WriteString(w, `{"status":"success","response":{"id":7,"username":"tester","userstats":{"tokens":4}}}`)
+	}))
+	defer savedServer.Close()
+	recorder = postCode(t, saved, "/v1/sites/preflight", map[string]any{"site": "dicmusic", "synthetic": true, "base_url": savedServer.URL})
+	if recorder.Code != http.StatusBadRequest || leaked.Load() {
+		t.Fatalf("saved cookie leaked to base_url override: code=%d body=%s leaked=%v", recorder.Code, recorder.Body.String(), leaked.Load())
 	}
 
 	for _, bad := range []map[string]any{

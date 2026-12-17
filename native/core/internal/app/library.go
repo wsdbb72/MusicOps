@@ -309,7 +309,7 @@ func (a *App) startDuplicateScan(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "LIBRARY_SCAN_CANCELED", "error": "调度已暂停；恢复调度后再开始重复扫描"})
 		return
 	}
-	ctx, ok := a.beginDuplicateScan(context.Background())
+	ctx, ok := a.beginDuplicateScan(a.lifecycleContext())
 	if !ok {
 		report, latest := a.duplicateScanSnapshot()
 		response := map[string]any{"ok": true, "started": false, "status": report}
@@ -2211,6 +2211,12 @@ func (a *App) artistFolderRelocate(w http.ResponseWriter, r *http.Request) {
 	for _, id := range body.RequestIDs {
 		selected[id] = true
 	}
+	entries, err := audiorelease.List(a.engine)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE"})
+		return
+	}
+	index := buildRelocationIndex(a, entries)
 	results := []map[string]any{}
 	for _, plan := range plans {
 		if len(selected) > 0 && !selected[plan.RequestID] {
@@ -2220,7 +2226,7 @@ func (a *App) artistFolderRelocate(w http.ResponseWriter, r *http.Request) {
 			results = append(results, map[string]any{"request_id": plan.RequestID, "file": plan.File, "state": "skipped", "reason": plan.Reason})
 			continue
 		}
-		moved, reason := a.relocateOne(plan)
+		moved, reason := a.relocateOne(plan, index)
 		if moved == "" {
 			results = append(results, map[string]any{"request_id": plan.RequestID, "file": plan.File, "state": "skipped", "reason": reason})
 			continue
@@ -2231,9 +2237,52 @@ func (a *App) artistFolderRelocate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "results": results, "count": len(results)})
 }
 
+// relocationIndex maps each directory to all library entries under it so a
+// batch relocation never re-lists the whole library for every moved album.
+type indexedRelocationEntry struct {
+	entry audiorelease.Entry
+	full  string
+}
+
+type relocationIndex struct {
+	all   []indexedRelocationEntry
+	byDir map[string][]indexedRelocationEntry
+}
+
+func buildRelocationIndex(a *App, entries []audiorelease.Entry) relocationIndex {
+	index := relocationIndex{byDir: make(map[string][]indexedRelocationEntry)}
+	for _, entry := range entries {
+		item := indexedRelocationEntry{entry: entry, full: a.entryFilePath(entry)}
+		index.all = append(index.all, item)
+		for dir := filepath.Dir(item.full); ; dir = filepath.Dir(dir) {
+			clean := filepath.Clean(dir)
+			index.byDir[clean] = append(index.byDir[clean], item)
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+		}
+	}
+	return index
+}
+
+func (idx relocationIndex) entriesUnder(dir string) []indexedRelocationEntry {
+	if entries := idx.byDir[filepath.Clean(dir)]; len(entries) > 0 {
+		return entries
+	}
+	out := []indexedRelocationEntry{}
+	for _, item := range idx.all {
+		rel, err := filepath.Rel(dir, item.full)
+		if relInside(err, rel) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 // relocateOne moves one planned item and updates its library record.
 // It returns the new file path, or "" with a reason when it stays put.
-func (a *App) relocateOne(plan artistFolderPlan) (string, string) {
+func (a *App) relocateOne(plan artistFolderPlan, index relocationIndex) (string, string) {
 	if plan.LooseFile {
 		// Move one loose file (plus its sidecar) into Artist/Album/.
 		if err := os.MkdirAll(filepath.Dir(plan.To), 0o700); err != nil {
@@ -2269,14 +2318,11 @@ func (a *App) relocateOne(plan artistFolderPlan) (string, string) {
 	// Update every library record under the moved folder. A record
 	// whose update fails is moved back with the folder: the whole move
 	// is all or nothing.
-	entries, err := audiorelease.List(a.engine)
-	if err != nil {
-		_ = os.Rename(plan.To, plan.From)
-		return "", "库记录读取失败，已移回原位置"
-	}
+	entries := index.entriesUnder(plan.From)
 	moved := []audiorelease.Entry{}
-	for _, entry := range entries {
-		full := a.entryFilePath(entry)
+	for _, item := range entries {
+		entry := item.entry
+		full := item.full
 		rel, err := filepath.Rel(plan.From, full)
 		if !relInside(err, rel) {
 			continue

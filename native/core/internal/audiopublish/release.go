@@ -97,23 +97,28 @@ func Publish(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 	}
 	name := fmt.Sprintf("%02d %s.wav", input.Track, title)
 	dest := filepath.Join(folder, name)
-	temp := filepath.Join(folder, ".musicops-"+input.RequestID+".publish")
-	if err := writeNew(temp, body); err != nil {
-		os.Remove(temp)
+	tempFile, err := os.CreateTemp(folder, ".musicops-"+input.RequestID+"-*.publish")
+	if err != nil {
+		return Result{}, err
+	}
+	temp := tempFile.Name()
+	if err := writeTempBody(tempFile, body); err != nil {
+		_ = tempFile.Close()
+		_ = os.Remove(temp)
 		return Result{}, err
 	}
 	select {
 	case <-ctx.Done():
-		os.Remove(temp)
+		_ = os.Remove(temp)
 		return Result{}, ctx.Err()
 	default:
 	}
 	if _, err := os.Stat(dest); err == nil {
-		os.Remove(temp)
+		_ = os.Remove(temp)
 		return Result{}, ErrConflict
 	}
 	if err := renameFileWithRetry(temp, dest); err != nil {
-		os.Remove(temp)
+		_ = os.Remove(temp)
 		return Result{}, err
 	}
 	rollbackDest := func() {
@@ -276,17 +281,11 @@ func validateWAV(body []byte) error {
 	return nil
 }
 
-func writeNew(path string, body []byte) error {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
+func writeTempBody(file *os.File, body []byte) error {
+	if _, err := file.Write(body); err != nil {
 		return err
 	}
-	if _, err = file.Write(body); err != nil {
-		file.Close()
-		return err
-	}
-	if err = file.Sync(); err != nil {
-		file.Close()
+	if err := file.Sync(); err != nil {
 		return err
 	}
 	return file.Close()

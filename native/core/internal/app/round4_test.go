@@ -137,12 +137,17 @@ func TestEmbeddedCoverModeSkipsTheSidecar(t *testing.T) {
 	catalog := newFakeMusicBrainz(t, catalogSearchJSON, catalogDetailJSON, http.StatusOK)
 	coverBody := jpegBody()
 	cover := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/lyrics" {
+			http.NotFound(w, r)
+			return
+		}
 		_, _ = w.Write(coverBody)
 	}))
 	defer cover.Close()
+	saveLyricsService(t, application, cover.URL, "", "")
 	written := post(t, application, "/v1/library/metadata", map[string]any{
 		"path": path, "artist": "Some Artist", "album": "First Album", "title": "Opening",
-		"catalog_base_url": catalog.server.URL, "cover_base_url": cover.URL, "cover_mode": "embedded",
+		"catalog_base_url": catalog.server.URL, "cover_mode": "embedded",
 	})
 	if written["written"] != true || written["cover_mode"] != "embedded" {
 		t.Fatal(written)

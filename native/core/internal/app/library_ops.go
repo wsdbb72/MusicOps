@@ -1346,6 +1346,13 @@ func (a *App) libraryFiles(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) libraryFilePage(offset, limit int) ([]string, int, int, error) {
 	root := a.libraryDir()
+	a.libraryFilesMu.Lock()
+	if a.libraryFilesCached && a.libraryFilesRoot == root && a.now().Sub(a.libraryFilesAt) < playlistLibraryCacheTTL {
+		files := a.libraryFilesCache
+		a.libraryFilesMu.Unlock()
+		return sliceLibraryFilePage(files, offset, limit)
+	}
+	a.libraryFilesMu.Unlock()
 	files := []string{}
 	if entries, err := audiorelease.ListIndexed(a.engine); err == nil {
 		seen := map[string]bool{}
@@ -1388,6 +1395,16 @@ func (a *App) libraryFilePage(offset, limit int) ([]string, int, int, error) {
 		}
 	}
 	sort.Strings(files)
+	a.libraryFilesMu.Lock()
+	a.libraryFilesRoot = root
+	a.libraryFilesAt = a.now()
+	a.libraryFilesCache = files
+	a.libraryFilesCached = true
+	a.libraryFilesMu.Unlock()
+	return sliceLibraryFilePage(files, offset, limit)
+}
+
+func sliceLibraryFilePage(files []string, offset, limit int) ([]string, int, int, error) {
 	if offset > len(files) {
 		offset = len(files)
 	}

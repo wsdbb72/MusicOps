@@ -176,13 +176,24 @@ func publicJob(job workflow.Job) jobView {
 	}
 }
 
+func (a *App) activeJobTask(job workflow.Job) (*taskrepo.Task, error) {
+	if a == nil || a.tasks == nil || job.ActiveTaskID == "" {
+		return nil, nil
+	}
+	return a.tasks.Get(job.ActiveTaskID)
+}
+
 func (a *App) publicJobWithResult(job workflow.Job) jobView {
+	task, err := a.activeJobTask(job)
+	return a.publicJobWithResultTask(job, task, err)
+}
+
+func (a *App) publicJobWithResultTask(job workflow.Job, task *taskrepo.Task, taskErr error) jobView {
 	view := publicJob(job)
 	if a == nil || a.tasks == nil || job.ActiveTaskID == "" {
 		return view
 	}
-	task, err := a.tasks.Get(job.ActiveTaskID)
-	if err != nil || task == nil || (job.Stage == "completed" && task.State == "completed") {
+	if taskErr != nil || task == nil || (job.Stage == "completed" && task.State == "completed") {
 		return view
 	}
 	view.Result = &jobResultView{

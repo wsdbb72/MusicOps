@@ -573,9 +573,15 @@ func writeTagError(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "TAG_UNAVAILABLE"})
 }
 
+// backupFileHook 仅供测试观察整文件备份是否发生；生产为 nil。
+var backupFileHook func(string)
+
 // backupFile copies path to a temp file in the same directory and returns
 // the temp path. The caller removes it on success.
 func backupFile(path string) (string, error) {
+	if backupFileHook != nil {
+		backupFileHook(path)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err

@@ -33,6 +33,9 @@ func TestAcquireCandidatesKeepSelectedFirstThenRankedSameRelease(t *testing.T) {
 	if len(again) != 2 || again[0].CandidateID != "open.cd:2" || again[1].CandidateID != "dicmusic:9" {
 		t.Fatalf("persisted order = %+v", again)
 	}
+	if unknown := acquireCandidatesForSelection(SearchPlan{ExpectedTitle: "Album", ExpectedArtist: "Artist"}, picks, "dicmusic", "dicmusic:999"); len(unknown) != 0 {
+		t.Fatalf("unobserved candidate must not fall back to an acquire entry: %+v", unknown)
+	}
 }
 
 func TestAcquireTriesNextPersistedCandidateBeforeSourceFallback(t *testing.T) {

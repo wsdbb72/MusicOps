@@ -83,16 +83,9 @@ func Open(directory string) (*Engine, error) {
 				_ = os.Remove(filepath.Join(directory, entry.Name()))
 			}
 		} else {
-			// 首次写 owner 时进程崩溃可能只留下自身前缀的临时文件；清理后按空目录初始化，
-			// 不能把自身残留当成外来目录而永久拒绝打开。
-			for _, entry := range temps {
-				if err := os.Remove(filepath.Join(directory, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return nil, err
-				}
-			}
-			if err := writeOwner(directory); err != nil {
-				return nil, err
-			}
+			// 目录里只有按前缀命中的临时文件、没有 owner 或 Pebble 痕迹：这是外来目录，
+			// 不能清理这些文件，也不能写入 owner 把它当成空目录接管。
+			return nil, ErrForeignDirectory
 		}
 	} else {
 		if err := os.MkdirAll(directory, 0700); err != nil {

@@ -32,6 +32,16 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Validate release version
+        shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION_INPUT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid version: $VERSION_INPUT (want strict X.Y.Z)" >&2
+            exit 1
+          fi
       - uses: docker/setup-buildx-action@v4
       - name: Set up pinned Go for the container smoke tool
         uses: actions/setup-go@v6
@@ -53,21 +63,35 @@ jobs:
           cache-to: type=gha,mode=max,scope=musicops-linux-amd64
       - name: Exercise native HTML HTTP commands, credentials, engines and restart
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          VERSION="$RELEASE_VERSION"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid version: $VERSION (want strict X.Y.Z)" >&2
+            exit 1
+          fi
           mkdir -p container-reports
           cd native/core
           go build -trimpath -o /tmp/docker-smoke ./cmd/docker-smoke
-          /tmp/docker-smoke --image musicops-ci:tested --tag ${{ inputs.version }} --report "$GITHUB_WORKSPACE/container-reports/acceptance.json"
+          /tmp/docker-smoke --image musicops-ci:tested --tag "$VERSION" --report "$GITHUB_WORKSPACE/container-reports/acceptance.json"
       - name: Verify the tested image with the release gate
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          VERSION="$RELEASE_VERSION"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid version: $VERSION (want strict X.Y.Z)" >&2
+            exit 1
+          fi
           rm -rf /tmp/musicops-bundle
           docker create --name musicops-gate musicops-ci:tested
           docker cp musicops-gate:/opt/musicops /tmp/musicops-bundle
           docker rm musicops-gate
-          /tmp/musicops-bundle/releasegate --bundle /tmp/musicops-bundle --version ${{ inputs.version }} --layout docker --require-engines --smoke-report container-reports/acceptance.json
+          /tmp/musicops-bundle/releasegate --bundle /tmp/musicops-bundle --version "$VERSION" --layout docker --require-engines --smoke-report container-reports/acceptance.json
       - name: Migrate a synthetic 0.4.31 profile with the packaged binary
         shell: bash
         run: |

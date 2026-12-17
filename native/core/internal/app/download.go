@@ -473,6 +473,8 @@ func (a *App) downloadJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	unlockJob := a.lockKey("job:" + id)
+	defer unlockJob()
 	job, err := a.flows.Job(id)
 	if err != nil || job == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "code": "NOT_FOUND"})

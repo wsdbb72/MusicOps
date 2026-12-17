@@ -559,6 +559,11 @@ func (a *App) settleReviewWithoutAIMatch(w http.ResponseWriter, requestID, id st
 // flow through the background token reconciler. Every other review can be
 // replayed from its durable evidence without inventing a release.
 func (a *App) aiReviewEligible(job workflow.Job) bool {
+	task, taskErr := a.activeJobTask(job)
+	return a.aiReviewEligibleWithTask(job, task, taskErr)
+}
+
+func (a *App) aiReviewEligibleWithTask(job workflow.Job, task *taskrepo.Task, taskErr error) bool {
 	if a == nil || job.Stage != "needs_review" || job.Paused || job.CancelRequested {
 		return false
 	}
@@ -570,8 +575,7 @@ func (a *App) aiReviewEligible(job workflow.Job) bool {
 		return true
 	}
 	if job.ReviewKind == "interrupted" {
-		task, err := a.tasks.Get(job.ActiveTaskID)
-		if err != nil {
+		if taskErr != nil || task == nil {
 			return false
 		}
 		if interruptedProcessConverges(job, task) {
@@ -658,6 +662,21 @@ func (a *App) reviewAccept(w http.ResponseWriter, id, requestID, site, candidate
 	observations, _, _, err := a.reviewObservations(inspection, plan)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "REVIEW_UNAVAILABLE"})
+		return
+	}
+	if !isTrackerSite(site) || candidateID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "候选不在已观测候选中"})
+		return
+	}
+	foundCandidate := false
+	for _, candidate := range observations[site].Candidates {
+		if candidate.CandidateID == candidateID {
+			foundCandidate = true
+			break
+		}
+	}
+	if !foundCandidate {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "候选不在已观测候选中"})
 		return
 	}
 	report := a.rebuildReviewReport(inspection.Job, plan, observations, site, candidateID)
@@ -798,6 +817,24 @@ func (a *App) preflightSite(w http.ResponseWriter, r *http.Request) {
 	if !isTrackerSite(body.Site) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "unknown site: " + body.Site})
 		return
+	}
+	overrideBase := strings.TrimSpace(body.BaseURL) != ""
+	if overrideBase {
+		if !body.Synthetic {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "LIVE_SITE_NOT_CALLED"})
+			return
+		}
+		if !loopbackURL(body.BaseURL) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "synthetic base_url 只能指向本机 HTTP 地址"})
+			return
+		}
+		if strings.TrimSpace(body.Cookie) == "" {
+			// 请求体覆盖 base_url 时不得使用 Vault 里保存的凭据，避免把已保存 Cookie 发到任意本地端口。
+			if _, saved := a.savedCookie(body.Site); saved {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "base_url 覆盖必须在本次请求里显式提供 cookie，不能使用已保存凭据"})
+				return
+			}
+		}
 	}
 	cookie, err := a.resolvePreflightCookie(body.Site, body.Cookie)
 	if err != nil {

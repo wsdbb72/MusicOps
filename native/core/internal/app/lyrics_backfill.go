@@ -252,23 +252,9 @@ func (a *App) startLyricsBackfill(w http.ResponseWriter, r *http.Request) {
 	lyricsBackfill.mu.Unlock()
 
 	root := a.libraryDir()
-	a.mu.Lock()
-	stopCh := a.stopReconcile
-	a.mu.Unlock()
-	a.startBackground("lyrics_backfill", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), lyricsBackfillTimeout)
+	a.startBackgroundContext("lyrics_backfill", func(base context.Context) {
+		ctx, cancel := context.WithTimeout(base, lyricsBackfillTimeout)
 		defer cancel()
-		if stopCh != nil {
-			done := make(chan struct{})
-			defer close(done)
-			go func() {
-				select {
-				case <-stopCh:
-					cancel()
-				case <-done:
-				}
-			}()
-		}
 		defer func() {
 			lyricsBackfill.mu.Lock()
 			lyricsBackfill.running = false

@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 )
@@ -72,6 +73,37 @@ type record struct {
 type Store struct {
 	engine *dataengine.Engine
 	roots  Roots
+	mu     sync.Mutex
+	locks  map[string]*nameLock
+}
+
+type nameLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (s *Store) lockName(name string) func() {
+	s.mu.Lock()
+	if s.locks == nil {
+		s.locks = map[string]*nameLock{}
+	}
+	lock := s.locks[name]
+	if lock == nil {
+		lock = &nameLock{}
+		s.locks[name] = lock
+	}
+	lock.refs++
+	s.mu.Unlock()
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		s.mu.Lock()
+		lock.refs--
+		if lock.refs == 0 && s.locks[name] == lock {
+			delete(s.locks, name)
+		}
+		s.mu.Unlock()
+	}
 }
 
 func OpenRoots(parent string) (Roots, error) {
@@ -156,6 +188,16 @@ func (s *Store) Publish(requestID string) (Result, error) {
 		}
 		return Result{}, err
 	}
+	unlock := s.lockName(rec.Name)
+	defer unlock()
+	// 按 name 串行化后重新读取记录，避免两个并发请求基于同一份旧快照各自发布。
+	rec, raw, found, err = s.read(requestID)
+	if err != nil || !found || !rec.Synthetic {
+		if err == nil {
+			err = dataengine.ErrInvalidRequest
+		}
+		return Result{}, err
+	}
 	if rec.State == "published" {
 		if err := s.verifyLibrary(rec); err != nil {
 			return Result{}, err
@@ -216,12 +258,19 @@ func (s *Store) Publish(requestID string) (Result, error) {
 		rec.HeldPrevious = true
 	}
 	if _, err := os.Stat(dest); errors.Is(err, os.ErrNotExist) {
-		if err := os.Rename(temp, dest); err != nil {
+		// 用 hard link 原子占位目标：目标若在检查后被创建，Link 会以已存在失败，
+		// 不会像 Rename 那样静默覆盖别人的文件。
+		if err := os.Link(temp, dest); err != nil {
+			_ = os.Remove(temp)
 			if rec.HeldPrevious {
 				_ = os.Rename(hold, dest)
 			}
+			if errors.Is(err, os.ErrExist) {
+				return Result{}, ErrConflict
+			}
 			return Result{}, err
 		}
+		_ = os.Remove(temp)
 	}
 	if err := syncDir(s.roots.Library); err != nil {
 		return Result{}, err
@@ -241,6 +290,15 @@ func (s *Store) Rollback(requestID string) (Result, error) {
 		}
 		return Result{}, err
 	}
+	unlock := s.lockName(rec.Name)
+	defer unlock()
+	rec, raw, found, err = s.read(requestID)
+	if err != nil || !found || !rec.Synthetic {
+		if err == nil {
+			err = dataengine.ErrInvalidRequest
+		}
+		return Result{}, err
+	}
 	if rec.State == "rolled_back" {
 		return resultFrom(rec, true), nil
 	}
@@ -250,8 +308,24 @@ func (s *Store) Rollback(requestID string) (Result, error) {
 	dest := s.libraryPath(rec.Name)
 	hold := filepath.Join(s.roots.Library, ".musicops-"+requestID+".restore")
 	backup := s.backupPath(requestID, rec.Name)
+	verifyDest := func() error {
+		got, err := hashFile(dest)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if got != rec.SHA256 {
+			return ErrConflict
+		}
+		return nil
+	}
 	switch {
 	case fileExists(hold):
+		if err := verifyDest(); err != nil {
+			return Result{}, err
+		}
 		if err := os.Remove(dest); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return Result{}, err
 		}
@@ -259,10 +333,24 @@ func (s *Store) Rollback(requestID string) (Result, error) {
 			return Result{}, err
 		}
 	case fileExists(backup):
+		if got, hashErr := hashFile(dest); hashErr == nil {
+			backupHash, backupErr := hashFile(backup)
+			if backupErr != nil {
+				return Result{}, backupErr
+			}
+			if got != rec.SHA256 && got != backupHash {
+				return Result{}, ErrConflict
+			}
+		} else if !errors.Is(hashErr, os.ErrNotExist) {
+			return Result{}, hashErr
+		}
 		if err := copySame(backup, dest); err != nil {
 			return Result{}, err
 		}
 	case rec.State == "published":
+		if err := verifyDest(); err != nil {
+			return Result{}, err
+		}
 		if err := os.Remove(dest); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return Result{}, err
 		}

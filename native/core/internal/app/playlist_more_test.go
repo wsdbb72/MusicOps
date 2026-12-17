@@ -64,10 +64,13 @@ func TestMorePlaylistProvidersStayMetadataOnly(t *testing.T) {
 		{"applemusic", "pl.abc", "Apple"},
 		{"youtube", "PLabcdefghij", "YouTube 歌单"},
 	}
+	application.playlistBases = map[string]string{"spotify": server.URL}
 	for _, item := range cases {
-		fetched := post(t, application, "/v1/playlists/fetch", map[string]any{
-			"platform": item.platform, "playlist_id": item.id, "base_url": server.URL,
-		})
+		body := map[string]any{"platform": item.platform, "playlist_id": item.id}
+		if item.platform != "spotify" {
+			body["base_url"] = server.URL
+		}
+		fetched := post(t, application, "/v1/playlists/fetch", body)
 		if fetched["downloaded"] != false || fetched["imported"] != false || fetched["track_count"] != float64(1) || fetched["name"] != item.name {
 			t.Fatal(item.platform, fetched)
 		}

@@ -384,8 +384,16 @@ func writeSidecarFile(path, content string) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("lrc: close temp sidecar: %w", err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("lrc: rename temp sidecar to %s: %w", path, err)
+	// 用 hard link 原子发布且绝不覆盖已有目标：并发写入同一目标时只有一个成功，
+	// 其余按“已存在不同内容”拒绝，避免 Rename 的检查-重命名 TOCTOU。
+	if err := os.Link(tmpName, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			if existing, readErr := os.ReadFile(path); readErr == nil && string(existing) == content {
+				return nil
+			}
+			return fmt.Errorf("lrc: sidecar %s already exists with different content", path)
+		}
+		return fmt.Errorf("lrc: publish sidecar to %s: %w", path, err)
 	}
 	return nil
 }

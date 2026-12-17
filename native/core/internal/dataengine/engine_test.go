@@ -203,16 +203,12 @@ func TestOpenCleansStaleOwnTempFiles(t *testing.T) {
 	if err := os.WriteFile(temp, []byte(`{"application":"MusicOps"`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	e, err := Open(dir)
-	if err != nil {
-		t.Fatalf("stale own temp file blocked open: %v", err)
+	// 只有前缀临时文件、没有 owner 或 Pebble 痕迹的目录属于外来目录，不得清理或接管。
+	if _, err := Open(dir); !errors.Is(err, ErrForeignDirectory) {
+		t.Fatalf("temp-only foreign directory was accepted: %v", err)
 	}
-	defer e.Close()
-	if _, err := os.Stat(temp); !os.IsNotExist(err) {
-		t.Fatalf("stale temp file was not cleaned: %v", err)
-	}
-	if err := e.Health(); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(temp); err != nil {
+		t.Fatalf("foreign temp file was removed: %v", err)
 	}
 
 	ownedDir := filepath.Join(t.TempDir(), "owned-temp")

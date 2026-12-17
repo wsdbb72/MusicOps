@@ -360,7 +360,7 @@ func WriteTo(src, dst string, tags Tags) error {
 	return writeStreamAtomic(dst, header, srcFile, func() error {
 		closed = true
 		return srcFile.Close()
-	}, src)
+	}, src, dst == src)
 }
 
 func buildRewrittenHeader(pf *parsedFile, tags Tags) ([]byte, error) {
@@ -518,7 +518,7 @@ func parseFLACStream(r io.Reader) (*parsedFile, error) {
 	return pf, nil
 }
 
-func writeStreamAtomic(dst string, header []byte, audio io.Reader, closeSrc func() error, src string) error {
+func writeStreamAtomic(dst string, header []byte, audio io.Reader, closeSrc func() error, src string, replace bool) error {
 	dir := filepath.Dir(dst)
 	perm := os.FileMode(0644)
 	if src != "" {
@@ -556,8 +556,18 @@ func writeStreamAtomic(dst string, header []byte, audio io.Reader, closeSrc func
 			return fmt.Errorf("flactags: close source file: %w", err)
 		}
 	}
-	if err := renameFileWithRetry(tmpName, dst); err != nil {
-		return fmt.Errorf("flactags: rename temp file to %s: %w", dst, err)
+	if replace {
+		if err := renameFileWithRetry(tmpName, dst); err != nil {
+			return fmt.Errorf("flactags: rename temp file to %s: %w", dst, err)
+		}
+		return nil
+	}
+	// dst 与 src 不同时拒绝覆盖：用 hard link 原子占位目标，避免检查后 Rename 覆盖并发写入。
+	if err := os.Link(tmpName, dst); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("flactags: destination %s already exists", dst)
+		}
+		return fmt.Errorf("flactags: link temp file to %s: %w", dst, err)
 	}
 	return nil
 }

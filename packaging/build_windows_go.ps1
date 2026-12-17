@@ -195,7 +195,7 @@ Copy-Item -LiteralPath (Join-Path $projectRoot 'docs/运维与恢复说明.md') 
 if (Test-Path -LiteralPath (Join-Path $projectRoot 'docs/packaging-build-source.json')) { Copy-Item -LiteralPath (Join-Path $projectRoot 'docs/packaging-build-source.json') -Destination $bundleRoot }
 
 # 5. Manifest (same {path,size,sha256} shape as the Python build).
-$manifest=Get-ChildItem -LiteralPath $bundleRoot -Recurse -File | ForEach-Object { [PSCustomObject]@{path=$_.FullName.Substring($bundleRoot.Length+1);size=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash} }
+$manifest=Get-ChildItem -LiteralPath $bundleRoot -Recurse -File | ForEach-Object { [PSCustomObject]@{path=$_.FullName.Substring($bundleRoot.Length+1).Replace('\','/');size=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash} }
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $bundleRoot 'manifest.json') -Encoding utf8
 Write-Output "Built: $bundleRoot"
 

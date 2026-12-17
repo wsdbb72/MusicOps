@@ -756,18 +756,20 @@ func (a *App) reviewWorkflowJobs(after []byte, limit int) ([]jobView, string, er
 		familyViews := make([]jobView, 0, len(family))
 		reviewJobIDs := []string{}
 		needsReviewJobIDs := []string{}
+		var rootTask *taskrepo.Task
+		var rootTaskErr error
+		rootTaskRead := false
 		for _, job := range family {
-			entry := a.publicJobWithResult(job)
-			eligible := a.aiReviewEligible(job)
-			entry.AIReviewEligible = eligible
-			if eligible {
+			task, taskErr := a.activeJobTask(job)
+			if job.ID == root {
+				rootTask, rootTaskErr, rootTaskRead = task, taskErr, true
+			}
+			entry := a.workflowJobViewWithTask(job, task, taskErr)
+			if entry.AIReviewEligible {
 				reviewJobIDs = append(reviewJobIDs, job.ID)
 			}
 			if job.Stage == "needs_review" && !job.CancelRequested && !job.Paused {
 				needsReviewJobIDs = append(needsReviewJobIDs, job.ID)
-			}
-			if task, taskErr := a.tasks.Get(job.ActiveTaskID); taskErr == nil && task != nil {
-				entry.ExecutionState = task.State
 			}
 			familyViews = append(familyViews, entry)
 		}
@@ -778,7 +780,10 @@ func (a *App) reviewWorkflowJobs(after []byte, limit int) ([]jobView, string, er
 		}
 		familyViews = markReleased(familyViews, published)
 		summary := summarizeRootJobs(familyViews)
-		entry := a.publicJobWithResult(*rootJob)
+		if !rootTaskRead {
+			rootTask, rootTaskErr = a.activeJobTask(*rootJob)
+		}
+		entry := a.publicJobWithResultTask(*rootJob, rootTask, rootTaskErr)
 		entry.RootStatus = &summary
 		entry.Stage = summary.Stage
 		entry.ExecutionState = summary.ExecutionState

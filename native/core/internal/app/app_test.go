@@ -278,6 +278,7 @@ func newApp(t *testing.T) *App {
 	// separately with an injected transport.
 	application.jooxAPIBaseURL = "http://127.0.0.1:1"
 	application.lyricsFallbackBase = "http://127.0.0.1:1"
+	application.allowCatalogLoopbackOverride = true
 	t.Cleanup(func() {
 		if err := application.Close(); err != nil {
 			t.Errorf("close application: %v", err)

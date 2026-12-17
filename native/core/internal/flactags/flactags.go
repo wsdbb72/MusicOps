@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -562,13 +563,58 @@ func writeStreamAtomic(dst string, header []byte, audio io.Reader, closeSrc func
 		}
 		return nil
 	}
-	// dst 与 src 不同时拒绝覆盖：用 hard link 原子占位目标，避免检查后 Rename 覆盖并发写入。
-	if err := os.Link(tmpName, dst); err != nil {
+	// dst 与 src 不同时拒绝覆盖：优先 hard link 原子占位目标；文件系统不支持硬链接时
+	// 回退到 O_EXCL 占位，冲突仍报目标已存在，避免检查后 Rename 覆盖并发写入。
+	if err := publishNoOverwrite(tmpName, dst, perm); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return fmt.Errorf("flactags: destination %s already exists", dst)
 		}
-		return fmt.Errorf("flactags: link temp file to %s: %w", dst, err)
+		return fmt.Errorf("flactags: publish temp file to %s: %w", dst, err)
 	}
+	return nil
+}
+
+var linkFile = os.Link
+
+func linkUnsupported(err error) bool {
+	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) ||
+		errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EXDEV)
+}
+
+func publishNoOverwrite(tmpName, dst string, perm os.FileMode) error {
+	err := linkFile(tmpName, dst)
+	if err == nil {
+		return nil
+	}
+	if !linkUnsupported(err) {
+		return err
+	}
+	out, createErr := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if createErr != nil {
+		return createErr
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = out.Close()
+			_ = os.Remove(dst)
+		}
+	}()
+	src, openErr := os.Open(tmpName)
+	if openErr != nil {
+		return openErr
+	}
+	defer src.Close()
+	if _, copyErr := io.Copy(out, src); copyErr != nil {
+		return copyErr
+	}
+	if syncErr := out.Sync(); syncErr != nil {
+		return syncErr
+	}
+	if closeErr := out.Close(); closeErr != nil {
+		return closeErr
+	}
+	cleanup = false
 	return nil
 }
 

@@ -1019,22 +1019,51 @@ func PublishedRoots(engine *dataengine.Engine, roots []string) (map[string]bool,
 			continue
 		}
 		seen[root] = true
-		prefix := []byte("library/album-audio/" + root + "/")
-		err := engine.View(func(v *dataengine.View) error {
-			page, err := v.Scan(prefix, nil, 1)
-			if err != nil {
+		if err := engine.View(func(v *dataengine.View) error {
+			// 旧库可能只写了 legacy 键 library/album-audio/<root>，
+			// 新库按 (root, track) 写到 library/album-audio/<root>/<track>；
+			// 两种键都检查，并沿用 Albums 的状态兼容规则。
+			if raw, ok, err := v.Get([]byte("library/album-audio/" + root)); err != nil {
 				return err
-			}
-			if len(page.Items) > 0 {
+			} else if ok && publishedRootRecord(raw, root) {
 				out[root] = true
+				return nil
+			}
+			prefix := []byte("library/album-audio/" + root + "/")
+			var after []byte
+			for {
+				page, err := v.Scan(prefix, after, 200)
+				if err != nil {
+					return err
+				}
+				for _, item := range page.Items {
+					if publishedRootRecord(item.Value, root) {
+						out[root] = true
+						return nil
+					}
+				}
+				if len(page.Next) == 0 {
+					break
+				}
+				after = page.Next
 			}
 			return nil
-		})
-		if err != nil {
+		}); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
+}
+
+func publishedRootRecord(raw []byte, root string) bool {
+	var rec record
+	if json.Unmarshal(raw, &rec) != nil {
+		return false
+	}
+	if rec.State != "published" || !rec.Verified || !rec.LibraryPublished {
+		return false
+	}
+	return rec.RootID == root
 }
 
 func Albums(engine *dataengine.Engine) (map[string]bool, error) {

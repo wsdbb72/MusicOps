@@ -194,6 +194,45 @@ func TestRejectForeignDirectoryAndExclusiveOpen(t *testing.T) {
 	}
 }
 
+func TestOpenRecoversInterruptedInitializationMarker(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "init-crash")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeInitMarker(dir); err != nil {
+		t.Fatal(err)
+	}
+	temp := filepath.Join(dir, ".musicops-engine-crash.tmp")
+	if err := os.WriteFile(temp, []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	e, err := Open(dir)
+	if err != nil {
+		t.Fatalf("interrupted initialization marker blocked open: %v", err)
+	}
+	defer e.Close()
+	if _, err := os.Stat(temp); !os.IsNotExist(err) {
+		t.Fatalf("own temp was not cleaned: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, initMarkerFile)); !os.IsNotExist(err) {
+		t.Fatalf("initialization marker was not removed: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, ownerFile)); err != nil || string(data) != owner {
+		t.Fatalf("owner was not written: %q err=%v", data, err)
+	}
+
+	foreign := filepath.Join(t.TempDir(), "foreign-marker")
+	if err := os.MkdirAll(foreign, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(foreign, initMarkerFile), []byte(`{"foreign":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(foreign); !errors.Is(err, ErrForeignDirectory) {
+		t.Fatalf("invalid initialization marker was accepted: %v", err)
+	}
+}
+
 func TestOpenCleansStaleOwnTempFiles(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "stale-temp")
 	if err := os.MkdirAll(dir, 0700); err != nil {

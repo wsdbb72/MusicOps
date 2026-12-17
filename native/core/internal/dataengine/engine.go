@@ -21,7 +21,9 @@ var (
 )
 
 const ownerFile = "MUSICOPS-ENGINE.json"
+const initMarkerFile = "MUSICOPS-ENGINE.initializing"
 const owner = `{"application":"MusicOps","engine":"pebble-v2","format":2}`
+const initMarker = `{"application":"MusicOps","engine":"pebble-v2","initializing":true}`
 const SchemaVersion = 2
 const maxBatchBytes = 128 << 20
 
@@ -65,16 +67,28 @@ func Open(directory string) (*Engine, error) {
 		return nil, err
 	}
 	if len(entries) != 0 {
-		kept := make([]os.DirEntry, 0, len(entries))
-		temps := make([]os.DirEntry, 0)
+		var temps []os.DirEntry
+		hasOwner, hasInitMarker := false, false
+		other := 0
 		for _, entry := range entries {
-			if isOwnEngineTemp(entry) {
+			switch {
+			case isOwnEngineTemp(entry):
 				temps = append(temps, entry)
-				continue
+			case entry.Name() == ownerFile && entry.Type().IsRegular():
+				hasOwner = true
+			case entry.Name() == initMarkerFile && entry.Type().IsRegular():
+				hasInitMarker = true
+			default:
+				other++
 			}
-			kept = append(kept, entry)
 		}
-		if len(kept) != 0 {
+		if hasInitMarker {
+			data, err := os.ReadFile(filepath.Join(directory, initMarkerFile))
+			if err != nil || !bytes.Equal(data, []byte(initMarker)) {
+				return nil, ErrForeignDirectory
+			}
+		}
+		if hasOwner {
 			data, err := os.ReadFile(filepath.Join(directory, ownerFile))
 			if err != nil || !bytes.Equal(data, []byte(owner)) {
 				return nil, ErrForeignDirectory
@@ -82,8 +96,22 @@ func Open(directory string) (*Engine, error) {
 			for _, entry := range temps {
 				_ = os.Remove(filepath.Join(directory, entry.Name()))
 			}
+			// owner 已落盘但初始化标记尚未删除：说明在清理标记前崩溃，现在补删即可。
+			if hasInitMarker {
+				_ = os.Remove(filepath.Join(directory, initMarkerFile))
+			}
+		} else if hasInitMarker && other == 0 {
+			// 上次初始化在写 owner 前崩溃，只留下本程序的初始化标记和/或自身临时文件。
+			// 这里可以安全清理并重试；没有标记的外来临时文件目录仍拒绝接管。
+			for _, entry := range temps {
+				_ = os.Remove(filepath.Join(directory, entry.Name()))
+			}
+			if err := writeOwner(directory); err != nil {
+				return nil, err
+			}
+			_ = os.Remove(filepath.Join(directory, initMarkerFile))
 		} else {
-			// 目录里只有按前缀命中的临时文件、没有 owner 或 Pebble 痕迹：这是外来目录，
+			// 目录里只有按前缀命中的临时文件、没有 owner 或有效初始化标记：这是外来目录，
 			// 不能清理这些文件，也不能写入 owner 把它当成空目录接管。
 			return nil, ErrForeignDirectory
 		}
@@ -91,9 +119,13 @@ func Open(directory string) (*Engine, error) {
 		if err := os.MkdirAll(directory, 0700); err != nil {
 			return nil, err
 		}
+		if err := writeInitMarker(directory); err != nil {
+			return nil, err
+		}
 		if err := writeOwner(directory); err != nil {
 			return nil, err
 		}
+		_ = os.Remove(filepath.Join(directory, initMarkerFile))
 	}
 	db, err := pebble.Open(directory, &pebble.Options{
 		CacheSize:                   8 << 20,
@@ -128,6 +160,32 @@ func isOwnEngineTemp(entry os.DirEntry) bool {
 	}
 	name := entry.Name()
 	return strings.HasPrefix(name, ".musicops-engine-") && strings.HasSuffix(name, ".tmp")
+}
+
+func writeInitMarker(directory string) error {
+	file, err := os.OpenFile(filepath.Join(directory, initMarkerFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write([]byte(initMarker)); err != nil {
+		_ = file.Close()
+		_ = os.Remove(filepath.Join(directory, initMarkerFile))
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		_ = os.Remove(filepath.Join(directory, initMarkerFile))
+		return err
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(filepath.Join(directory, initMarkerFile))
+		return err
+	}
+	if dir, openErr := os.Open(directory); openErr == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
 }
 
 func writeOwner(directory string) error {

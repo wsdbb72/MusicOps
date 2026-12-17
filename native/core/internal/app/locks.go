@@ -51,13 +51,22 @@ func (a *App) lifecycleContext() context.Context {
 	a.lifeMu.Lock()
 	defer a.lifeMu.Unlock()
 	if a.lifeCtx == nil {
-		a.lifeCtx, a.lifeCancel = context.WithCancel(context.Background())
+		if a.lifeClosed {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			a.lifeCtx, a.lifeCancel = ctx, cancel
+		} else {
+			a.lifeCtx, a.lifeCancel = context.WithCancel(context.Background())
+		}
 	}
 	return a.lifeCtx
 }
 
+// cancelLifecycle 标记生命周期已关闭并取消后台上下文。关闭标志与 context 状态
+// 在同一把锁下更新，保证 Close 开始 Wait 后不会再被并发 Add(1) 抢跑。
 func (a *App) cancelLifecycle() {
 	a.lifeMu.Lock()
+	a.lifeClosed = true
 	cancel := a.lifeCancel
 	a.lifeMu.Unlock()
 	if cancel != nil {
@@ -69,7 +78,19 @@ func (a *App) startBackgroundContext(name string, fn func(context.Context)) {
 	if a == nil || fn == nil {
 		return
 	}
-	ctx := a.lifecycleContext()
+	a.lifeMu.Lock()
+	if a.lifeClosed {
+		a.lifeMu.Unlock()
+		return
+	}
+	if a.lifeCtx == nil {
+		a.lifeCtx, a.lifeCancel = context.WithCancel(context.Background())
+	}
+	if a.lifeCtx.Err() != nil {
+		a.lifeMu.Unlock()
+		return
+	}
+	ctx := a.lifeCtx
 	a.backgroundMu.Lock()
 	if a.backgroundActive == nil {
 		a.backgroundActive = map[string]int{}
@@ -77,6 +98,7 @@ func (a *App) startBackgroundContext(name string, fn func(context.Context)) {
 	a.backgroundActive[name]++
 	a.backgroundMu.Unlock()
 	a.background.Add(1)
+	a.lifeMu.Unlock()
 	go func() {
 		defer func() {
 			a.backgroundMu.Lock()

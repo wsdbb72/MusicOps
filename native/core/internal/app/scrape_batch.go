@@ -250,13 +250,14 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := catalogClient
-	if strings.TrimSpace(body.CatalogBaseURL) != "" {
-		if !loopbackURL(body.CatalogBaseURL) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "目录地址只接受本机"})
+	if trimmed := strings.TrimSpace(body.CatalogBaseURL); trimmed != "" {
+		base, baseErr := a.catalogOverrideBase(trimmed)
+		if baseErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": baseErr.Error()})
 			return
 		}
 		client = musicbrainz.NewClient()
-		client.BaseURL = body.CatalogBaseURL
+		client.BaseURL = base
 	}
 	results := map[string]*scrapeFileResult{}
 	genericPaths := []string{}

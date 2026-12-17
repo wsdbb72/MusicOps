@@ -21,6 +21,9 @@ import (
 
 const maxBytes = 1 << 20
 
+// linkFile 是测试 seam；生产为 os.Link，用于原子占位且不覆盖已有目标。
+var linkFile = os.Link
+
 var (
 	ErrConflict = errors.New("media transaction conflict")
 	namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -260,10 +263,17 @@ func (s *Store) Publish(requestID string) (Result, error) {
 	if _, err := os.Stat(dest); errors.Is(err, os.ErrNotExist) {
 		// 用 hard link 原子占位目标：目标若在检查后被创建，Link 会以已存在失败，
 		// 不会像 Rename 那样静默覆盖别人的文件。
-		if err := os.Link(temp, dest); err != nil {
+		if err := linkFile(temp, dest); err != nil {
 			_ = os.Remove(temp)
 			if rec.HeldPrevious {
-				_ = os.Rename(hold, dest)
+				// 恢复旧文件同样不能覆盖外部刚创建的新文件。
+				if restoreErr := linkFile(hold, dest); restoreErr == nil {
+					_ = os.Remove(hold)
+				} else if errors.Is(restoreErr, os.ErrExist) {
+					return Result{}, ErrConflict
+				} else {
+					return Result{}, errors.Join(err, restoreErr)
+				}
 			}
 			if errors.Is(err, os.ErrExist) {
 				return Result{}, ErrConflict

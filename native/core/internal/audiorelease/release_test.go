@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -1254,6 +1255,43 @@ func TestRecordPublished(t *testing.T) {
 // The job list asks only about the roots it is about to show. Looking each one
 // up by prefix must agree with the full scan and must not report a root that
 // was never published.
+func TestPublishedRootsSupportsLegacyKeysAndValidatesRecordState(t *testing.T) {
+	engine, _, _ := openRelease(t)
+	legacy, err := json.Marshal(record{
+		RequestID: "legacy-req", RootID: "legacy-root", State: "published", Verified: true, LibraryPublished: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged, err := json.Marshal(record{
+		RequestID: "staged-req", RootID: "staged-root", State: "published", Verified: false, LibraryPublished: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newTrack, err := json.Marshal(record{
+		RequestID: "new-req", RootID: "new-root", State: "published", Verified: true, LibraryPublished: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutations := []dataengine.Mutation{
+		{Key: []byte("library/album-audio/legacy-root"), Value: legacy},
+		{Key: []byte("library/album-audio/staged-root/1"), Value: staged},
+		{Key: []byte("library/album-audio/new-root/2"), Value: newTrack},
+	}
+	if ok, err := engine.CompareAndSwap(nil, mutations); err != nil || !ok {
+		t.Fatalf("seed records: ok=%v err=%v", ok, err)
+	}
+	roots, err := PublishedRoots(engine, []string{"legacy-root", "staged-root", "new-root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !roots["legacy-root"] || roots["staged-root"] || !roots["new-root"] {
+		t.Fatalf("PublishedRoots = %v", roots)
+	}
+}
+
 func TestPublishedRootsChecksOnlyTheGivenRoots(t *testing.T) {
 	engine, incoming, library := openRelease(t)
 	writeSource(t, incoming, "song.wav", wav(16))

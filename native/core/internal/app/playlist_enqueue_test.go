@@ -263,6 +263,10 @@ func TestPlaylistSelection(t *testing.T) {
 // partially present album is completed rather than patched track by track.
 func TestEnqueueGroupsRowsByAlbum(t *testing.T) {
 	application := newApp(t)
+	// 暂停后台领任务，避免调度器在断言前把刚创建的任务推进出 identifying 阶段。
+	if err := application.setPipelinePaused(true); err != nil {
+		t.Fatal(err)
+	}
 	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// No catalogue answer: identity stays unconfirmed and the job parks at
 		// the metadata checkpoint, which is the manual fallback.

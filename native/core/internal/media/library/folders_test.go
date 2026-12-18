@@ -17,7 +17,12 @@ func TestListFoldersFiltersAndSorts(t *testing.T) {
 		t.Skip("macOS 文件系统大小写不敏感，跳过依赖 Linux 文件系统语义的用例")
 	}
 	root := realTestPath(t, t.TempDir())
-	for _, name := range []string{"Jazz", "Disc 2", "Disc 10", "classical", ".hidden", string([]byte{0xff})} {
+	names := []string{"Jazz", "Disc 2", "Disc 10", "classical", ".hidden"}
+	if runtime.GOOS != "windows" {
+		// Windows 不允许创建无效 UTF-8 文件名（会被替换成有效字符并出现在列表里）。
+		names = append(names, string([]byte{0xff}))
+	}
+	for _, name := range names {
 		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -67,7 +72,11 @@ func TestListFoldersTruncatesAfterFiltering(t *testing.T) {
 		t.Skip("macOS 文件系统大小写不敏感，跳过依赖 Linux 文件系统语义的用例")
 	}
 	root := realTestPath(t, t.TempDir())
-	for _, name := range []string{"c", "a", "b", ".hidden", string([]byte{0xff})} {
+	names := []string{"c", "a", "b", ".hidden"}
+	if runtime.GOOS != "windows" {
+		names = append(names, string([]byte{0xff}))
+	}
+	for _, name := range names {
 		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -155,6 +164,9 @@ func TestListFoldersRejectsInvalidPaths(t *testing.T) {
 }
 
 func TestListFoldersStartsAtFilesystemRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 盘符根目录/mountinfo 语义不同，Linux 挂载点列表由 Linux CI 覆盖")
+	}
 	t.Setenv("MUSICOPS_BROWSE_ROOTS_FILE", "")
 	listing, err := ListFolders("", nil, 3)
 	if err != nil {
@@ -253,6 +265,9 @@ not a mount record
 }
 
 func TestListFoldersAtFilesystemRootFiltersMounts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Linux /proc/self/mountinfo 挂载点过滤仅适用于 Linux 根目录")
+	}
 	tempPath := realTestPath(t, t.TempDir())
 	top, _, _ := strings.Cut(strings.TrimPrefix(tempPath, "/"), "/")
 	boundary, err := libraryPathBoundary(nil)
@@ -342,6 +357,9 @@ func realTestPath(t *testing.T, path string) string {
 }
 
 func TestListFoldersPermissionError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不通过 POSIX 权限位拒绝目录读取")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root 可以绕过目录权限位，无法用 chmod 000 触发读取权限错误")
 	}

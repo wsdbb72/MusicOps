@@ -62,9 +62,9 @@ func requireLyricsDirectoryUnchanged(t *testing.T, root string, before map[strin
 }
 
 func TestSidecarLyricsMatching(t *testing.T) {
-	if runtime.GOOS == "darwin" {
-		// macOS 默认文件系统不区分大小写（APFS 不区分大小写卷），这些用例依赖区分大小写的文件名语义。
-		t.Skip("macOS 文件系统大小写不敏感，跳过依赖 Linux 文件系统语义的用例")
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		// macOS/Windows 文件系统大小写不敏感，这些用例依赖区分大小写的文件名语义。
+		t.Skip("文件系统大小写不敏感，跳过依赖 Linux 文件系统语义的用例")
 	}
 	for _, tc := range []struct {
 		name, audio     string

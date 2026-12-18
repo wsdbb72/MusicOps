@@ -7,12 +7,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/media/playback/sonic"
 )
 
 func TestSonicAnalyzerHelperOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("测试夹具是 POSIX shell 脚本，Windows 无法直接执行")
+	}
 	helper := filepath.Join(t.TempDir(), "embed")
 	if err := os.WriteFile(helper, []byte("#!/bin/sh\nexec cat \"$0.bin\"\n"), 0o700); err != nil {
 		t.Fatal(err)

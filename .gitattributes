@@ -1,0 +1,5 @@
+# 保持内置字表/许可证与测试夹具的原始 LF 字节，避免 Windows checkout 的 CRLF 转换破坏固定 SHA-256 与逐行断言
+native/core/internal/media/textnorm/data/opencc/TSCharacters.txt -text
+native/core/internal/media/textnorm/data/opencc/STCharacters.txt -text
+native/core/internal/media/textnorm/data/opencc/LICENSE -text
+native/core/internal/media/playback/sonic/testdata/tag-keys-v1.txt -text

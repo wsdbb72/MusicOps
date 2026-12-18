@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -327,6 +328,9 @@ func TestMediaAnalyzeRejectsEscapingPath(t *testing.T) {
 		t.Fatalf("escaping path must be rejected: %d %s", recorder.Code, recorder.Body.String())
 	}
 
+	if runtime.GOOS == "windows" {
+		return // Windows 构建暂不支持响度/静音分析后端，接口返回 503 unsupported_platform。
+	}
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		return // ffmpeg is optional in the test environment; availability is reported as 503.
 	}

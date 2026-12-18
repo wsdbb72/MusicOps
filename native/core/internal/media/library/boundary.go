@@ -68,7 +68,14 @@ func (b pathBoundary) permits(path string) bool {
 }
 
 func withinDirectory(parent, path string) bool {
-	return parent == path || strings.HasPrefix(path, strings.TrimSuffix(parent, "/")+"/")
+	if parent == path {
+		return true
+	}
+	rel, err := filepath.Rel(parent, path)
+	if err != nil || rel == "." || filepath.IsAbs(rel) {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func registeredRootAvailable(root string) bool {

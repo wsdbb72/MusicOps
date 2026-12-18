@@ -48,9 +48,6 @@ func ListFolders(input string, reservedPaths []string, limit int) (FolderListing
 	if input == "" {
 		input = "/"
 	}
-	if !filepath.IsAbs(input) || input != filepath.Clean(input) {
-		return FolderListing{}, errors.New("打不开这个文件夹")
-	}
 	boundary, err := libraryPathBoundary(reservedPaths)
 	if err != nil {
 		return FolderListing{}, err
@@ -64,8 +61,14 @@ func ListFolders(input string, reservedPaths []string, limit int) (FolderListing
 		if err == nil {
 			mounted = mountedTopDirectories(string(data))
 		}
-	} else if _, err := boundary.validate(input); err != nil {
-		return FolderListing{}, err
+	}
+	if !filepath.IsAbs(input) || input != filepath.Clean(input) {
+		return FolderListing{}, errors.New("打不开这个文件夹")
+	}
+	if input != "/" {
+		if _, err := boundary.validate(input); err != nil {
+			return FolderListing{}, err
+		}
 	}
 	return listFoldersAt(input, limit, boundary, mounted)
 }
@@ -80,6 +83,7 @@ func listBrowseRoots(file string, limit int, boundary pathBoundary) (FolderListi
 		return FolderListing{}, err
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSuffix(line, "\r")
 		if line == "" || !utf8.ValidString(line) {
 			continue
 		}

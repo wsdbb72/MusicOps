@@ -31,9 +31,9 @@ func TestCueNameEqualNormalizesUnicodeAndCase(t *testing.T) {
 }
 
 func TestCueReferenceLooseMatchingRequiresUniqueFile(t *testing.T) {
-	if runtime.GOOS == "darwin" {
-		// macOS 文件系统会对 NFC/NFD 文件名做规范化，该用例依赖区分两者的文件系统语义。
-		t.Skip("macOS 文件系统统一 Unicode 规范化，跳过依赖 Linux 文件系统语义的用例")
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		// macOS/Windows 文件系统大小写或 NFC/NFD 规范化语义与 Linux 不同，该用例依赖区分大小写与规范化形式的文件系统语义。
+		t.Skip("文件系统大小写/规范化语义不同，跳过依赖 Linux 文件系统语义的用例")
 	}
 	for _, testCase := range []struct {
 		name, reference, wantPath string

@@ -21,7 +21,7 @@ const (
 	Version           int16 = 2
 	TargetLUFS              = -14.0
 	PeakMarginDB            = 0.5
-	probeTimeout            = 5 * time.Second
+	probeTimeout            = 15 * time.Second
 	selfTestTimeout         = 30 * time.Second
 	trackTimeout            = 10 * time.Minute
 	stderrLimit             = 64 << 10

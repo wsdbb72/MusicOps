@@ -50,6 +50,17 @@ func TestDownloadControlPausesResumesAndDeletes(t *testing.T) {
 		return decodeBody(t, recorder)
 	}
 
+	rechecked := control("recheck")
+	if rechecked["torrent"] != "rechecking" {
+		t.Fatal(rechecked)
+	}
+	fake.mu.Lock()
+	rechecks := fake.recheckCalls
+	fake.mu.Unlock()
+	if rechecks != 1 {
+		t.Fatal("the client was not asked to recheck:", rechecks)
+	}
+
 	paused := control("pause")
 	if paused["torrent"] != "paused" || paused["paused"] != true {
 		t.Fatal(paused)
@@ -70,17 +81,6 @@ func TestDownloadControlPausesResumesAndDeletes(t *testing.T) {
 	}
 	if current := inspect(t, application, job.ID); current.Job.Paused {
 		t.Fatal("the job is still paused:", current.Job)
-	}
-
-	rechecked := control("recheck")
-	if rechecked["torrent"] != "rechecking" {
-		t.Fatal(rechecked)
-	}
-	fake.mu.Lock()
-	rechecks := fake.recheckCalls
-	fake.mu.Unlock()
-	if rechecks != 1 {
-		t.Fatal("the client was not asked to recheck:", rechecks)
 	}
 
 	removed := control("delete")

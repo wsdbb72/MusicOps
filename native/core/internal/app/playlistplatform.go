@@ -68,6 +68,7 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 	// stronger platform evidence than the form default, so infer it before
 	// applying the bare-id default.
 	body.Platform = strings.TrimSpace(body.Platform)
+	storefront := ""
 	if strings.Contains(body.PlaylistID, "://") {
 		found, locateErr := parsePlaylistLocator(body.PlaylistID, "auto")
 		if locateErr != nil || len(found) != 1 || found[0].PlaylistID == "" {
@@ -78,13 +79,16 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "歌单域名与所选平台不匹配"})
 			return
 		}
+		if found[0].Platform == "applemusic" {
+			storefront = appleMusicStorefrontFromURL(body.PlaylistID)
+		}
 		body.Platform = found[0].Platform
 		body.PlaylistID = found[0].PlaylistID
 	}
 	if body.Platform == "" {
 		body.Platform = "netease"
 	}
-	remote, err := a.fetchRemotePlaylistWithCredentials(r.Context(), body.Platform, body.PlaylistID, body.BaseURL, strings.TrimSpace(body.BaseURL) == "")
+	remote, err := a.fetchRemotePlaylistWithStorefront(r.Context(), body.Platform, body.PlaylistID, storefront, body.BaseURL, strings.TrimSpace(body.BaseURL) == "")
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "PLAYLIST_UNAVAILABLE", "error": err.Error(), "downloaded": false})
 		return
@@ -179,9 +183,26 @@ func (a *App) fetchRemotePlaylist(ctx context.Context, platform, id, base string
 }
 
 func (a *App) fetchRemotePlaylistWithCredentials(ctx context.Context, platform, id, base string, allowVault bool) (remotePlaylist, error) {
+	return a.fetchRemotePlaylistWithStorefront(ctx, platform, id, "", base, allowVault)
+}
+
+func (a *App) fetchRemotePlaylistWithStorefront(ctx context.Context, platform, id, storefront, base string, allowVault bool) (remotePlaylist, error) {
+	if platform == "applemusic" && strings.Contains(id, "://") {
+		found, locateErr := parsePlaylistLocator(id, "applemusic")
+		if locateErr != nil || len(found) != 1 || found[0].PlaylistID == "" {
+			return remotePlaylist{}, errors.New("歌单平台或 ID 不符合旧版只读接口")
+		}
+		if strings.TrimSpace(storefront) == "" {
+			storefront = appleMusicStorefrontFromURL(id)
+		}
+		id = found[0].PlaylistID
+	}
 	spec, ok := remotePlatforms[platform]
 	if !ok || !remoteIDOK(platform, id) {
 		return remotePlaylist{}, errors.New("歌单平台或 ID 不符合旧版只读接口")
+	}
+	if platform == "applemusic" {
+		spec.Path = appleMusicPlaylistPath(storefront)
 	}
 	origin := spec.Origin
 	if strings.TrimSpace(base) == "" {

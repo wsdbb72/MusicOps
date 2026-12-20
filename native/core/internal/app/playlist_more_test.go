@@ -107,3 +107,28 @@ func TestNeteaseSubscriptionRefreshStaysMetadataOnly(t *testing.T) {
 		t.Fatal(second)
 	}
 }
+
+func TestAppleMusicPlaylistUsesStorefrontFromShareURL(t *testing.T) {
+	var gotPath atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath.Store(r.URL.Path)
+		if r.URL.Path != "/v1/catalog/tr/playlists/pl.u-m6UNeaG69p" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":"pl.u-m6UNeaG69p","attributes":{"name":"Favourite Songs"},"relationships":{"tracks":{"data":[{"attributes":{"name":"歌","artistName":"甲","albumName":"专","durationInMillis":200000}}]}}}]}`)
+	}))
+	defer server.Close()
+	application := newApp(t)
+	fetched := post(t, application, "/v1/playlists/fetch", map[string]any{
+		"platform":    "applemusic",
+		"playlist_id": "https://music.apple.com/tr/playlist/favourite-songs/pl.u-m6UNeaG69p",
+		"base_url":    server.URL,
+	})
+	if fetched["ok"] != true || fetched["name"] != "Favourite Songs" || fetched["track_count"] != float64(1) {
+		t.Fatal(fetched)
+	}
+	if path, _ := gotPath.Load().(string); path != "/v1/catalog/tr/playlists/pl.u-m6UNeaG69p" {
+		t.Fatalf("Apple Music request path = %q, want storefront tr", path)
+	}
+}

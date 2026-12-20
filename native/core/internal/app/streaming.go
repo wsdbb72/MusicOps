@@ -23,7 +23,7 @@ import (
 // go-music-dl and musicdl processes. Those programs are not part of this
 // core. A missing engine stays "未接入" and is never reported as a download.
 //
-// The walk follows downloadpolicy order (tidal, applemusic, qqmusic,
+// The walk follows downloadpolicy order (tidal, qobuz, applemusic, qqmusic,
 // netease, playlist). The four platform sources have no credentials or
 // engine in this core, so each attempt is honestly recorded as no_result
 // with the reason in the job message, never as a download. The playlist

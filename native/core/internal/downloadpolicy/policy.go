@@ -90,8 +90,8 @@ type Walk struct {
 func DefaultSources() []Source {
 	return []Source{
 		{Name: "tidal", Tier: 1, Quality: "lossless", Enabled: true},
-		{Name: "applemusic", Tier: 1, Quality: "lossless", Enabled: true},
 		{Name: "qobuz", Tier: 1, Quality: "lossless", Enabled: false},
+		{Name: "applemusic", Tier: 1, Quality: "lossless", Enabled: true},
 		{Name: "deezer", Tier: 1, Quality: "lossless", Enabled: false},
 		{Name: "qqmusic", Tier: 2, Quality: "lossless", Enabled: true},
 		{Name: "netease", Tier: 2, Quality: "lossless", Enabled: true},
@@ -102,7 +102,7 @@ func DefaultSources() []Source {
 	}
 }
 
-var canonical = []string{"tidal", "applemusic", "qobuz", "deezer", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist"}
+var canonical = []string{"tidal", "qobuz", "applemusic", "deezer", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist"}
 
 // CanonicalOrder is the default fallback order: the lossless-first policy
 // for this core. A saved order replaces it; see PlanOrdered.

@@ -38,6 +38,10 @@ func init() {
 	remotePlatforms["youtube"] = remotePlatform{Name: "YouTube", Host: "www.googleapis.com", Origin: "https://www.googleapis.com", Path: "/youtube/v3/playlistItems"}
 }
 
+func appleMusicPlaylistPath(storefront string) string {
+	return "/v1/catalog/" + normalizeAppleMusicStorefront(storefront) + "/playlists/"
+}
+
 func playlistPageRequest(ctx context.Context, spec remotePlatform, origin, id string, page int) (*http.Request, error) {
 	return playlistPageRequestWithToken(ctx, spec, origin, id, page, "")
 }

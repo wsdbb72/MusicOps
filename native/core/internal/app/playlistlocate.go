@@ -139,6 +139,34 @@ func parsePlaylistLocator(value, platform string) ([]playlistLocator, error) {
 	return found, nil
 }
 
+var appleMusicStorefrontPattern = regexp.MustCompile(`(?i)^/([a-z]{2})(?:/|$)`)
+
+func normalizeAppleMusicStorefront(storefront string) string {
+	value := strings.ToLower(strings.TrimSpace(storefront))
+	if len(value) == 2 && value[0] >= 'a' && value[0] <= 'z' && value[1] >= 'a' && value[1] <= 'z' {
+		return value
+	}
+	return "cn"
+}
+
+func appleMusicStorefront(parsed *url.URL) string {
+	if parsed == nil {
+		return "cn"
+	}
+	if match := appleMusicStorefrontPattern.FindStringSubmatch(parsed.EscapedPath()); match != nil {
+		return normalizeAppleMusicStorefront(match[1])
+	}
+	return "cn"
+}
+
+func appleMusicStorefrontFromURL(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "cn"
+	}
+	return appleMusicStorefront(parsed)
+}
+
 func canonicalPlaylist(platform, id string) playlistLocator {
 	urls := map[string]string{
 		"netease":    "https://music.163.com/playlist?id=" + id,

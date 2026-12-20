@@ -44,11 +44,14 @@ func TestDefaultOrderPrefersLosslessSubscriptions(t *testing.T) {
 	if err != nil || !equal(names(labeled), []string{"tidal", "applemusic", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist:qqmusic"}) {
 		t.Fatal(names(labeled), err)
 	}
+	if !equal(CanonicalOrder(), []string{"tidal", "qobuz", "applemusic", "deezer", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist"}) {
+		t.Fatal("canonical order", CanonicalOrder())
+	}
 	shuffled := DefaultSources()
 	shuffled[0], shuffled[5] = shuffled[5], shuffled[0]
-	shuffled[2].Enabled = true
+	shuffled[1].Enabled = true
 	ordered, err := Plan(shuffled, Track{})
-	if err != nil || !equal(names(ordered), []string{"tidal", "applemusic", "qobuz", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist"}) {
+	if err != nil || !equal(names(ordered), []string{"tidal", "qobuz", "applemusic", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist"}) {
 		t.Fatal(names(ordered), err)
 	}
 	lossy := DefaultSources()

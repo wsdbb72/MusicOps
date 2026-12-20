@@ -1222,6 +1222,8 @@ func (a *App) duplicateMerge(w http.ResponseWriter, r *http.Request) {
 					ok, casErr := a.engine.CompareAndSwap([]dataengine.Condition{{Key: mergeReceiptKey(mergeID), Absent: true}}, []dataengine.Mutation{{Key: mergeReceiptKey(mergeID), Value: raw}})
 					if casErr != nil || !ok {
 						log.Printf("duplicate merge rollback receipt write failed merge_id=%s ok=%v err=%v", mergeID, ok, casErr)
+					} else {
+						a.resetQuarantineReclaimCooldown()
 					}
 				} else {
 					log.Printf("duplicate merge rollback receipt encode failed merge_id=%s err=%v", mergeID, encodeErr)
@@ -1275,6 +1277,7 @@ func (a *App) duplicateMerge(w http.ResponseWriter, r *http.Request) {
 	// The keeper is proven to satisfy the same playlist bindings as every
 	// quarantined copy above. Keep the immutable playlist index warm; each
 	// removed path is still re-verified and the keeper now answers the row.
+	a.resetQuarantineReclaimCooldown()
 	commitTagWrite()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "merge_id": receipt.MergeID, "group_id": receipt.GroupID, "kept": receipt.Keep, "quarantined": receipt.Moved, "filled_fields": filled, "aliases_linked": aliasesLinked})
 }
@@ -1966,6 +1969,7 @@ func (a *App) duplicateRestore(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.invalidatePlaylistLibraryCache()
+	a.resetQuarantineReclaimCooldown()
 	recovered, recoveryErrors := a.recoverRestoredMergeRecords(restored)
 	if len(recoveryErrors) > 0 {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{

@@ -22,6 +22,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/reviewai"
 	"github.com/wsdbb72/MusicOps/native/core/internal/roon"
 	"github.com/wsdbb72/MusicOps/native/core/internal/scheduler"
+	"github.com/wsdbb72/MusicOps/native/core/internal/tagwriteback"
 	"github.com/wsdbb72/MusicOps/native/core/internal/taskrepo"
 	"github.com/wsdbb72/MusicOps/native/core/internal/tokenledger"
 	"github.com/wsdbb72/MusicOps/native/core/internal/trackersearch"
@@ -42,6 +43,7 @@ type App struct {
 	password      string
 	paused        bool
 	engine        *dataengine.Engine
+	tagWriteback  *tagwriteback.Service
 	tasks         *taskrepo.Repository
 	flows         *workflow.Repository
 	runner        *scheduler.Coordinator
@@ -123,6 +125,9 @@ type App struct {
 	backgroundActive             map[string]int
 	duplicateMu                  sync.Mutex
 	duplicateScanMu              sync.Mutex
+	// quarantinePruneCooldownUntil 由 quarantinePruneMu 保护；连续无回收结果后
+	// 在冷却期内跳过隔离区全量扫描，新写入合并回执时清零。
+	quarantinePruneCooldownUntil time.Time
 	scanInvalidMu                sync.Mutex
 	scanInvalidSeq               uint64
 	scanInvalidGen               map[string]uint64
@@ -266,6 +271,11 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 	app := &App{Dir: dir, Backup: backup, password: password, engine: engine, tasks: taskrepo.New(engine), searcher: &trackersearch.Client{ReadInterval: 2 * time.Second}, now: time.Now, secrets: map[string]string{}, secretGen: map[string]uint64{}, autoReviewRetryAt: map[string]time.Time{}, libraryAutomation: &libraryAutomationState{}}
 	app.initLifecycle()
 	engine.SetChangeObserver(app.observeNativeChanges)
+	app.tagWriteback = tagwriteback.New(engine, &tagWritebackBackend{app: app})
+	if _, err := app.tagWriteback.RecoverInterrupted(); err != nil {
+		engine.Close()
+		return nil, fmt.Errorf("recover tag writeback runs: %w", err)
+	}
 	progress("outbound_proxy", "loading saved proxy before the scheduler starts")
 	if proxyErr := app.restoreOutboundProxy(); proxyErr != nil {
 		progress("outbound_proxy", "saved proxy could not be applied; local services remain available")

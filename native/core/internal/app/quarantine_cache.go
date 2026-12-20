@@ -1,6 +1,7 @@
 package app
 
 import (
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -11,9 +12,15 @@ import (
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
+	"github.com/wsdbb72/MusicOps/native/core/internal/wavflac"
 )
 
 const quarantinePruneMinimumAge = time.Hour
+
+// quarantineReclaimCooldown 是隔离区一次全量扫描无任何回收后的负向退避时间。
+// 测试可覆盖为 0 或短值；生产默认 2 分钟，避免每 10 秒重复扫描数百个
+// 无文件 merge 目录和整份库索引。
+var quarantineReclaimCooldown = 2 * time.Minute
 
 type quarantinePruneCandidate struct {
 	path string
@@ -80,6 +87,134 @@ const quarantineMoveSettleWindow = 10 * time.Minute
 // cache admission.
 var quarantinePruneMu sync.Mutex
 
+// resetQuarantineReclaimCooldown 在新写入合并回执时调用：新的隔离区条目可能
+// 需要重新扫描，不能沿用上一轮空扫的冷却窗口。
+func (a *App) resetQuarantineReclaimCooldown() {
+	if a == nil {
+		return
+	}
+	quarantinePruneMu.Lock()
+	a.quarantinePruneCooldownUntil = time.Time{}
+	quarantinePruneMu.Unlock()
+}
+
+func (a *App) finishQuarantineReclaimCooldown(now time.Time, freed int64, removed int) {
+	if freed == 0 && removed == 0 && quarantineReclaimCooldown > 0 {
+		a.quarantinePruneCooldownUntil = now.Add(quarantineReclaimCooldown)
+		return
+	}
+	a.quarantinePruneCooldownUntil = time.Time{}
+}
+
+// receiptMovesAllMissing reports whether every recorded quarantine payload is
+// already gone, which allows an old merge directory shell to be pruned safely.
+func receiptMovesAllMissing(receipt mergeReceipt, receiptRoot string) bool {
+	if len(receipt.Moved) == 0 {
+		return false
+	}
+	for _, move := range receipt.Moved {
+		path := filepath.Clean(move.Quarantine)
+		if path == "." || !insideDir(receiptRoot, path) {
+			return false
+		}
+		if _, err := os.Lstat(path); err == nil {
+			return false
+		} else if !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
+}
+
+// pruneEmptyMergeDir removes only empty subdirectories and the merge directory
+// itself; os.Remove is atomic against non-empty directories, so any unexpected
+// payload or concurrent merge keeps its files and non-empty parents intact.
+func pruneEmptyMergeDir(root string) int {
+	root = filepath.Clean(root)
+	dirs := []string{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if os.IsNotExist(walkErr) {
+				return nil
+			}
+			return walkErr
+		}
+		if entry.IsDir() {
+			dirs = append(dirs, path)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		left := strings.Count(filepath.Clean(dirs[i]), string(filepath.Separator))
+		right := strings.Count(filepath.Clean(dirs[j]), string(filepath.Separator))
+		if left != right {
+			return left > right
+		}
+		return dirs[i] > dirs[j]
+	})
+	removed := 0
+	for _, dir := range dirs {
+		if os.Remove(dir) == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+// pruneTerminalQuarantineDirectories cleans empty merge directory shells even
+// when there are no playlist rows or library entries to evaluate for reclaim.
+func (a *App) pruneTerminalQuarantineDirectories(roots []string, now time.Time) int {
+	removed := 0
+	for _, root := range roots {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "merge-") {
+				continue
+			}
+			receipt, found, err := a.readMergeReceipt(entry.Name())
+			if err != nil || !found {
+				continue
+			}
+			receiptRoot := filepath.Join(root, entry.Name())
+			if receipt.Restored {
+				removed += pruneEmptyMergeDir(receiptRoot)
+				continue
+			}
+			if receipt.CreatedNS <= 0 || receipt.CreatedNS > now.Add(-quarantinePruneMinimumAge).UnixNano() {
+				continue
+			}
+			if len(receipt.Moved) == 0 || receiptMovesAllMissing(receipt, receiptRoot) {
+				removed += pruneEmptyMergeDir(receiptRoot)
+			}
+		}
+	}
+	return removed
+}
+
+func formatQuarantineReclaimReasons(reasons map[string]int) string {
+	keys := make([]string, 0, len(reasons))
+	for key, count := range reasons {
+		if count > 0 {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return "none"
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		parts = append(parts, key+"="+strconv.Itoa(reasons[key]))
+	}
+	return strings.Join(parts, ",")
+}
+
 func (a *App) pruneSuccessfulQuarantineLocked(maxAge time.Duration, now time.Time, need int64) (int64, int, error) {
 	if a == nil || a.engine == nil || need <= 0 {
 		return 0, 0, nil
@@ -87,6 +222,12 @@ func (a *App) pruneSuccessfulQuarantineLocked(maxAge time.Duration, now time.Tim
 	quarantinePruneMu.Lock()
 	defer quarantinePruneMu.Unlock()
 	trace := os.Getenv("MUSICOPS_CACHE_TRACE") == "1"
+	if quarantineReclaimCooldown > 0 && !a.quarantinePruneCooldownUntil.IsZero() && now.Before(a.quarantinePruneCooldownUntil) {
+		if trace {
+			log.Printf("cache trace: quarantine reclaim skipped cooldown until=%s", a.quarantinePruneCooldownUntil.Format(time.RFC3339Nano))
+		}
+		return 0, 0, nil
+	}
 	if maxAge < quarantinePruneMinimumAge {
 		maxAge = quarantinePruneMinimumAge
 	}
@@ -99,6 +240,8 @@ func (a *App) pruneSuccessfulQuarantineLocked(maxAge time.Duration, now time.Tim
 		return 0, 0, err
 	}
 	if len(rows) == 0 {
+		a.pruneTerminalQuarantineDirectories(roots, now)
+		a.finishQuarantineReclaimCooldown(now, 0, 0)
 		return 0, 0, nil
 	}
 	activeReferences, err := a.activeAudioCacheReferences()
@@ -111,6 +254,8 @@ func (a *App) pruneSuccessfulQuarantineLocked(maxAge time.Duration, now time.Tim
 	}
 	entries := entriesForPlaylistIndex(index)
 	if len(entries) == 0 {
+		a.pruneTerminalQuarantineDirectories(roots, now)
+		a.finishQuarantineReclaimCooldown(now, 0, 0)
 		return 0, 0, nil
 	}
 	rowIndex := newQuarantinePlaylistRowIndex(rows)
@@ -124,9 +269,12 @@ func (a *App) pruneSuccessfulQuarantineLocked(maxAge time.Duration, now time.Tim
 			keepers[key] = entry
 		}
 	}
+	reasons := map[string]int{}
+	skip := func(reason string) { reasons[reason]++ }
 	log.Printf("cache: quarantine reclaim started need=%d rows=%d library_entries=%d", need, len(rows), len(entries))
 	var freed int64
 	removed := 0
+	dirsRemoved := 0
 	receipts := 0
 	touched := map[string]struct{}{}
 reclaimLoop:
@@ -156,31 +304,59 @@ reclaimLoop:
 			if receiptErr != nil {
 				return freed, removed, receiptErr
 			}
-			if !found || receipt.Restored || receipt.CreatedNS <= 0 || receipt.CreatedNS > now.Add(-maxAge).UnixNano() {
+			if !found {
+				skip("missing_receipt")
+				continue
+			}
+			if receipt.Restored {
+				skip("restored")
+				dirsRemoved += pruneEmptyMergeDir(receiptRoot)
+				continue
+			}
+			if len(receipt.Moved) == 0 {
+				skip("empty_moves")
+				if receipt.CreatedNS > 0 && receipt.CreatedNS <= now.Add(-quarantinePruneMinimumAge).UnixNano() {
+					dirsRemoved += pruneEmptyMergeDir(receiptRoot)
+				}
+				continue
+			}
+			if receipt.CreatedNS <= 0 {
+				skip("invalid_created")
+				continue
+			}
+			oldEnoughForEmptyGC := receipt.CreatedNS <= now.Add(-quarantinePruneMinimumAge).UnixNano()
+			if oldEnoughForEmptyGC && receiptMovesAllMissing(receipt, receiptRoot) {
+				skip("missing_files")
+				dirsRemoved += pruneEmptyMergeDir(receiptRoot)
+				continue
+			}
+			if receipt.CreatedNS > now.Add(-maxAge).UnixNano() {
+				skip("too_new")
 				continue
 			}
 			keeper, keeperOK := mergeKeeperEntry(keepers, receipt.Keep)
 			if !keeperOK {
+				skip("keeper_missing")
 				continue
 			}
 			var candidateMoves []quarantinePruneCandidate
-			protected := false
+			protectedReason := ""
 			protectActiveReferences := receipt.CreatedNS > now.Add(-quarantineActiveReferenceRetention).UnixNano()
 			for _, move := range receipt.Moved {
 				if trace {
 					log.Printf("cache trace: receipt %d move %s", receipts, move.Quarantine)
 				}
 				if protectActiveReferences && quarantineRequestReferenced(move.RequestID, activeReferences) {
-					protected = true
+					protectedReason = "active_ref"
 					break
 				}
 				path := filepath.Clean(move.Quarantine)
 				if path == "." || !insideDir(receiptRoot, path) {
-					protected = true
+					protectedReason = "path_outside"
 					break
 				}
 				if protectActiveReferences && cachePathReferencedByTasks(path, activeReferences) {
-					protected = true
+					protectedReason = "active_ref"
 					break
 				}
 				info, statErr := os.Lstat(path)
@@ -188,11 +364,11 @@ reclaimLoop:
 					if os.IsNotExist(statErr) {
 						continue
 					}
-					protected = true
+					protectedReason = "stat_error"
 					break
 				}
 				if !info.Mode().IsRegular() {
-					protected = true
+					protectedReason = "non_regular"
 					break
 				}
 				// The receipt is written immediately after the checked move.
@@ -202,17 +378,25 @@ reclaimLoop:
 				if info.ModTime().After(time.Unix(0, receipt.CreatedNS).Add(quarantineMoveSettleWindow)) {
 					digest, hashErr := hashFile(path)
 					if hashErr != nil || !strings.EqualFold(digest, move.SHA256) {
-						protected = true
+						protectedReason = "hash_mismatch"
 						break
 					}
 				}
 				if !move.Sidecar && quarantineMoveNeedsProtection(path, rowIndex, index, keeper) {
-					protected = true
+					protectedReason = "playlist_protected"
 					break
 				}
 				candidateMoves = append(candidateMoves, quarantinePruneCandidate{path: path, size: info.Size(), mod: info.ModTime()})
 			}
-			if protected || len(candidateMoves) == 0 {
+			if protectedReason != "" {
+				skip(protectedReason)
+				continue
+			}
+			if len(candidateMoves) == 0 {
+				skip("missing_files")
+				if oldEnoughForEmptyGC {
+					dirsRemoved += pruneEmptyMergeDir(receiptRoot)
+				}
 				continue
 			}
 			for _, item := range candidateMoves {
@@ -242,7 +426,11 @@ reclaimLoop:
 		}
 	}
 	pruneEmptyCacheParents(roots, touched)
-	log.Printf("cache: quarantine reclaim finished receipts=%d freed=%d removed=%d", receipts, freed, removed)
+	// 旧隔离区可能在无文件壳清理后仍有 710 个回执被 keeper/歌单等条件跳过；
+	// 零回收时记录冷却窗口，避免每个维护周期重复全量扫描。
+	a.finishQuarantineReclaimCooldown(now, freed, removed)
+	log.Printf("cache: quarantine reclaim finished receipts=%d freed=%d removed=%d dirs_removed=%d reasons=%s",
+		receipts, freed, removed, dirsRemoved, formatQuarantineReclaimReasons(reasons))
 	return freed, removed, nil
 }
 
@@ -268,16 +456,95 @@ func normalizedKeeperPath(path string) string {
 	return strings.ToLower(filepath.ToSlash(filepath.Clean(filepath.FromSlash(strings.TrimSpace(path)))))
 }
 
-func mergeKeeperEntry(entries map[string]audiorelease.Entry, keep string) (audiorelease.Entry, bool) {
+type keeperAudioProbe struct {
+	artists  []string
+	album    string
+	title    string
+	duration float64
+}
+
+type keeperProof struct {
+	entry  audiorelease.Entry
+	fresh  bool
+	probe  keeperAudioProbe
+	probed bool
+}
+
+func keeperAudioPath(entry audiorelease.Entry) string {
+	path := strings.TrimSpace(entry.File)
+	if !filepath.IsAbs(path) && strings.TrimSpace(entry.LibraryDir) != "" {
+		path = filepath.Join(entry.LibraryDir, filepath.FromSlash(path))
+	}
+	return path
+}
+
+// probeKeeperAudio 实际读取 keeper 音频头/标签并确认存在有效时长，避免仅凭
+// 过期索引快照或文件名路径把被替换/损坏的文件当成有效副本证明。
+func probeKeeperAudio(path string) (keeperAudioProbe, bool) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return keeperAudioProbe{}, false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() <= 0 {
+		return keeperAudioProbe{}, false
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".flac":
+		tags, err := readFLACTagsPrefix(path)
+		if err != nil || tags == nil {
+			return keeperAudioProbe{}, false
+		}
+		duration, ok := flacDuration(tags.StreamInfo)
+		if !ok || !(duration > 0 && duration < 86400) {
+			return keeperAudioProbe{}, false
+		}
+		return keeperAudioProbe{
+			artists: fileArtistValues(tags), album: strings.TrimSpace(tags.Album),
+			title: strings.TrimSpace(tags.Title), duration: duration,
+		}, true
+	case ".wav":
+		meta, tags, err := wavflac.Inspect(path)
+		if err != nil || meta.Rate <= 0 || meta.Samples <= 0 || meta.DataBytes <= 0 {
+			return keeperAudioProbe{}, false
+		}
+		duration := float64(meta.Samples) / float64(meta.Rate)
+		if !(duration > 0 && duration < 86400) {
+			return keeperAudioProbe{}, false
+		}
+		return keeperAudioProbe{
+			artists: splitPlaylistArtists(tags.Artist), album: strings.TrimSpace(tags.Album),
+			title: strings.TrimSpace(tags.Title), duration: duration,
+		}, true
+	default:
+		artists, album, title, duration := playlistRecordingEvidence(path)
+		if !(duration > 0 && duration < 86400) {
+			return keeperAudioProbe{}, false
+		}
+		return keeperAudioProbe{artists: artists, album: album, title: title, duration: duration}, true
+	}
+}
+
+func mergeKeeperEntry(entries map[string]audiorelease.Entry, keep string) (keeperProof, bool) {
 	keep = normalizedKeeperPath(keep)
 	if keep == "" || keep == "." {
-		return audiorelease.Entry{}, false
+		return keeperProof{}, false
 	}
 	entry, found := entries[keep]
-	if !found || !entry.PresenceUnchanged() {
-		return audiorelease.Entry{}, false
+	if !found {
+		return keeperProof{}, false
 	}
-	return entry, true
+	if entry.PresenceUnchanged() {
+		return keeperProof{entry: entry, fresh: true}, true
+	}
+	// 刮削或写标签会改变 keeper 的 mtime/size（索引快照随之过期），此时必须
+	// 重新探测磁盘上的实际音频标签与时长；仅靠常规文件 stat、路径名或旧
+	// RequestID 不能作为回执证明，避免 keeper 被替换/损坏后误删隔离副本。
+	probe, ok := probeKeeperAudio(keeperAudioPath(entry))
+	if !ok {
+		return keeperProof{}, false
+	}
+	return keeperProof{entry: entry, probe: probe, probed: true}, true
 }
 
 func quarantineRequestReferenced(request string, references []string) bool {
@@ -297,7 +564,7 @@ func quarantineRequestReferenced(request string, references []string) bool {
 // match this quarantined recording. The old implementation verified all 4,000+
 // playlist rows before every cache pass, then searched the entire library for
 // each match even though the receipt already names the surviving keeper.
-func quarantineMoveNeedsProtection(path string, rows quarantinePlaylistRowIndex, index playlistLibraryIndex, keeper audiorelease.Entry) bool {
+func quarantineMoveNeedsProtection(path string, rows quarantinePlaylistRowIndex, index playlistLibraryIndex, keeper keeperProof) bool {
 	trace := os.Getenv("MUSICOPS_CACHE_TRACE") == "1"
 	if trace {
 		log.Printf("cache trace: evidence start %s", path)
@@ -314,11 +581,66 @@ func quarantineMoveNeedsProtection(path string, rows quarantinePlaylistRowIndex,
 		// The receipt already identifies the one surviving file for this
 		// merge. Match that keeper directly instead of searching every
 		// title/album candidate in the 75k-file library for each move.
-		if !index.playlistIDMatches(row, keeper.RequestID) {
+		if !quarantineKeeperSatisfiesRow(row, keeper, index) {
 			return true
 		}
 	}
 	return false
+}
+
+// quarantineKeeperSatisfiesRow verifies that the keeper still proves the
+// playlist row. Only an unchanged indexed snapshot may use the ID/path
+// shortcuts; a stale keeper must be backed by a fresh audio probe (tags and
+// duration) before quarantine copies can be reclaimed.
+func quarantineKeeperSatisfiesRow(row playlistTrack, keeper keeperProof, index playlistLibraryIndex) bool {
+	if keeper.fresh {
+		if index.playlistIDMatches(row, keeper.entry.RequestID) {
+			return true
+		}
+		if !keeper.entry.RegularFilePresent() {
+			return false
+		}
+		pathArtist, pathAlbum, pathTitle := trackPathOf(keeper.entry.File)
+		if playlistArtistFallbackMatches(row.Artist, pathArtist) &&
+			(strings.TrimSpace(row.Album) == "" || playlistMatchKey(row.Album) == playlistMatchKey(pathAlbum)) &&
+			neteaseAlternateTitleMatches(row.Title, pathTitle) {
+			return true
+		}
+	}
+	pathArtist, pathAlbum, pathTitle := trackPathOf(keeper.entry.File)
+	probe := keeper.probe
+	if !keeper.probed {
+		var ok bool
+		probe, ok = probeKeeperAudio(keeperAudioPath(keeper.entry))
+		if !ok {
+			return false
+		}
+	}
+	title := probe.title
+	if strings.TrimSpace(title) == "" {
+		title = pathTitle
+	}
+	if !neteaseAlternateTitleMatches(row.Title, title) {
+		return false
+	}
+	if !playlistArtistTagMatches(row.Artist, probe.artists) && !playlistArtistFallbackMatches(row.Artist, pathArtist) {
+		return false
+	}
+	seconds, err := strconv.ParseFloat(strings.TrimSpace(row.Duration), 64)
+	if err != nil || !(seconds > 0 && seconds <= 24*3600) || probe.duration <= 0 {
+		return false
+	}
+	albumMatches := strings.TrimSpace(row.Album) == "" || playlistAlbumTagMatches(row.Album, probe.album) ||
+		playlistMatchKey(row.Album) == playlistMatchKey(pathAlbum)
+	tolerance := int64(1500)
+	if albumMatches {
+		tolerance = 3000
+	}
+	delta := int64(probe.duration*1000) - int64(seconds*1000)
+	if delta < 0 {
+		delta = -delta
+	}
+	return delta <= tolerance
 }
 
 func quarantineMoveMatchesRow(row playlistTrack, artists []string, album, title string, duration float64, pathArtist, pathAlbum, pathTitle string) bool {

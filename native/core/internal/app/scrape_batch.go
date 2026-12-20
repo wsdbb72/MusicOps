@@ -20,6 +20,7 @@ import (
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
+	"github.com/wsdbb72/MusicOps/native/core/internal/ioprio"
 	"github.com/wsdbb72/MusicOps/native/core/internal/musicbrainz"
 )
 
@@ -73,6 +74,8 @@ func (a *App) fetchScrapeArtworkBatch(ctx context.Context, requests []scrapeArtw
 		group.Add(1)
 		go func() {
 			defer group.Done()
+			restore := ioprio.LowerBackground()
+			defer restore()
 			for request := range jobs {
 				requestCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 				lyrics, cover, err := a.fetchArtworkContext(requestCtx, "", "", request.Artist, request.Album, request.Title)

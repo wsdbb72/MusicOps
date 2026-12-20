@@ -3,6 +3,8 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
+	"github.com/wsdbb72/MusicOps/native/core/internal/ioprio"
 	"github.com/wsdbb72/MusicOps/native/core/internal/musicbrainz"
 )
 
@@ -132,9 +135,12 @@ func (a *App) saveLibraryAutomationScanCache(doc libraryAutomationScanDocument) 
 	}
 	// 增量合并到最新缓存而不是整文档写回：并发失效（refreshPublishedDigests）
 	// 删掉的条目不会被旧快照复活。
-	return a.updateLibraryAutomationScanCache(doc.Root, func(files map[string]cachedLibraryScan) {
+	return a.updateLibraryAutomationScanCacheWithDirStates(doc.Root, func(files map[string]cachedLibraryScan, dirs map[string]cachedLibraryDirState) {
 		for key, entry := range doc.Files {
 			files[key] = entry
+		}
+		for key, entry := range doc.DirStates {
+			dirs[key] = entry
 		}
 	})
 }
@@ -145,9 +151,15 @@ var scanCacheBeforeCommit func()
 // updateLibraryAutomationScanCache 在 CAS 重试中重新读取最新文档后只应用本轮增量，
 // 避免把并发失效（refreshPublishedDigests 删除条目）用旧快照写回复活。
 func (a *App) updateLibraryAutomationScanCache(root string, apply func(files map[string]cachedLibraryScan)) error {
+	return a.updateLibraryAutomationScanCacheWithDirStates(root, func(files map[string]cachedLibraryScan, _ map[string]cachedLibraryDirState) {
+		apply(files)
+	})
+}
+
+func (a *App) updateLibraryAutomationScanCacheWithDirStates(root string, apply func(files map[string]cachedLibraryScan, dirs map[string]cachedLibraryDirState)) error {
 	cleanRoot := filepath.Clean(root)
 	return a.casMutateJSON(libraryAutomationScanKey, func(found bool, raw []byte) ([]byte, error) {
-		doc := libraryAutomationScanDocument{Version: libraryAutomationScanVersion, Root: cleanRoot, Files: map[string]cachedLibraryScan{}}
+		doc := libraryAutomationScanDocument{Version: libraryAutomationScanVersion, Root: cleanRoot, Files: map[string]cachedLibraryScan{}, DirStates: map[string]cachedLibraryDirState{}}
 		if found && len(raw) > 0 {
 			var existing libraryAutomationScanDocument
 			if json.Unmarshal(raw, &existing) == nil && existing.Files != nil &&
@@ -158,7 +170,10 @@ func (a *App) updateLibraryAutomationScanCache(root string, apply func(files map
 				doc.Root = cleanRoot
 			}
 		}
-		apply(doc.Files)
+		if doc.DirStates == nil {
+			doc.DirStates = map[string]cachedLibraryDirState{}
+		}
+		apply(doc.Files, doc.DirStates)
 		if scanCacheBeforeCommit != nil {
 			scanCacheBeforeCommit()
 		}
@@ -225,7 +240,13 @@ func (a *App) noteScanCacheInvalidation(paths ...string) {
 	}
 	a.scanInvalidMu.Lock()
 	defer a.scanInvalidMu.Unlock()
-	if len(a.scanActivePaths) == 0 {
+	a.noteScanCacheInvalidationLocked(paths...)
+}
+
+// noteScanCacheInvalidationLocked 要求调用方已持有 scanInvalidMu，使调用方能把
+// 代数递增与缓存条目删除放在同一个失效互斥边界内。
+func (a *App) noteScanCacheInvalidationLocked(paths ...string) {
+	if a == nil || len(paths) == 0 || len(a.scanActivePaths) == 0 {
 		return
 	}
 	if a.scanInvalidGen == nil {
@@ -259,7 +280,12 @@ func (a *App) invalidateLibraryAutomationScanEntries(paths ...string) {
 	if a == nil || a.engine == nil || len(paths) == 0 {
 		return
 	}
-	a.noteScanCacheInvalidation(paths...)
+	// 失效代数递增与缓存删除必须处于同一互斥边界：扫描要么在失效前已登记
+	// （代数变化会拦截 flush），要么在删除完成后才登记并读不到旧条目，
+	// 避免“登记后、删除前”捕获新代数又把旧快照写回复活的窗口。
+	a.scanInvalidMu.Lock()
+	defer a.scanInvalidMu.Unlock()
+	a.noteScanCacheInvalidationLocked(paths...)
 	currentRoot := filepath.Clean(a.libraryDir())
 	_ = a.updateJSONSetting(libraryAutomationScanKey, func(found bool, raw []byte) ([]byte, error) {
 		if !found || len(raw) == 0 {
@@ -271,22 +297,33 @@ func (a *App) invalidateLibraryAutomationScanEntries(paths ...string) {
 			return raw, nil
 		}
 		changed := false
+		roots := []string{doc.Root, currentRoot, canonicalPath(doc.Root), canonicalPath(currentRoot)}
 		for _, p := range paths {
 			if strings.TrimSpace(p) == "" {
 				continue
 			}
-			if doc.Root != "" {
-				k := automationCacheKey(doc.Root, p)
-				if _, ok := doc.Files[k]; ok {
-					delete(doc.Files, k)
-					changed = true
-				}
+			pathVariants := []string{p}
+			if resolved := canonicalPath(p); resolved != p {
+				pathVariants = append(pathVariants, resolved)
 			}
-			if currentRoot != "" {
-				k := automationCacheKey(currentRoot, p)
-				if _, ok := doc.Files[k]; ok {
-					delete(doc.Files, k)
-					changed = true
+			for _, root := range roots {
+				if strings.TrimSpace(root) == "" {
+					continue
+				}
+				for _, variant := range pathVariants {
+					// 缓存可能用未解析的 /var 根目录、而写回路径已由
+					// EvalSymlinks 变为 /private/var，因此根与路径需分别尝试
+					// 原始/规范形式，确保相对键能命中并同步清理目录状态。
+					k := automationCacheKey(root, variant)
+					if _, ok := doc.Files[k]; ok {
+						delete(doc.Files, k)
+						changed = true
+					}
+					dirKey := automationDirStateKey(root, filepath.Dir(variant))
+					if _, ok := doc.DirStates[dirKey]; ok {
+						delete(doc.DirStates, dirKey)
+						changed = true
+					}
 				}
 			}
 		}
@@ -496,10 +533,18 @@ type cachedDuplicateFingerprint struct {
 	ProbeError       string  `json:"probe_error,omitempty"`
 }
 
+type cachedLibraryDirState struct {
+	DirModNS        int64  `json:"dir_mod_ns,omitempty"`
+	FileCount       int    `json:"file_count,omitempty"`
+	Signature       string `json:"signature,omitempty"`
+	MetadataVersion int    `json:"metadata_version,omitempty"`
+}
+
 type libraryAutomationScanDocument struct {
-	Version int                          `json:"version"`
-	Root    string                       `json:"root"`
-	Files   map[string]cachedLibraryScan `json:"files"`
+	Version   int                              `json:"version"`
+	Root      string                           `json:"root"`
+	Files     map[string]cachedLibraryScan     `json:"files"`
+	DirStates map[string]cachedLibraryDirState `json:"dir_states,omitempty"`
 }
 
 type libraryAlbumAuditRecord struct {
@@ -1008,11 +1053,14 @@ func (a *App) indexedLibraryAudio(root string) ([]string, map[string][]string, e
 }
 
 type libraryAutomationScanInput struct {
-	path     string
-	key      string
-	cached   cachedLibraryScan
-	hasCache bool
-	covers   *automationCoverCache
+	path            string
+	key             string
+	cached          cachedLibraryScan
+	hasCache        bool
+	covers          *automationCoverCache
+	fastReused      bool
+	fastEntry       cachedLibraryScan
+	startGeneration uint64
 }
 
 type automationCoverCache struct {
@@ -1068,16 +1116,20 @@ func folderHasValidCover(dir string) bool {
 }
 
 type libraryAutomationScanResult struct {
-	input   libraryAutomationScanInput
-	entry   cachedLibraryScan
-	ok      bool
-	reused  bool
-	missing bool
-	err     error
+	input      libraryAutomationScanInput
+	entry      cachedLibraryScan
+	ok         bool
+	reused     bool
+	fastReused bool
+	missing    bool
+	err        error
 }
 
 // automationScanFile 是 runAutomatedScrape 的测试接缝。
 var automationScanFile = scanAutomationFile
+
+// automationDirValidationHook 是目录签名校验完成、worker 启动前的测试接缝。
+var automationDirValidationHook func()
 
 func scanAutomationFile(ctx context.Context, input libraryAutomationScanInput) libraryAutomationScanResult {
 	result := libraryAutomationScanResult{input: input}
@@ -1198,20 +1250,233 @@ func automationCacheKey(root, path string) string {
 	return filepath.ToSlash(rel)
 }
 
+func automationDirStateKey(root, dir string) string {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		rel = dir
+	}
+	return filepath.ToSlash(rel)
+}
+
+type automationDirMember struct {
+	name    string
+	size    int64
+	modNS   int64
+	sidecar bool
+}
+
+func automationDirImageSidecar(name string, audioNames, audioStems map[string]bool) bool {
+	lower := strings.ToLower(name)
+	ext := strings.ToLower(filepath.Ext(name))
+	switch ext {
+	case ".jpg", ".jpeg", ".png":
+	default:
+		return false
+	}
+	stem := strings.TrimSuffix(lower, ext)
+	if stem == "cover" || stem == "folder" || stem == "front" {
+		return true
+	}
+	if audioStems[stem] {
+		return true
+	}
+	for audio := range audioNames {
+		if strings.HasPrefix(lower, audio+".") {
+			return true
+		}
+	}
+	return false
+}
+
+func automationDirSignature(members []automationDirMember) string {
+	ordered := append([]automationDirMember(nil), members...)
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].name != ordered[j].name {
+			return ordered[i].name < ordered[j].name
+		}
+		if ordered[i].size != ordered[j].size {
+			return ordered[i].size < ordered[j].size
+		}
+		return ordered[i].modNS < ordered[j].modNS
+	})
+	hash := sha256.New()
+	for _, member := range ordered {
+		kind := "audio"
+		if member.sidecar {
+			kind = "sidecar"
+		}
+		fmt.Fprintf(hash, "%s\x00%s\x00%d\x00%d\n", kind, member.name, member.size, member.modNS)
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+// automationDirSnapshot 枚举目录内全部音频文件及所属边车（.lrc、封面图片、
+// 音频同名前缀边车）并生成成员签名快照。
+func automationDirSnapshot(dir string) (cachedLibraryDirState, map[string]bool, bool) {
+	dirInfo, err := os.Stat(dir)
+	if err != nil || !dirInfo.IsDir() {
+		return cachedLibraryDirState{}, nil, false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return cachedLibraryDirState{}, nil, false
+	}
+	audioNames := make(map[string]bool, len(entries))
+	audioStems := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(entry.Name())), ".")
+		if !audioExtensions[ext] {
+			continue
+		}
+		lower := strings.ToLower(entry.Name())
+		audioNames[lower] = true
+		audioStems[strings.TrimSuffix(lower, strings.ToLower(filepath.Ext(lower)))] = true
+	}
+	members := make([]automationDirMember, 0, len(entries))
+	names := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), ".")
+		isAudio := audioExtensions[ext]
+		isSidecar := ext == "lrc" || automationDirImageSidecar(name, audioNames, audioStems)
+		if !isAudio && !isSidecar {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || info.IsDir() {
+			return cachedLibraryDirState{}, nil, false
+		}
+		members = append(members, automationDirMember{
+			name:    name,
+			size:    info.Size(),
+			modNS:   info.ModTime().UnixNano(),
+			sidecar: !isAudio,
+		})
+		if isAudio {
+			names[name] = true
+		}
+	}
+	return cachedLibraryDirState{
+		DirModNS:        dirInfo.ModTime().UnixNano(),
+		FileCount:       len(members),
+		Signature:       automationDirSignature(members),
+		MetadataVersion: libraryAutomationMetadataVersion,
+	}, names, true
+}
+
 func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []string, repairInvalid bool) {
 	state := a.libraryAutomation
+	// 在读取扫描缓存和启动任何 worker 之前登记活跃路径并记录失效代数：
+	// 否则并发失效可能先于登记执行（scanActivePaths 为空而漏递增代数），
+	// 随后扫描又捕获新快照写回，复活刚被失效删除的旧缓存。
+	pathByKey := make(map[string]string, len(paths))
+	scanPaths := make([]string, 0, len(paths))
+	covers := newAutomationCoverCache()
+	inputs := make([]libraryAutomationScanInput, 0, len(paths))
+	for _, path := range paths {
+		key := automationCacheKey(root, path)
+		pathByKey[key] = path
+		scanPaths = append(scanPaths, path)
+		inputs = append(inputs, libraryAutomationScanInput{path: path, key: key, covers: covers})
+	}
+	endScanTracking := a.beginScanCacheTracking(scanPaths)
+	defer endScanTracking()
+	startGeneration := make(map[string]uint64, len(pathByKey))
+	for key, path := range pathByKey {
+		startGeneration[key] = a.scanCacheInvalidationGeneration(path)
+	}
 	cache := a.loadLibraryAutomationScanCache(root)
-	nextCache := libraryAutomationScanDocument{Version: libraryAutomationScanVersion, Root: filepath.Clean(root), Files: make(map[string]cachedLibraryScan, len(cache.Files))}
+	nextCache := libraryAutomationScanDocument{
+		Version: libraryAutomationScanVersion,
+		Root:    filepath.Clean(root),
+		Files:   make(map[string]cachedLibraryScan, len(cache.Files)),
+	}
 	for key, entry := range cache.Files {
 		nextCache.Files[key] = entry
 	}
-	inputs := make([]libraryAutomationScanInput, 0, len(paths))
-	covers := newAutomationCoverCache()
-	for _, path := range paths {
-		key := automationCacheKey(root, path)
-		entry, ok := cache.Files[key]
-		inputs = append(inputs, libraryAutomationScanInput{path: path, key: key, cached: entry, hasCache: ok, covers: covers})
+	for i := range inputs {
+		entry, ok := cache.Files[inputs[i].key]
+		inputs[i].cached = entry
+		inputs[i].hasCache = ok
+		inputs[i].startGeneration = startGeneration[inputs[i].key]
 	}
+
+	// 目录成员签名校验：目录内音频文件名 + Size + ModNS 摘要未变且所有文件
+	// 仍在未失效的扫描缓存中时，直接复用缓存结果，跳过逐文件磁盘重读与标签解析。
+	type automationDirCandidate struct {
+		key        string
+		indexes    []int
+		snapshot   cachedLibraryDirState
+		snapshotOK bool
+		fastReused bool
+	}
+	dirGroups := map[string]*automationDirCandidate{}
+	dirOrder := make([]string, 0)
+	for i := range inputs {
+		dirKey := automationDirStateKey(root, filepath.Dir(inputs[i].path))
+		group, exists := dirGroups[dirKey]
+		if !exists {
+			group = &automationDirCandidate{key: dirKey}
+			dirGroups[dirKey] = group
+			dirOrder = append(dirOrder, dirKey)
+		}
+		group.indexes = append(group.indexes, i)
+	}
+	fastReusedDirs := map[string]bool{}
+	for _, dirKey := range dirOrder {
+		group := dirGroups[dirKey]
+		dir := filepath.Dir(inputs[group.indexes[0]].path)
+		snapshot, diskNames, ok := automationDirSnapshot(dir)
+		if ok {
+			group.snapshot = snapshot
+			group.snapshotOK = true
+		}
+		if !group.snapshotOK {
+			continue
+		}
+		saved, ok := cache.DirStates[dirKey]
+		if !ok || saved.MetadataVersion != libraryAutomationMetadataVersion ||
+			saved.FileCount != group.snapshot.FileCount || saved.Signature != group.snapshot.Signature ||
+			saved.DirModNS != group.snapshot.DirModNS {
+			continue
+		}
+		allCached := true
+		for name := range diskNames {
+			if _, exists := cache.Files[automationCacheKey(root, filepath.Join(dir, name))]; !exists {
+				allCached = false
+				break
+			}
+		}
+		now := time.Now()
+		for _, index := range group.indexes {
+			input := inputs[index]
+			if !allCached || !diskNames[filepath.Base(input.path)] || !input.hasCache || input.cached.DuplicateOnly ||
+				a.scanCacheInvalidationGeneration(input.path) != input.startGeneration ||
+				!cachedArtworkFresh(input.path, input.cached, now) || artworkRefreshDue(input.cached, now) {
+				allCached = false
+				break
+			}
+		}
+		if !allCached {
+			continue
+		}
+		group.fastReused = true
+		fastReusedDirs[dirKey] = true
+		for _, index := range group.indexes {
+			inputs[index].fastReused = true
+			inputs[index].fastEntry = inputs[index].cached
+		}
+	}
+	if automationDirValidationHook != nil {
+		automationDirValidationHook()
+	}
+
 	state.update(func(report *libraryAutomationReport) {
 		report.ScanTotal = len(inputs)
 		report.ScanChecked = 0
@@ -1234,7 +1499,20 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 		workersWG.Add(1)
 		go func() {
 			defer workersWG.Done()
+			restore := ioprio.LowerBackground()
+			defer restore()
 			for input := range jobs {
+				if input.fastReused {
+					if a.scanCacheInvalidationGeneration(input.path) == input.startGeneration {
+						results <- libraryAutomationScanResult{input: input, entry: input.fastEntry, ok: true, reused: true, fastReused: true}
+						continue
+					}
+					// 目录签名校验后文件被并发失效：退回逐文件扫描并忽略旧缓存。
+					input.fastReused = false
+					input.fastEntry = cachedLibraryScan{}
+					input.hasCache = false
+					input.cached = cachedLibraryScan{}
+				}
 				results <- automationScanFile(ctx, input)
 			}
 		}()
@@ -1261,25 +1539,19 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 	pendingUpdates := map[string]cachedLibraryScan{}
 	pendingGeneration := map[string]uint64{}
 	pendingDeletes := map[string]bool{}
+	pendingDirUpdates := map[string]cachedLibraryDirState{}
+	pendingDirDeletes := map[string]bool{}
 	invalidated := map[string]bool{}
-	pathByKey := make(map[string]string, len(inputs))
-	startGeneration := make(map[string]uint64, len(inputs))
-	scanPaths := make([]string, 0, len(inputs))
-	for _, input := range inputs {
-		pathByKey[input.key] = input.path
-		scanPaths = append(scanPaths, input.path)
-	}
-	endScanTracking := a.beginScanCacheTracking(scanPaths)
-	defer endScanTracking()
-	for _, input := range inputs {
-		startGeneration[input.key] = a.scanCacheInvalidationGeneration(input.path)
-	}
+	dirBad := map[string]bool{}
+	dirCompleted := map[string]int{}
 	flushScanCache := func(prune bool) error {
-		if len(pendingUpdates) == 0 && len(pendingDeletes) == 0 && !prune {
+		if len(pendingUpdates) == 0 && len(pendingDeletes) == 0 &&
+			len(pendingDirUpdates) == 0 && len(pendingDirDeletes) == 0 && !prune {
 			return nil
 		}
 		written := map[string]string{}
-		err := a.updateLibraryAutomationScanCache(root, func(files map[string]cachedLibraryScan) {
+		writtenDirs := map[string]bool{}
+		err := a.updateLibraryAutomationScanCacheWithDirStates(root, func(files map[string]cachedLibraryScan, dirs map[string]cachedLibraryDirState) {
 			for key := range pendingDeletes {
 				delete(files, key)
 			}
@@ -1302,9 +1574,38 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 						delete(files, key)
 					}
 				}
+				for key := range dirs {
+					if !fastReusedDirs[key] {
+						delete(dirs, key)
+					}
+				}
+			}
+			for key := range pendingDirDeletes {
+				delete(dirs, key)
+			}
+			for key, entry := range pendingDirUpdates {
+				valid := true
+				group := dirGroups[key]
+				if group == nil {
+					valid = false
+				} else {
+					for _, index := range group.indexes {
+						input := inputs[index]
+						if a.scanCacheInvalidationGeneration(input.path) != startGeneration[input.key] {
+							valid = false
+							break
+						}
+					}
+				}
+				if !valid {
+					delete(dirs, key)
+					continue
+				}
+				dirs[key] = entry
+				writtenDirs[key] = true
 			}
 		})
-		if err == nil && len(written) > 0 {
+		if err == nil && (len(written) > 0 || len(writtenDirs) > 0) {
 			// CAS 提交后再次核对失效代数：若失效恰发生在 mutate 检查之后、CAS 提交之前，
 			// 或失效时文档尚无该键，这里删除刚写入的条目，避免旧快照复活。
 			stale := make([]string, 0)
@@ -1313,10 +1614,28 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 					stale = append(stale, key)
 				}
 			}
-			if len(stale) > 0 {
-				err = a.updateLibraryAutomationScanCache(root, func(files map[string]cachedLibraryScan) {
+			staleDirs := make([]string, 0)
+			for key := range writtenDirs {
+				group := dirGroups[key]
+				if group == nil {
+					staleDirs = append(staleDirs, key)
+					continue
+				}
+				for _, index := range group.indexes {
+					input := inputs[index]
+					if a.scanCacheInvalidationGeneration(input.path) != startGeneration[input.key] {
+						staleDirs = append(staleDirs, key)
+						break
+					}
+				}
+			}
+			if len(stale) > 0 || len(staleDirs) > 0 {
+				err = a.updateLibraryAutomationScanCacheWithDirStates(root, func(files map[string]cachedLibraryScan, dirs map[string]cachedLibraryDirState) {
 					for _, key := range stale {
 						delete(files, key)
+					}
+					for _, key := range staleDirs {
+						delete(dirs, key)
 					}
 				})
 			}
@@ -1325,12 +1644,16 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 			pendingUpdates = map[string]cachedLibraryScan{}
 			pendingGeneration = map[string]uint64{}
 			pendingDeletes = map[string]bool{}
+			pendingDirUpdates = map[string]cachedLibraryDirState{}
+			pendingDirDeletes = map[string]bool{}
 		}
 		return err
 	}
 	for result := range results {
 		checked++
 		seen[result.input.key] = true
+		resultDirKey := automationDirStateKey(root, filepath.Dir(result.input.path))
+		dirCompleted[resultDirKey]++
 		if result.ok {
 			nextCache.Files[result.input.key] = result.entry
 			if result.reused {
@@ -1349,12 +1672,14 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 				}
 			}
 		} else if result.missing {
+			dirBad[resultDirKey] = true
 			delete(nextCache.Files, result.input.key)
 			delete(pendingUpdates, result.input.key)
 			delete(pendingGeneration, result.input.key)
 			pendingDeletes[result.input.key] = true
 			state.update(func(report *libraryAutomationReport) { report.IndexedPruned++ })
 		} else {
+			dirBad[resultDirKey] = true
 			delete(nextCache.Files, result.input.key)
 			delete(pendingUpdates, result.input.key)
 			delete(pendingGeneration, result.input.key)
@@ -1372,11 +1697,16 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 		if result.reused {
 			delay = libraryAutomationReuseDelay
 		}
-		select {
-		case <-ctx.Done():
-			// Drain the bounded scanner channels instead of returning while a
-			// producer or worker may still be blocked on send.
-		case <-time.After(delay):
+		if result.fastReused {
+			delay = 0
+		}
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				// Drain the bounded scanner channels instead of returning while a
+				// producer or worker may still be blocked on send.
+			case <-time.After(delay):
+			}
 		}
 		if checked%100 == 0 || checked == len(inputs) {
 			state.update(func(report *libraryAutomationReport) {
@@ -1392,6 +1722,19 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 			}
 		}
 	}
+	for _, dirKey := range dirOrder {
+		group := dirGroups[dirKey]
+		if group.fastReused {
+			continue
+		}
+		if dirBad[dirKey] {
+			pendingDirDeletes[dirKey] = true
+			continue
+		}
+		if group.snapshotOK && dirCompleted[dirKey] == len(group.indexes) {
+			pendingDirUpdates[dirKey] = group.snapshot
+		}
+	}
 	completeScan := checked == len(inputs) && ctx.Err() == nil
 	if completeScan {
 		for key := range nextCache.Files {
@@ -1405,6 +1748,9 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 		delete(pendingUpdates, key)
 		delete(pendingGeneration, key)
 		pendingDeletes[key] = true
+		if path, ok := pathByKey[key]; ok {
+			pendingDirDeletes[automationDirStateKey(root, filepath.Dir(path))] = true
+		}
 	}
 	if err := flushScanCache(completeScan); err != nil {
 		state.addError(fmt.Errorf("扫描缓存保存失败: %w", err))
@@ -1650,6 +1996,8 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
+				restore := ioprio.LowerBackground()
+				defer restore()
 				for {
 					select {
 					case <-workCtx.Done():
@@ -1732,6 +2080,9 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 		delete(pendingUpdates, key)
 		delete(pendingGeneration, key)
 		pendingDeletes[key] = true
+		if path, ok := pathByKey[key]; ok {
+			pendingDirDeletes[automationDirStateKey(root, filepath.Dir(path))] = true
+		}
 	}
 	if err := flushScanCache(false); err != nil {
 		state.addError(fmt.Errorf("扫描缓存更新失败: %w", err))

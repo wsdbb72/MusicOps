@@ -1159,6 +1159,19 @@ func (e Entry) PresenceUnchanged() bool {
 	return e.SHA256 != "" && sameFile(e.fullPath, e.SHA256) == nil
 }
 
+// RegularFilePresent reports whether the listed path still exists as a regular
+// non-empty file, even when its indexed size/mtime snapshot or digest is stale
+// after an external scrape or tag rewrite. It is only a cheap stat precheck:
+// callers must not treat it as proof that the current bytes are the expected
+// audio or tags when the indexed snapshot is stale.
+func (e Entry) RegularFilePresent() bool {
+	if e.fullPath == "" {
+		return false
+	}
+	info, err := os.Lstat(e.fullPath)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
 // List returns every verified library record, ordered by album root and track
 // number. FilePresent only reports whether the stored file still exists: the
 // list view must not hash every file on each load, and a missing file stays

@@ -163,7 +163,12 @@ func TestRunAutomatedScrapeDoesNotResurrectInvalidatedOrReusedCache(t *testing.T
 
 	scanned := make(chan struct{})
 	release := make(chan struct{})
+	registered := make(chan bool, 1)
 	automationScanFile = func(ctx context.Context, input libraryAutomationScanInput) libraryAutomationScanResult {
+		application.scanInvalidMu.Lock()
+		active := application.scanActivePaths[scanCacheInvalidationPath(input.path)] > 0
+		application.scanInvalidMu.Unlock()
+		registered <- active
 		close(scanned)
 		<-release
 		return libraryAutomationScanResult{input: input, ok: true,
@@ -175,6 +180,9 @@ func TestRunAutomatedScrapeDoesNotResurrectInvalidatedOrReusedCache(t *testing.T
 		close(done)
 	}()
 	<-scanned
+	if !<-registered {
+		t.Fatal("scan worker started before scan cache invalidation tracking registered")
+	}
 	application.invalidateLibraryAutomationScanEntries(path)
 	close(release)
 	<-done

@@ -135,6 +135,10 @@ func TestIssue25_L3_AppleMusicPlaylistPaginates(t *testing.T) {
 	a := openP3TestApp(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer apple-api-token" {
+			http.Error(w, "auth", http.StatusUnauthorized)
+			return
+		}
 		if strings.Contains(r.URL.RawQuery, "offset=2") {
 			_, _ = w.Write([]byte(`{"data":[{"attributes":{"name":"Track 3","artistName":"Artist C","albumName":"Album C","durationInMillis":180000}}]}`))
 			return
@@ -142,17 +146,19 @@ func TestIssue25_L3_AppleMusicPlaylistPaginates(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":[{"id":"pl.u-123","attributes":{"name":"AM Test"},"relationships":{"tracks":{"data":[{"attributes":{"name":"Track 1","artistName":"Artist A","albumName":"Album A","durationInMillis":120000}},{"attributes":{"name":"Track 2","artistName":"Artist B","albumName":"Album B","durationInMillis":150000}}],"next":"/v1/catalog/us/playlists/pl.u-123/tracks?offset=2"}}}]}`))
 	}))
 	defer srv.Close()
-	a.playlistBases = map[string]string{"applemusic": srv.URL}
-
-	got, err := a.fetchRemotePlaylist(context.Background(), "applemusic", "pl.u-123", srv.URL)
+	spec := remotePlatform{Name: "Apple Music", Host: "api.music.apple.com", Origin: srv.URL, Path: appleMusicPlaylistPath("us")}
+	got, err := a.fetchAppleMusicWithCredentials(context.Background(), spec, srv.URL, "us", "pl.u-123", "", "apple-api-token")
 	if err != nil {
-		t.Fatalf("fetchRemotePlaylist applemusic: %v", err)
+		t.Fatalf("fetchAppleMusicWithCredentials applemusic: %v", err)
 	}
 	if got.Truncated {
 		t.Fatalf("expected complete paginated Apple Music playlist, got Truncated=true")
 	}
 	if len(got.Tracks) != 3 {
 		t.Fatalf("expected 3 tracks across 2 pages, got %d: %+v", len(got.Tracks), got.Tracks)
+	}
+	if got.Storefront != "us" {
+		t.Fatalf("storefront = %q, want us", got.Storefront)
 	}
 }
 

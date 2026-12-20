@@ -35,8 +35,8 @@ func TestMorePlaylistProvidersStayMetadataOnly(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, `{"id":"`+spotifyID+`","name":"Spotify","tracks":{"total":1,"items":[{"track":{"id":"t","name":"歌","artists":[{"name":"甲"}],"album":{"name":"专"},"duration_ms":200000}}]}}`)
 	})
-	mux.HandleFunc("/v1/catalog/cn/playlists/pl.abc", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `{"data":[{"id":"pl.abc","attributes":{"name":"Apple"},"relationships":{"tracks":{"data":[{"attributes":{"name":"歌","artistName":"甲","albumName":"专","durationInMillis":200000}}]}}}]}`)
+	mux.HandleFunc("/cn/playlist/pl.abc", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `<!doctype html><script type="application/json" id="serialized-server-data">[{"id":"pl.abc","type":"playlist","name":"Apple","sections":[{"items":[{"id":"t1","type":"song","title":"歌","artistName":"甲","tertiaryLinks":[{"title":"专"}],"duration":200000}]}]}]</script>`)
 	})
 	mux.HandleFunc("/youtube/v3/playlistItems", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"items":[{"snippet":{"title":"歌","videoOwnerChannelTitle":"甲"}}]}`)
@@ -112,23 +112,23 @@ func TestAppleMusicPlaylistUsesStorefrontFromShareURL(t *testing.T) {
 	var gotPath atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath.Store(r.URL.Path)
-		if r.URL.Path != "/v1/catalog/tr/playlists/pl.u-m6UNeaG69p" {
+		if r.URL.Path != "/tr/playlist/pl.u-m6UNeaG69p" {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = io.WriteString(w, `{"data":[{"id":"pl.u-m6UNeaG69p","attributes":{"name":"Favourite Songs"},"relationships":{"tracks":{"data":[{"attributes":{"name":"歌","artistName":"甲","albumName":"专","durationInMillis":200000}}]}}}]}`)
+		_, _ = io.WriteString(w, `<!doctype html><script type="application/json" id="serialized-server-data">[{"id":"pl.u-m6UNeaG69p","type":"playlist","name":"Favourite Songs","sections":[{"items":[{"id":"t1","type":"song","title":"歌","artistName":"甲","tertiaryLinks":[{"title":"专"}],"duration":200000}]}]}]</script>`)
 	}))
 	defer server.Close()
 	application := newApp(t)
 	fetched := post(t, application, "/v1/playlists/fetch", map[string]any{
 		"platform":    "applemusic",
-		"playlist_id": "https://music.apple.com/tr/playlist/favourite-songs/pl.u-m6UNeaG69p",
+		"playlist_id": "https://music.apple.com/tr/playlist/favourite-songs/pl.u-m6UNeaG69p?l=zh-Hans-CN",
 		"base_url":    server.URL,
 	})
 	if fetched["ok"] != true || fetched["name"] != "Favourite Songs" || fetched["track_count"] != float64(1) {
 		t.Fatal(fetched)
 	}
-	if path, _ := gotPath.Load().(string); path != "/v1/catalog/tr/playlists/pl.u-m6UNeaG69p" {
-		t.Fatalf("Apple Music request path = %q, want storefront tr", path)
+	if path, _ := gotPath.Load().(string); path != "/tr/playlist/pl.u-m6UNeaG69p" {
+		t.Fatalf("Apple Music public page path = %q, want storefront tr", path)
 	}
 }

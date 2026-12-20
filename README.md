@@ -210,7 +210,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 - **原子发布与回滚**：媒体/音频发布按名称加锁、原子链接或临时文件提交并校验摘要；失败回滚保留旧版本并在必要时清理孤儿文件，避免索引与文件不一致。 路径组件在全部平台统一拒绝反斜杠与 ASCII 控制字符，兼容 Windows/SMB 导出；歌词服务鉴权按 `host:port` 绑定，修改地址或同主机换端口需重新填写鉴权值。
 - **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器、macOS arm64 与 amd64 原生三件套与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
 
-当前版本：**1.0.102** · 详细变更记录见 [发布说明](docs/发布说明.md)。
+当前版本：**1.0.103** · 详细变更记录见 [发布说明](docs/发布说明.md)。
 
 
 ## 配套 Telegram Bot 联动
@@ -219,6 +219,8 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 
 ## 更新日志
 
+- 1.0.103：Apple Music 公开歌单网页兜底解析与同域安全重定向；多区域 storefront 订阅持久化与周期刷新；歌单平台 401/403 鉴权错误提示细化。
+- 1.0.104：Apple Music 下载优先级调整至 `qobuz` 之后并保留歌单 URL 地区码；`fillverify` 乱码还原与引文校验接入 `tagwriteback` 预览与严格拦截；Web UI 新增标签批量写回与撤销面板。
 - 1.0.102：新增可恢复标签批量写回账本与鉴权 API、旧编码乱码还原与原文引文/版本守卫；后台 Linux I/O 降权并避免线程池污染；目录签名纳入音频与边车文件实现增量扫描加速；修复隔离区回收死锁隐患与空目录清理/冷却重置、keeper 过期探测防误删及扫描缓存并发失效竞态。
 - 当前版本精简说明见 [docs/发布说明.md](docs/发布说明.md)
 - 完整历史版本更新日志见 [CHANGELOG.md](CHANGELOG.md)

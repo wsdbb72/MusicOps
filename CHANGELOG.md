@@ -1,3 +1,12 @@
+MusicOps 1.0.103
+
+- **Apple Music 公开歌单兜底**：未配置凭据时直接读取 `music.apple.com` 公开歌单页面；配置凭据但官方 API 返回 401/403/非 200 或解析失败时自动回退公开页面，回退失败时保留双侧错误。
+- **公开页面解析**：优先解析 `serialized-server-data`，兼容曲目标题、`artistName`/`subtitleLinks`、`tertiaryLinks` 专辑名与毫秒时长；无曲目时兜底解析 `MusicPlaylist` JSON-LD 与 ISO-8601 时长；按曲目 ID 或标题/艺人/时长去重保序，过滤歌单头与推荐歌单。
+- **同域安全重定向**：生产环境仅允许 HTTPS `music.apple.com`，测试环境仅允许同一 loopback host/port；最多 5 次重定向，跨域、非 HTTPS、内网、异常 URL 与循环拒绝，公开页面请求不携带凭据。
+- **多区域订阅**：链接识别、订阅持久化与周期刷新保留 Apple Music storefront，避免非国区歌单刷新退回默认地区；手动保存/更新订阅支持显式 storefront。
+- **鉴权错误提示**：平台歌单请求 401/403 返回更明确的鉴权失败/权限拒绝提示，保留原有错误前缀。
+- **回归与验证**：新增公开页面、JSON-LD、重定向安全、storefront 识别/持久化/刷新测试；`go vet`、Linux/Windows 交叉构建与相关 `-race` 测试通过。
+
 ## 1.0.104
 
 - **下载优先级**：Apple Music 下载优先级调整至 `qobuz` 之后，并保留歌单 URL 中的地区码。

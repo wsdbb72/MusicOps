@@ -40,6 +40,7 @@ type playlistLocator struct {
 	Platform   string `json:"platform"`
 	Name       string `json:"name"`
 	PlaylistID string `json:"playlist_id,omitempty"`
+	Storefront string `json:"storefront,omitempty"`
 	URL        string `json:"url"`
 	Short      bool   `json:"short_url,omitempty"`
 	Note       string `json:"note"`
@@ -130,6 +131,7 @@ func parsePlaylistLocator(value, platform string) ([]playlistLocator, error) {
 		item := canonicalPlaylist(chosen, id)
 		if chosen == "applemusic" {
 			item.URL = "https://" + host + parsed.EscapedPath()
+			item.Storefront = appleMusicStorefront(parsed)
 		}
 		if !seen[item.Platform+"\x00"+item.PlaylistID] {
 			seen[item.Platform+"\x00"+item.PlaylistID] = true
@@ -180,7 +182,11 @@ func canonicalPlaylist(platform, id string) playlistLocator {
 		"spotify":    "https://open.spotify.com/playlist/" + id,
 		"youtube":    "https://music.youtube.com/playlist?list=" + id,
 	}
-	return playlistLocator{Platform: platform, Name: playlistPlatforms[platform], PlaylistID: id, URL: urls[platform], Note: "已识别歌单 ID。曲目不会向该平台请求。"}
+	locator := playlistLocator{Platform: platform, Name: playlistPlatforms[platform], PlaylistID: id, URL: urls[platform], Note: "已识别歌单 ID。曲目不会向该平台请求。"}
+	if platform == "applemusic" {
+		locator.Storefront = "cn"
+	}
+	return locator
 }
 
 func playlistIDFromURL(platform string, parsed *url.URL) string {
@@ -225,7 +231,7 @@ func playlistIDFromURL(platform string, parsed *url.URL) string {
 		}
 		return oneQuery(query, "fid", "media_id")
 	case "applemusic":
-		if match := regexp.MustCompile(`(?i)/([a-z]{2})/playlist/(?:[^/]+/)?(pl\.[A-Za-z0-9-]+)`).FindStringSubmatch(path); match != nil {
+		if match := regexp.MustCompile(`(?i)^/(?:([a-z]{2})/)?playlist/(?:[^/]+/)?(pl\.[A-Za-z0-9.-]{1,80})`).FindStringSubmatch(path); match != nil {
 			return match[2]
 		}
 	case "spotify":

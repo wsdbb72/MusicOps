@@ -628,7 +628,15 @@ type playlistHTTPStatusError struct {
 }
 
 func (e *playlistHTTPStatusError) Error() string {
-	return e.name + " 没有返回歌单"
+	message := e.name + " 没有返回歌单"
+	switch e.status {
+	case http.StatusUnauthorized:
+		return message + "：鉴权失败（HTTP 401），请检查平台凭据或改用公开页面"
+	case http.StatusForbidden:
+		return message + "：访问被拒绝（HTTP 403），请检查账号权限或凭据"
+	default:
+		return message
+	}
 }
 
 func (a *App) playlistDo(request *http.Request, name, cookie, bearer string) ([]byte, error) {

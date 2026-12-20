@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -37,12 +38,13 @@ var remotePlatforms = map[string]remotePlatform{
 }
 
 type remotePlaylist struct {
-	Platform  string
-	ID        string
-	Name      string
-	Tracks    []playlistTrack
-	Truncated bool
-	Preview   bool
+	Platform   string
+	ID         string
+	Name       string
+	Storefront string
+	Tracks     []playlistTrack
+	Truncated  bool
+	Preview    bool
 }
 
 func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +54,7 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 		BaseURL    string `json:"base_url"`
 		Save       bool   `json:"save"`
 		Subscribe  bool   `json:"subscribe"`
+		Storefront string `json:"storefront,omitempty"`
 		// Enqueue creates the playlist job that actually works through the
 		// list. Saving the name list alone never produced a task, which is
 		// why "歌单入库" looked like a no-op.
@@ -68,7 +71,7 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 	// stronger platform evidence than the form default, so infer it before
 	// applying the bare-id default.
 	body.Platform = strings.TrimSpace(body.Platform)
-	storefront := ""
+	storefront := strings.TrimSpace(body.Storefront)
 	if strings.Contains(body.PlaylistID, "://") {
 		found, locateErr := parsePlaylistLocator(body.PlaylistID, "auto")
 		if locateErr != nil || len(found) != 1 || found[0].PlaylistID == "" {
@@ -80,7 +83,11 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if found[0].Platform == "applemusic" {
-			storefront = appleMusicStorefrontFromURL(body.PlaylistID)
+			if strings.TrimSpace(found[0].Storefront) != "" {
+				storefront = found[0].Storefront
+			} else {
+				storefront = appleMusicStorefrontFromURL(body.PlaylistID)
+			}
 		}
 		body.Platform = found[0].Platform
 		body.PlaylistID = found[0].PlaylistID
@@ -193,7 +200,11 @@ func (a *App) fetchRemotePlaylistWithStorefront(ctx context.Context, platform, i
 			return remotePlaylist{}, errors.New("歌单平台或 ID 不符合旧版只读接口")
 		}
 		if strings.TrimSpace(storefront) == "" {
-			storefront = appleMusicStorefrontFromURL(id)
+			if strings.TrimSpace(found[0].Storefront) != "" {
+				storefront = found[0].Storefront
+			} else {
+				storefront = appleMusicStorefrontFromURL(id)
+			}
 		}
 		id = found[0].PlaylistID
 	}
@@ -202,7 +213,10 @@ func (a *App) fetchRemotePlaylistWithStorefront(ctx context.Context, platform, i
 		return remotePlaylist{}, errors.New("歌单平台或 ID 不符合旧版只读接口")
 	}
 	if platform == "applemusic" {
+		storefront = normalizeAppleMusicStorefront(storefront)
 		spec.Path = appleMusicPlaylistPath(storefront)
+	} else {
+		storefront = ""
 	}
 	origin := spec.Origin
 	if strings.TrimSpace(base) == "" {
@@ -226,8 +240,12 @@ func (a *App) fetchRemotePlaylistWithStorefront(ctx context.Context, platform, i
 	if allowVault {
 		var err error
 		header, bearer, err = a.playlistAuth(platform, spec.Host)
-		if err != nil {
+		if err != nil && platform != "applemusic" {
 			return remotePlaylist{}, err
+		}
+		if err != nil {
+			// Apple Music 凭据缺失或不可读时仍可直接读取公开歌单页面。
+			header, bearer = "", ""
 		}
 		if platform == "netease" && strings.TrimSpace(header) == "" {
 			// The signed-in NetEase cookie lives under the streaming credential.
@@ -261,6 +279,9 @@ func (a *App) fetchRemotePlaylistWithStorefront(ctx context.Context, platform, i
 	if platform == "spotify" && header == "" && bearer == "" {
 		return a.fetchSpotifyEmbed(ctx, origin, id)
 	}
+	if platform == "applemusic" {
+		return a.fetchAppleMusicWithCredentials(ctx, spec, origin, storefront, id, header, bearer)
+	}
 	remote, err := a.fetchPaged(ctx, spec, platform, origin, id, header, bearer)
 	if err != nil && platform == "spotify" {
 		embedded, embedErr := a.fetchSpotifyEmbed(ctx, origin, id)
@@ -270,6 +291,22 @@ func (a *App) fetchRemotePlaylistWithStorefront(ctx context.Context, platform, i
 		}
 	}
 	return remote, err
+}
+
+func (a *App) fetchAppleMusicWithCredentials(ctx context.Context, spec remotePlatform, origin, storefront, id, header, bearer string) (remotePlaylist, error) {
+	if header == "" && bearer == "" {
+		return a.fetchAppleMusicWeb(ctx, origin, storefront, id)
+	}
+	remote, err := a.fetchPaged(ctx, spec, "applemusic", origin, id, header, bearer)
+	if err == nil {
+		remote.Storefront = storefront
+		return remote, nil
+	}
+	webRemote, webErr := a.fetchAppleMusicWeb(ctx, origin, storefront, id)
+	if webErr == nil {
+		return webRemote, nil
+	}
+	return remotePlaylist{}, fmt.Errorf("Apple Music 官方接口不可用（%v），公开页面回退也失败：%v", err, webErr)
 }
 
 func (a *App) playlistBase(platform string) string {
@@ -591,8 +628,12 @@ func (a *App) rememberRemoteSubscription(slug string, remote remotePlaylist) err
 	if err != nil {
 		return err
 	}
+	storefront := ""
+	if remote.Platform == "applemusic" {
+		storefront = normalizeAppleMusicStorefront(remote.Storefront)
+	}
 	row := playlistSubscription{
-		PlaylistID: slug, Name: remote.Name, IntervalHours: 24, Platform: remote.Platform, RemoteID: remote.ID,
+		PlaylistID: slug, Name: remote.Name, IntervalHours: 24, Platform: remote.Platform, RemoteID: remote.ID, Storefront: storefront,
 		NextCheck: a.now().Add(24 * time.Hour).UTC().Format(time.RFC3339), LastResult: "已订阅公开歌单，尚未检查",
 	}
 	replaced := false
@@ -603,6 +644,7 @@ func (a *App) rememberRemoteSubscription(slug string, remote remotePlaylist) err
 		rows[i].Name = remote.Name
 		rows[i].Platform = remote.Platform
 		rows[i].RemoteID = remote.ID
+		rows[i].Storefront = storefront
 		replaced = true
 	}
 	if !replaced {

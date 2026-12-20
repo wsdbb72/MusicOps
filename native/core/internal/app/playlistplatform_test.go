@@ -86,11 +86,11 @@ func TestPlaylistBaseOverrideNeverSendsVaultToken(t *testing.T) {
 	var seenAuth atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenAuth.Store(r.Header.Get("Authorization"))
-		if r.URL.Path != "/v1/catalog/cn/playlists/pl.abc" {
+		if r.URL.Path != "/cn/playlist/pl.abc" {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = w.Write([]byte(`{"data":[{"id":"pl.abc","attributes":{"name":"Apple"},"relationships":{"tracks":{"data":[{"attributes":{"name":"歌","artistName":"甲","albumName":"专","durationInMillis":200000}}]}}}]}`))
+		_, _ = w.Write([]byte(`<!doctype html><script type="application/json" id="serialized-server-data">[{"id":"pl.abc","type":"playlist","name":"Apple","sections":[{"items":[{"id":"t1","type":"song","title":"歌","artistName":"甲","tertiaryLinks":[{"title":"专"}],"duration":200000}]}]}]</script>`))
 	}))
 	defer server.Close()
 	application := newApp(t)

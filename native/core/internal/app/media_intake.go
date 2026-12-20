@@ -921,7 +921,10 @@ func (a *App) intakeURLHandler(w http.ResponseWriter, r *http.Request) {
 	loc := locs[0]
 	storefront := ""
 	if loc.Platform == "applemusic" {
-		storefront = appleMusicStorefrontFromURL(rawURL)
+		storefront = loc.Storefront
+		if strings.TrimSpace(storefront) == "" {
+			storefront = appleMusicStorefrontFromURL(rawURL)
+		}
 	}
 	remote, err := a.fetchRemotePlaylistWithStorefront(ctx, loc.Platform, loc.PlaylistID, storefront, a.playlistBase(loc.Platform), true)
 	if err != nil {
@@ -937,11 +940,16 @@ func (a *App) intakeURLHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Subscribe {
 		hours := clampedIntervalHours(body.IntervalHours, 6)
+		remoteStorefront := ""
+		if loc.Platform == "applemusic" {
+			remoteStorefront = normalizeAppleMusicStorefront(firstNonEmpty(remote.Storefront, storefront))
+		}
 		sub := playlistSubscription{
 			PlaylistID:      playlistID,
 			Name:            name,
 			Platform:        loc.Platform,
 			RemoteID:        loc.PlaylistID,
+			Storefront:      remoteStorefront,
 			IntervalHours:   hours,
 			IncludeExisting: true,
 			NextCheck:       time.Now().UTC().Format(time.RFC3339),

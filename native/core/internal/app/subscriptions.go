@@ -44,6 +44,7 @@ type playlistSubscription struct {
 	AlbumRetry      map[string]string `json:"album_completion_retry,omitempty"`
 	Platform        string            `json:"platform,omitempty"`
 	RemoteID        string            `json:"remote_id,omitempty"`
+	Storefront      string            `json:"storefront,omitempty"`
 	LastChecked     string            `json:"last_checked,omitempty"`
 	NextCheck       string            `json:"next_check,omitempty"`
 	LastResult      string            `json:"last_result,omitempty"`
@@ -128,6 +129,7 @@ func (a *App) saveSubscription(w http.ResponseWriter, r *http.Request) {
 		IncludeExisting bool   `json:"include_existing"`
 		Platform        string `json:"platform"`
 		RemoteID        string `json:"remote_id"`
+		Storefront      string `json:"storefront"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
@@ -179,6 +181,12 @@ func (a *App) saveSubscription(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "只订阅已接入的公开歌单"})
 		return
 	}
+	storefront := strings.TrimSpace(body.Storefront)
+	if body.Platform == "applemusic" {
+		storefront = normalizeAppleMusicStorefront(storefront)
+	} else if body.Platform != "" {
+		storefront = ""
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	rows, err := a.loadSubscriptions()
@@ -191,7 +199,7 @@ func (a *App) saveSubscription(w http.ResponseWriter, r *http.Request) {
 	row := playlistSubscription{
 		PlaylistID: body.PlaylistID, ArtistID: artistID, Name: name, IntervalHours: body.IntervalHours,
 		IncludeExisting: body.IncludeExisting, NextCheck: next, LastResult: "已订阅，尚未检查",
-		Platform: body.Platform, RemoteID: body.RemoteID,
+		Platform: body.Platform, RemoteID: body.RemoteID, Storefront: storefront,
 	}
 	if name == "" {
 		row.Name = body.PlaylistID
@@ -208,6 +216,11 @@ func (a *App) saveSubscription(w http.ResponseWriter, r *http.Request) {
 			if body.Platform == "" {
 				row.Platform = rows[i].Platform
 				row.RemoteID = rows[i].RemoteID
+				if row.Platform == "applemusic" && strings.TrimSpace(body.Storefront) != "" {
+					row.Storefront = normalizeAppleMusicStorefront(body.Storefront)
+				} else {
+					row.Storefront = rows[i].Storefront
+				}
 			}
 			rows[i] = row
 			replaced = true
@@ -382,7 +395,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 		if row.ArtistID != "" {
 			remote, remoteErr = a.fetchNeteaseSubscriptionArtist(ctx, row.ArtistID)
 		} else {
-			remote, remoteErr = a.fetchRemotePlaylist(ctx, row.Platform, row.RemoteID, a.playlistBase(row.Platform))
+			remote, remoteErr = a.fetchRemotePlaylistWithStorefront(ctx, row.Platform, row.RemoteID, row.Storefront, a.playlistBase(row.Platform), true)
 		}
 		if remoteErr != nil {
 			row.LastResult = "远端刷新失败，稍后重试：" + candidateFailureMessage("", remoteErr)
@@ -988,6 +1001,7 @@ func (a *App) updateStoredSubscription(row playlistSubscription) error {
 				merged.Paused = latest.Paused
 				merged.Platform = latest.Platform
 				merged.RemoteID = latest.RemoteID
+				merged.Storefront = latest.Storefront
 				merged.ArtistID = latest.ArtistID
 				rows[i] = merged
 				return rows, nil

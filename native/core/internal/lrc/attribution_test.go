@@ -1,0 +1,148 @@
+package lrc
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestAppendAttributionEmptyAndWhitespaceUnchanged(t *testing.T) {
+	for _, input := range []string{"", "   ", "\n\r\n \t"} {
+		if got := AppendMusicOpsLyricsAttribution(input); got != input {
+			t.Fatalf("AppendMusicOpsLyricsAttribution(%q)=%q", input, got)
+		}
+	}
+}
+
+func TestAppendAttributionPlainTextInput(t *testing.T) {
+	got := AppendMusicOpsLyricsAttribution("第一行\n第二行")
+	if got != "第一行\n第二行\n来自:MusicOps" {
+		t.Fatalf("plain text got %q", got)
+	}
+}
+
+func TestAppendAttributionTimedLRCAdvancesOneSecond(t *testing.T) {
+	input := "[ti:Song]\n[00:10.00]第一句\n[04:12.34]最后一句"
+	got := AppendMusicOpsLyricsAttribution(input)
+	if got != input+"\n[04:13.34]来自:MusicOps" {
+		t.Fatalf("timed LRC got %q", got)
+	}
+	parsed, err := Parse(got)
+	if err != nil {
+		t.Fatalf("attributed LRC no longer parses: %v", err)
+	}
+	if parsed.Meta["ti"] != "Song" {
+		t.Fatalf("metadata header lost: %v", parsed.Meta)
+	}
+	if last := parsed.Lines[len(parsed.Lines)-1]; last.TimeMS != 253340 || last.Text != AttributionText {
+		t.Fatalf("signature line = %+v", last)
+	}
+}
+
+func TestAppendAttributionTimedLRCCarriesMinuteBoundary(t *testing.T) {
+	got := AppendMusicOpsLyricsAttribution("[03:59.50]末句")
+	if got != "[03:59.50]末句\n[04:00.50]来自:MusicOps" {
+		t.Fatalf("minute rollover got %q", got)
+	}
+}
+
+func TestAppendAttributionFallsBackWithoutTimelineOrAtCeiling(t *testing.T) {
+	if got := AppendMusicOpsLyricsAttribution("纯文本歌词"); got != "纯文本歌词\n来自:MusicOps" {
+		t.Fatalf("plain fallback got %q", got)
+	}
+	if got := AppendMusicOpsLyricsAttribution("[99:58.20]尾声"); got != "[99:58.20]尾声\n来自:MusicOps" {
+		t.Fatalf("ceiling fallback got %q", got)
+	}
+	// Just under the ceiling still gets a timestamp.
+	if got := AppendMusicOpsLyricsAttribution("[99:57.00]尾声"); got != "[99:57.00]尾声\n[99:58.00]来自:MusicOps" {
+		t.Fatalf("near-ceiling stamp got %q", got)
+	}
+}
+
+func TestAppendAttributionIsIdempotent(t *testing.T) {
+	once := AppendMusicOpsLyricsAttribution("[00:01.00]开始")
+	twice := AppendMusicOpsLyricsAttribution(once)
+	if twice != once {
+		t.Fatalf("second append changed the document: %q -> %q", once, twice)
+	}
+	alreadyPlain := "第一段\n来自:MusicOps"
+	if got := AppendMusicOpsLyricsAttribution(alreadyPlain); got != alreadyPlain {
+		t.Fatalf("plain signature duplicated: %q", got)
+	}
+	alreadyStamped := "[04:13.34]来自:MusicOps\n[04:14.00]补一句"
+	if got := AppendMusicOpsLyricsAttribution(alreadyStamped); got != alreadyStamped {
+		t.Fatalf("mid-document signature duplicated: %q", got)
+	}
+}
+
+func TestAppendAttributionKeepsBilingualAndMultiTimestampLines(t *testing.T) {
+	input := "[ar:Artist][00:05.00][00:12.00]Hello / 你好\n[00:20.00]World / 世界"
+	got := AppendMusicOpsLyricsAttribution(input)
+	if got != input+"\n[00:21.00]来自:MusicOps" {
+		t.Fatalf("bilingual got %q", got)
+	}
+	if !ContainsAttribution(got) || ContainsAttribution(input) {
+		t.Fatalf("detection wrong: before=%v after=%v", ContainsAttribution(input), ContainsAttribution(got))
+	}
+	parsed, err := Parse(got)
+	if err != nil {
+		t.Fatalf("parse failed: %v", err)
+	}
+	if len(parsed.Lines) != 4 {
+		t.Fatalf("multi-timestamp line lost: %+v", parsed.Lines)
+	}
+}
+
+func TestAppendAttributionPreservesCarriageReturnsAndOffset(t *testing.T) {
+	input := "[offset:+500]\r\n[01:00.00]一句"
+	got := AppendMusicOpsLyricsAttribution(input)
+	if got != input+"\r\n[01:01.00]来自:MusicOps" {
+		t.Fatalf("CRLF document got %q", got)
+	}
+	parsed, err := Parse(got)
+	if err != nil {
+		t.Fatalf("parse failed: %v", err)
+	}
+	if parsed.OffsetMS != 500 {
+		t.Fatalf("offset lost: %d", parsed.OffsetMS)
+	}
+}
+
+func TestLastTimestampMSIgnoresTagsAndInvalidBrackets(t *testing.T) {
+	if _, ok := LastTimestampMS("[ti:x]\nplain"); ok {
+		t.Fatal("plain text reported a timestamp")
+	}
+	if ms, ok := LastTimestampMS("[ti:x]\n[00:10.00]a\n[bogus]\n[02:03.456]b"); !ok || ms != 123456 {
+		t.Fatalf("ms=%d ok=%v", ms, ok)
+	}
+}
+
+func TestFormatRoundTripWithAttribution(t *testing.T) {
+	attributed := AppendMusicOpsLyricsAttribution("[00:01.00]一句\n[00:02.00]二句")
+	parsed, err := Parse(attributed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	formatted := parsed.Format()
+	if !strings.Contains(formatted, "[00:03.00] "+AttributionText) {
+		t.Fatalf("round-trip lost the signature: %q", formatted)
+	}
+}
+
+func TestTrimAttributionHandlesPlainAndStampedForms(t *testing.T) {
+	timed := "[00:01.00]一句\n[00:02.00]二句"
+	if got := TrimAttribution(timed + "\n[00:03.00]来自:MusicOps"); got != timed {
+		t.Fatalf("stamped trim got %q", got)
+	}
+	plain := "第一行\n第二行"
+	if got := TrimAttribution(plain + "\n来自:MusicOps"); got != plain {
+		t.Fatalf("plain trim got %q", got)
+	}
+	if got := TrimAttribution(timed); got != timed {
+		t.Fatalf("document without attribution changed: %q", got)
+	}
+	// 署名只认整行，歌词正文里出现“来自:MusicOps”不受影响。
+	body := "歌词里提到 来自:MusicOps 的写法\n结尾"
+	if got := TrimAttribution(body); got != body {
+		t.Fatalf("mid-line mention was trimmed: %q", got)
+	}
+}

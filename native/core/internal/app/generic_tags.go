@@ -199,6 +199,14 @@ func genericMissingFields(info genericAudioInfo) map[string]bool {
 	if strings.TrimSpace(info.Disc) == "" {
 		out["DISCNUMBER"] = true
 	}
+	// 目录身份、次级分类与简介同属刮削补全范围：缺失时由后台自动维护
+	// 一并补齐（这些键在 desiredTags 里只有目录确认后才存在）。
+	for _, key := range []string{"STYLE", "DESCRIPTION", "ARTISTDESCRIPTION",
+		"MUSICBRAINZ_RELEASEID", "MUSICBRAINZ_RELEASEGROUPID", "MUSICBRAINZ_TRACKID", "MUSICBRAINZ_ARTISTID"} {
+		if strings.TrimSpace(info.Tags[strings.ToLower(key)]) == "" {
+			out[key] = true
+		}
+	}
 	return out
 }
 

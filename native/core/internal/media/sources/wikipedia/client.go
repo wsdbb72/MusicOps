@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/media/sources"
 )
@@ -32,23 +33,21 @@ func New(opts Options) *Client {
 
 func (c *Client) StartCacheCleanup(ctx context.Context) { c.zh.StartCacheCleanup(ctx) }
 
-func (c *Client) ArtistBio(ctx context.Context, links sources.ArtistLinks, lang string) (sources.ArtistBio, error) {
-	title, requests := links.WikipediaZH, c.zh
+func (c *Client) requesterFor(lang string) *sources.Requester {
 	switch lang {
 	case "zh":
+		return c.zh
 	case "en":
-		title, requests = links.WikipediaEN, c.en
+		return c.en
 	default:
-		return sources.ArtistBio{}, sources.ErrInvalidQuery
+		return nil
 	}
-	if title == "" {
-		return sources.ArtistBio{}, sources.ErrNotFound
-	}
+}
+
+// pageSummary reads the REST summary of one article title on the given
+// language edition. It is the shared tail of ArtistBio and AlbumBio.
+func (c *Client) pageSummary(ctx context.Context, requests *sources.Requester, lang, base, title string) (sources.ArtistBio, error) {
 	official := "https://" + lang + ".wikipedia.org"
-	base := official
-	if c.baseURL != "" {
-		base = c.baseURL + "/" + lang
-	}
 	address := base + "/api/rest_v1/page/summary/" + url.PathEscape(title)
 	var bio sources.ArtistBio
 	err := requests.GetJSON(ctx, address, func(body []byte) (bool, bool) {
@@ -77,4 +76,91 @@ func (c *Client) ArtistBio(ctx context.Context, links sources.ArtistLinks, lang 
 		err = sources.ErrNotFound
 	}
 	return bio, err
+}
+
+func (c *Client) ArtistBio(ctx context.Context, links sources.ArtistLinks, lang string) (sources.ArtistBio, error) {
+	title := links.WikipediaZH
+	switch lang {
+	case "zh":
+	case "en":
+		title = links.WikipediaEN
+	default:
+		return sources.ArtistBio{}, sources.ErrInvalidQuery
+	}
+	requests := c.requesterFor(lang)
+	if title == "" || requests == nil {
+		return sources.ArtistBio{}, sources.ErrNotFound
+	}
+	base := "https://" + lang + ".wikipedia.org"
+	if c.baseURL != "" {
+		base = c.baseURL + "/" + lang
+	}
+	return c.pageSummary(ctx, requests, lang, base, title)
+}
+
+// AlbumBio fetches a plain-text introduction for an album article: it
+// searches the language edition for the album (+ artist) query and accepts
+// the first result whose article title names the album, then reads the
+// standard page summary. A search hit that does not name the album is
+// rejected, so an unrelated article never becomes the release description.
+func (c *Client) AlbumBio(ctx context.Context, album, artist, lang string) (sources.ArtistBio, error) {
+	requests := c.requesterFor(lang)
+	if requests == nil {
+		return sources.ArtistBio{}, sources.ErrInvalidQuery
+	}
+	album = strings.TrimSpace(album)
+	if album == "" {
+		return sources.ArtistBio{}, sources.ErrInvalidQuery
+	}
+	query := album
+	if trimmed := strings.TrimSpace(artist); trimmed != "" {
+		query += " " + trimmed
+	}
+	base := "https://" + lang + ".wikipedia.org"
+	if c.baseURL != "" {
+		base = c.baseURL + "/" + lang
+	}
+	search := base + "/w/api.php?action=query&list=search&format=json&srlimit=5&srsearch=" + url.QueryEscape(query)
+	article := ""
+	err := requests.GetJSON(ctx, search, func(body []byte) (bool, bool) {
+		var response struct {
+			Query struct {
+				Search []struct{ Title string }
+			}
+		}
+		if json.Unmarshal(body, &response) != nil {
+			return false, false
+		}
+		want := compactArticleName(album)
+		if want == "" {
+			return true, true
+		}
+		for _, item := range response.Query.Search {
+			if strings.Contains(compactArticleName(item.Title), want) {
+				article = item.Title
+				break
+			}
+		}
+		// empty=true 表示“这次查询没有可接受的条目”，成功命中返回 empty=false。
+		return article == "", true
+	})
+	if err != nil {
+		return sources.ArtistBio{}, err
+	}
+	if article == "" {
+		return sources.ArtistBio{}, sources.ErrNotFound
+	}
+	return c.pageSummary(ctx, requests, lang, base, article)
+}
+
+// compactArticleName keeps letters and digits only, so punctuation, fullwidth
+// forms and whitespace do not decide the article-title match.
+func compactArticleName(value string) string {
+	var builder strings.Builder
+	for _, r := range value {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			builder.WriteRune(unicode.ToLower(r))
+		}
+	}
+	return builder.String()
 }

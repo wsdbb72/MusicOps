@@ -239,6 +239,12 @@ func TestScrapeBatchLyricsOnlySkipsAudioBackup(t *testing.T) {
 	apiPath, full := writeScrapeFLAC(t, application, "scrape-lyrics-only.flac", 240.25, flactags.Tags{
 		Title: "Opening", Artists: []string{"Some Artist"}, Album: "First Album", AlbumArtist: "Some Artist",
 		TrackNumber: 1, Date: "2019-01-02", Genre: "Ambient", Lyrics: "[00:01.00] user embedded lyric",
+		// 目录身份标签已写入：这样本次刮削就是纯歌词补全，才符合
+		// “不触碰音频字节”的断言。
+		Raw: map[string][]string{
+			"MUSICBRAINZ_RELEASEID":      {"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"},
+			"MUSICBRAINZ_RELEASEGROUPID": {"bbbbbbbb-cccc-dddd-eeee-ffffffffffff"},
+		},
 	})
 	var backups atomic.Int32
 	previous := backupFileHook

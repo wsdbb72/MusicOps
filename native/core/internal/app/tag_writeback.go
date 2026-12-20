@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
+	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 	"github.com/wsdbb72/MusicOps/native/core/internal/media/curation/fillverify"
 	"github.com/wsdbb72/MusicOps/native/core/internal/tagwriteback"
 )
@@ -336,6 +337,10 @@ func (body tagWritebackRequestBody) inputs() ([]tagwriteback.ChangeInput, error)
 		updates, err := parseTagUpdates(rawTags)
 		if err != nil {
 			return nil, err
+		}
+		// MusicOps 写回的歌词统一带署名；幂等，已带署名的提案原样保留。
+		if lyrics, ok := updates["LYRICS"]; ok && len(lyrics) > 0 {
+			updates["LYRICS"] = []string{lrc.AppendMusicOpsLyricsAttribution(strings.Join(lyrics, "\n"))}
 		}
 		quote := item.Quote
 		if quote == "" {

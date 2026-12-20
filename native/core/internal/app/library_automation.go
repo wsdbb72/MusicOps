@@ -2190,6 +2190,14 @@ func (a *App) runAutomatedGenericScrapeDir(ctx context.Context, dir string, path
 			}
 			desired := desiredTags(lookup.MusicBrainz, track)
 			missing := genericMissingFields(info)
+			if missing["DESCRIPTION"] || missing["ARTISTDESCRIPTION"] {
+				// 专辑/歌手简介按组拉取一次（请求端有缓存与限速），只补缺失字段。
+				for key, values := range a.scrapeDescriptionTags(ctx, artist, album, lookup.MusicBrainz.ArtistIDs) {
+					if missing[key] {
+						desired[key] = values
+					}
+				}
+			}
 			updates := map[string][]string{}
 			for field, value := range desired {
 				if missing[field] {

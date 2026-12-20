@@ -1503,7 +1503,11 @@ func (a *App) fillMissingTagsTransaction(group *duplicateGroup) ([]string, func(
 			continue
 		}
 		for value := range values {
-			updates[field] = []string{value}
+			text := value
+			if field == "LYRICS" {
+				text = lrc.AppendMusicOpsLyricsAttribution(value)
+			}
+			updates[field] = []string{text}
 			filled = append(filled, strings.ToLower(field))
 		}
 	}

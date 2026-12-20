@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 	"golang.org/x/text/width"
 )
 
@@ -148,6 +149,15 @@ func valueInText(text, value, field string) bool {
 	value = strings.TrimSpace(value)
 	if value == "" || strings.TrimSpace(text) == "" {
 		return false
+	}
+	// MusicOps 给每份歌词末尾追加统一署名。署名不是刮削内容，逐字校验时
+	// 先剥掉再比较，避免合法的署名歌词被判成“候选值不在原文中”。
+	if normalizeField(field) == "lyrics" {
+		value = strings.TrimSpace(lrc.TrimAttribution(value))
+		text = strings.TrimSpace(lrc.TrimAttribution(text))
+		if value == "" {
+			return false
+		}
 	}
 	if strings.Contains(normalizeText(text), normalizeText(value)) {
 		return true

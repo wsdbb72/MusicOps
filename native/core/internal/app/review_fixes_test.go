@@ -66,7 +66,7 @@ func TestReviewFix_ScrapeBatchPreservesTagAndSidecarIndependently(t *testing.T) 
 		t.Fatalf("user sidecar was overwritten: %q err=%v", gotSidecar, err)
 	}
 	tags2 := readTags(t, full2)
-	if got := firstTagValue(tags2.Raw, "LYRICS"); got != "[00:02.00] catalog lyrics" {
+	if got := firstTagValue(tags2.Raw, "LYRICS"); got != "[00:02.00] catalog lyrics\n[00:03.00]来自:MusicOps" {
 		t.Fatalf("missing embedded lyrics tag was not filled: %q", got)
 	}
 }

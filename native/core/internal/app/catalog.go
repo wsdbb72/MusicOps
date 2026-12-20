@@ -98,10 +98,15 @@ type catalogReleaseView struct {
 	// releases only tag the release group, so the lookup falls back to it.
 	// An empty list is a real answer: the catalogue has no genre for this
 	// release, and no genre must be invented.
-	Genres     []string              `json:"genres,omitempty"`
-	Tracks     []catalogReleaseTrack `json:"tracks,omitempty"`
-	TrackCount int                   `json:"track_count"`
-	Score      int                   `json:"score"`
+	Genres []string `json:"genres,omitempty"`
+	// MusicBrainz identities persisted into tags by the metadata
+	// completion so the library keeps the confirmed online release
+	// identity (release / release-group / artist MBIDs).
+	ReleaseGroupID string `json:"release_group_id,omitempty"`
+	ArtistIDs      []string
+	Tracks         []catalogReleaseTrack `json:"tracks,omitempty"`
+	TrackCount     int                   `json:"track_count"`
+	Score          int                   `json:"score"`
 }
 
 // catalogReleaseTrack is the disc/track position and title of one catalogue
@@ -113,6 +118,9 @@ type catalogReleaseTrack struct {
 	Title    string   `json:"title"`
 	Artists  []string `json:"artists"`
 	Duration float64  `json:"duration,omitempty"`
+	// RecordingMBID is the MusicBrainz recording identity of this track,
+	// written into MUSICBRAINZ_TRACKID by the completion.
+	RecordingMBID string `json:"recording_mbid,omitempty"`
 }
 
 type catalogTrackResult struct {
@@ -266,11 +274,13 @@ func identifyCatalogLookup(ctx context.Context, client *musicbrainz.Client, engi
 			ReleaseID: "mbid:" + detail.MBID, Title: detail.Title, Date: detail.Date,
 			Artists: detail.Artists, AlbumArtist: primaryAlbumArtistValue(detail.Artists...),
 			Genres: detail.Genres, TrackCount: len(detail.Tracks),
+			ReleaseGroupID: detail.ReleaseGroupID, ArtistIDs: detail.ArtistIDs,
 		}
 		for _, track := range detail.Tracks {
 			view.Tracks = append(view.Tracks, catalogReleaseTrack{
 				Disc: track.Disc, Position: track.Position, Title: track.Title,
 				Artists: track.Artists, Duration: track.DurationSec,
+				RecordingMBID: track.RecordingMBID,
 			})
 		}
 		resp.MusicBrainz = view

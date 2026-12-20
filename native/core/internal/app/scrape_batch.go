@@ -21,6 +21,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
 	"github.com/wsdbb72/MusicOps/native/core/internal/ioprio"
+	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 	"github.com/wsdbb72/MusicOps/native/core/internal/musicbrainz"
 )
 
@@ -405,7 +406,14 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 				result.Status, result.Code, result.Note = "failed", "TRACK_NOT_FOUND", "目录里没有找到对应曲目"
 				continue
 			}
-			updates, completion := planTagWrite(entry.tags, desiredTags(view, track), body.Overwrite)
+			desired := desiredTags(view, track)
+			// 尽力而为地补齐专辑/歌手简介：已有的字段照常走“保留/覆盖”决策。
+			for key, values := range a.scrapeDescriptionTags(r.Context(), group.artist, group.album, view.ArtistIDs) {
+				if _, exists := desired[key]; !exists {
+					desired[key] = values
+				}
+			}
+			updates, completion := planTagWrite(entry.tags, desired, body.Overwrite)
 			var locked []string
 			updates, locked = a.applyFieldLocks(filepath.Dir(entry.full), updates)
 			result.LockedFields = locked
@@ -468,7 +476,7 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 						wantTag := lyricsTextUsable(fetchedLyrics) && (body.Overwrite || !embeddedLyricsUsable(entry.tags.Raw["LYRICS"]))
 						sidecarText := ""
 						if wantTag {
-							updates["LYRICS"] = []string{fetchedLyrics}
+							updates["LYRICS"] = []string{lrc.AppendMusicOpsLyricsAttribution(fetchedLyrics)}
 							completion.Written = append(completion.Written, "lyrics")
 							lyricsTagWritten = true
 							sidecarText = fetchedLyrics

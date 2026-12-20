@@ -43,12 +43,16 @@ type DetailTrack struct {
 // has at least one track and every track has a title and a positive length;
 // anything less means the tracklist cannot be trusted as complete.
 type ReleaseDetail struct {
-	MBID           string
-	Title          string
-	Date           string
-	Country        string
-	Status         string
-	Artists        []string
+	MBID    string
+	Title   string
+	Date    string
+	Country string
+	Status  string
+	Artists []string
+	// ArtistIDs carries the MusicBrainz artist MBIDs of Artists, in the
+	// same order when the credit provides them; a missing id is skipped,
+	// so the two lists can differ in length.
+	ArtistIDs      []string
 	ReleaseGroupID string
 	// Genres are the release-level genre names, most-voted first. They are
 	// only what the service returned: an empty list means "not tagged on
@@ -196,13 +200,14 @@ func (c *Client) GetReleaseContext(ctx context.Context, mbid string) (ReleaseDet
 		return ReleaseDetail{}, &ParseError{Message: "detail response has no title"}
 	}
 	detail := ReleaseDetail{
-		MBID:    normalised,
-		Title:   payload.Title,
-		Date:    payload.Date,
-		Country: payload.Country,
-		Status:  payload.Status,
-		Artists: parseArtistCredit(payload.ArtistCredit),
-		Genres:  genreNames(payload.Genres),
+		MBID:      normalised,
+		Title:     payload.Title,
+		Date:      payload.Date,
+		Country:   payload.Country,
+		Status:    payload.Status,
+		Artists:   parseArtistCredit(payload.ArtistCredit),
+		ArtistIDs: artistIDsFromCredit(payload.ArtistCredit),
+		Genres:    genreNames(payload.Genres),
 	}
 	if payload.ReleaseGroup != nil {
 		detail.ReleaseGroupID, _ = normalizeMBID(payload.ReleaseGroup.ID)

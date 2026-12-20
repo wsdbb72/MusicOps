@@ -25,6 +25,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
+	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 	"github.com/wsdbb72/MusicOps/native/core/internal/musicbrainz"
 	"github.com/wsdbb72/MusicOps/native/core/internal/qbittorrent"
 	"github.com/wsdbb72/MusicOps/native/core/internal/textnorm"
@@ -566,7 +567,14 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "written": false, "note": "目录确认了发行，但没有找到对应曲目；标签和文件都没有改。"})
 		return
 	}
-	updates, completion := planTagWrite(current, desiredTags(view, track), body.Overwrite)
+	desired := desiredTags(view, track)
+	// 尽力而为地补齐专辑/歌手简介：已有的字段照常走“保留/覆盖”决策。
+	for key, values := range a.scrapeDescriptionTags(r.Context(), artist, album, view.ArtistIDs) {
+		if _, exists := desired[key]; !exists {
+			desired[key] = values
+		}
+	}
+	updates, completion := planTagWrite(current, desired, body.Overwrite)
 	lyrics, cover, err := a.fetchArtworkContext(r.Context(), body.LyricsBaseURL, body.CoverBaseURL, artist, album, title)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "ARTWORK_UNAVAILABLE", "written": false, "note": "歌词或封面没有读到，文件没有改。"})
@@ -591,7 +599,7 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 	if lyricsTextUsable(lyrics) && !lyricsFieldLocked {
 		if body.Overwrite || !embeddedLyricsUsable(current.Raw["LYRICS"]) {
 			wantLyricsTag = true
-			updates["LYRICS"] = []string{lyrics}
+			updates["LYRICS"] = []string{lrc.AppendMusicOpsLyricsAttribution(lyrics)}
 			completion.Written = append(completion.Written, "lyrics")
 		} else {
 			completion.Kept = append(completion.Kept, tagConflict{Field: "lyrics", Current: "已有歌词", Catalog: "目录歌词"})
@@ -891,8 +899,25 @@ func desiredTags(view *catalogReleaseView, track catalogReleaseTrack) map[string
 	}
 	if len(view.Genres) > 0 {
 		// One classification tag: the most-voted genre. The full list is
-		// still reported in the response so a caller can choose another.
+		// still reported in the response so a caller can choose another,
+		// and the remaining catalogue genres go into STYLE instead of
+		// silently disappearing.
 		desired["GENRE"] = []string{view.Genres[0]}
+		if len(view.Genres) > 1 {
+			desired["STYLE"] = append([]string(nil), view.Genres[1:]...)
+		}
+	}
+	if mbid := strings.TrimPrefix(view.ReleaseID, "mbid:"); mbid != "" {
+		desired["MUSICBRAINZ_RELEASEID"] = []string{mbid}
+	}
+	if view.ReleaseGroupID != "" {
+		desired["MUSICBRAINZ_RELEASEGROUPID"] = []string{view.ReleaseGroupID}
+	}
+	if len(view.ArtistIDs) > 0 {
+		desired["MUSICBRAINZ_ARTISTID"] = append([]string(nil), view.ArtistIDs...)
+	}
+	if track.RecordingMBID != "" {
+		desired["MUSICBRAINZ_TRACKID"] = []string{track.RecordingMBID}
 	}
 	if track.Title != "" {
 		desired["TITLE"] = []string{track.Title}
@@ -1528,6 +1553,9 @@ func (a *App) fetchArtworkContext(ctx context.Context, lyricsBase, coverBase, ar
 	}
 	lyrics = a.cleanFetchedLyrics(ctx, artist, album, title, lyrics)
 	lyrics = a.translateLyricsForScrape(ctx, lyrics, artist, album, title)
+	// 统一署名：这条漏斗是所有歌词抓取的必经之路，后续 sidecar / 内嵌写盘
+	// 再走各自的幂等追加也不会重复。
+	lyrics = lrc.AppendMusicOpsLyricsAttribution(lyrics)
 	return lyrics, cover, nil
 }
 

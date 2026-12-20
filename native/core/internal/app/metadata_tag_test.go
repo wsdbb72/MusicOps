@@ -249,6 +249,15 @@ func TestCompleteMetadataReportsNoWriteWhenTagsAlreadyMatch(t *testing.T) {
 	apiPath, full := writeTaggedFLAC(t, application, "already.flac", flactags.Tags{
 		Title: "Opening", Artists: []string{"Some Artist"}, Album: "First Album", AlbumArtist: "Some Artist",
 		TrackNumber: 1, Date: "2019-01-02", Genre: "Ambient",
+		// The catalogue identity the completion also carries: with these
+		// seeded the file already matches every scraped field, including
+		// the MusicBrainz MBIDs and the remaining STYLE classification.
+		Raw: map[string][]string{
+			"MUSICBRAINZ_RELEASEID":      {"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"},
+			"MUSICBRAINZ_RELEASEGROUPID": {"bbbbbbbb-cccc-dddd-eeee-ffffffffffff"},
+			"MUSICBRAINZ_TRACKID":        {"22222222-3333-4444-5555-666666666666"},
+			"STYLE":                      {"Electronic"},
+		},
 	})
 	before, err := os.ReadFile(full)
 	if err != nil {

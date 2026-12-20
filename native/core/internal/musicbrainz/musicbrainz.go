@@ -381,6 +381,7 @@ func buildQuery(artist, album, title string) (string, error) {
 type artistCreditEntry struct {
 	Name   string `json:"name"`
 	Artist *struct {
+		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"artist"`
 }
@@ -390,14 +391,22 @@ type artistCreditEntry struct {
 // join phrases and are skipped, and each object contributes its name, or
 // its nested artist name when the object has none.
 func parseArtistCredit(raw json.RawMessage) []string {
+	names, _ := parseArtistCreditEntries(raw)
+	return names
+}
+
+// parseArtistCreditEntries returns the deduplicated artist names plus the
+// artist MBIDs that the credit objects carry (MusicBrainz artist-credit
+// items embed {"artist": {"id": ..., "name": ...}}).
+func parseArtistCreditEntries(raw json.RawMessage) ([]string, []string) {
 	if len(raw) == 0 {
-		return nil
+		return nil, nil
 	}
 	var items []json.RawMessage
 	if err := json.Unmarshal(raw, &items); err != nil {
-		return nil
+		return nil, nil
 	}
-	var artists []string
+	var artists, ids []string
 	seen := make(map[string]bool)
 	for _, item := range items {
 		trimmed := strings.TrimSpace(string(item))
@@ -417,6 +426,18 @@ func parseArtistCredit(raw json.RawMessage) []string {
 		}
 		seen[name] = true
 		artists = append(artists, name)
+		if entry.Artist != nil {
+			if id, err := normalizeMBID(entry.Artist.ID); err == nil {
+				ids = append(ids, id)
+			}
+		}
 	}
-	return artists
+	return artists, ids
+}
+
+// artistIDsFromCredit extracts only the artist MBIDs of an artist-credit
+// array, in credit order.
+func artistIDsFromCredit(raw json.RawMessage) []string {
+	_, ids := parseArtistCreditEntries(raw)
+	return ids
 }

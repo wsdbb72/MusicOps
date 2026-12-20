@@ -756,7 +756,7 @@ func (a *App) saveLibraryLyrics(w http.ResponseWriter, r *http.Request) {
 	// Normalize like Python player_lrc: fold the offset into the
 	// timestamps and drop it, so players see one timeline.
 	normalized := &lrc.Lyrics{Lines: parsed.ShiftedLines(), Meta: parsed.Meta}
-	text := normalized.Format()
+	text := lrc.AppendMusicOpsLyricsAttribution(normalized.Format())
 	if _, err := lrc.Parse(text); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LYRICS_UNAVAILABLE"})
 		return

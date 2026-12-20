@@ -112,7 +112,7 @@ func (a *App) scrapePlaylistIncoming(ctx context.Context, incoming, name, artist
 					result.Artwork = "fetched"
 				}
 				if lyrics == "" && fetchedLyrics != "" {
-					lyrics = fetchedLyrics
+					lyrics = lrc.AppendMusicOpsLyricsAttribution(fetchedLyrics)
 					updates["LYRICS"] = []string{lyrics}
 				}
 				if len(cover) == 0 {
@@ -121,7 +121,7 @@ func (a *App) scrapePlaylistIncoming(ctx context.Context, incoming, name, artist
 			}
 			if lyrics != "" {
 				if translated := a.translateLyricsForScrape(ctx, lyrics, artist, album, title); translated != lyrics {
-					lyrics = translated
+					lyrics = lrc.AppendMusicOpsLyricsAttribution(translated)
 					updates["LYRICS"] = []string{lyrics}
 				}
 			}

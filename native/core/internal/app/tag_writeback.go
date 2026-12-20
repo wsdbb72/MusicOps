@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
+	"github.com/wsdbb72/MusicOps/native/core/internal/media/curation/fillverify"
 	"github.com/wsdbb72/MusicOps/native/core/internal/tagwriteback"
 )
 
@@ -154,6 +156,163 @@ type tagWritebackRequestBody struct {
 	Encoding        string                     `json:"encoding,omitempty"`
 	Changes         []tagWritebackChangeBody   `json:"changes,omitempty"`
 	AllowUnverified bool                       `json:"allow_unverified,omitempty"`
+	StrictVerify    bool                       `json:"strict_verify,omitempty"`
+}
+
+type tagWritebackVerification struct {
+	Path  string `json:"path"`
+	Field string `json:"field"`
+	Tag   string `json:"tag,omitempty"`
+	Value string `json:"value"`
+	fillverify.Result
+}
+
+type tagWritebackLegacySuggestion struct {
+	Path     string `json:"path"`
+	Field    string `json:"field"`
+	Tag      string `json:"tag"`
+	Original string `json:"original"`
+	Encoding string `json:"encoding"`
+	Value    string `json:"value"`
+	Decoded  string `json:"decoded"`
+}
+
+type tagWritebackPreviewChange struct {
+	tagwriteback.Change
+	Verifications     []tagWritebackVerification     `json:"verifications,omitempty"`
+	LegacySuggestions []tagWritebackLegacySuggestion `json:"legacy_suggestions,omitempty"`
+}
+
+func tagWritebackFieldForTag(key string) string {
+	switch strings.ToUpper(strings.TrimSpace(key)) {
+	case "TITLE":
+		return "title"
+	case "ARTIST", "ARTISTS":
+		return "artist"
+	case "ALBUM":
+		return "album"
+	case "ALBUMARTIST", "ALBUMARTISTS":
+		return "album_artist"
+	case "TRACKNUMBER":
+		return "track_number"
+	case "DISCNUMBER":
+		return "disc_number"
+	case "DATE", "YEAR":
+		return "year"
+	case "GENRE":
+		return "genre"
+	case "COMPOSER":
+		return "composer"
+	case "LYRICS":
+		return "lyrics"
+	default:
+		return strings.ToLower(strings.TrimSpace(key))
+	}
+}
+
+// tagWritebackAudit 按写前标签、目标值与路径重新执行 fillverify 校验，并列出
+// before 标签中可无损还原的旧编码乱码候选。
+func tagWritebackAudit(changes []tagwriteback.Change) ([]tagWritebackVerification, []tagWritebackLegacySuggestion) {
+	verifications := make([]tagWritebackVerification, 0)
+	legacy := make([]tagWritebackLegacySuggestion, 0)
+	for _, change := range changes {
+		keys := make([]string, 0, len(change.After))
+		for key := range change.After {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			field := tagWritebackFieldForTag(key)
+			for _, value := range change.After[key] {
+				result := fillverify.VerifyProposal(fillverify.Proposal{
+					Field:        field,
+					Value:        value,
+					Path:         change.Path,
+					Quote:        change.Quote,
+					Source:       change.Source,
+					Encoding:     change.Encoding,
+					OriginalTags: change.Before,
+				})
+				verifications = append(verifications, tagWritebackVerification{
+					Path: change.Path, Field: field, Tag: key, Value: value, Result: result,
+				})
+			}
+		}
+		beforeKeys := make([]string, 0, len(change.Before))
+		for key := range change.Before {
+			beforeKeys = append(beforeKeys, key)
+		}
+		sort.Strings(beforeKeys)
+		for _, key := range beforeKeys {
+			field := tagWritebackFieldForTag(key)
+			for _, value := range change.Before[key] {
+				decoded, encoding, ok := fillverify.DecodeLegacy(value)
+				if !ok {
+					continue
+				}
+				legacy = append(legacy, tagWritebackLegacySuggestion{
+					Path: change.Path, Field: field, Tag: key, Original: value,
+					Encoding: encoding, Value: decoded, Decoded: decoded,
+				})
+			}
+		}
+	}
+	return verifications, legacy
+}
+
+func tagWritebackVerifyFailed(verifications []tagWritebackVerification, changes []tagwriteback.Change) bool {
+	for _, item := range verifications {
+		if !item.OK || !item.Verified || item.NeedsReview {
+			return true
+		}
+	}
+	for _, change := range changes {
+		if change.NeedsReview {
+			return true
+		}
+	}
+	return false
+}
+
+func tagWritebackVerifyWarnings(verifications []tagWritebackVerification, changes []tagwriteback.Change) int {
+	warnings := 0
+	failedPaths := map[string]bool{}
+	for _, item := range verifications {
+		if !item.OK || !item.Verified || item.NeedsReview {
+			warnings++
+			failedPaths[item.Path] = true
+		}
+	}
+	for _, change := range changes {
+		if change.NeedsReview && !failedPaths[change.Path] {
+			warnings++
+		}
+	}
+	return warnings
+}
+
+// filterUncoveredLegacy 只保留未被本次实际写入字段覆盖的旧乱码提示。
+func filterUncoveredLegacy(legacy []tagWritebackLegacySuggestion, changes []tagwriteback.Change) []tagWritebackLegacySuggestion {
+	if len(legacy) == 0 {
+		return legacy
+	}
+	covered := map[string]bool{}
+	for _, change := range changes {
+		if change.Status != tagwriteback.ChangeApplied {
+			continue
+		}
+		for key := range change.After {
+			covered[change.Path+"\x00"+strings.ToUpper(strings.TrimSpace(key))] = true
+		}
+	}
+	out := make([]tagWritebackLegacySuggestion, 0, len(legacy))
+	for _, item := range legacy {
+		if covered[item.Path+"\x00"+strings.ToUpper(strings.TrimSpace(item.Tag))] {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func (body tagWritebackRequestBody) inputs() ([]tagwriteback.ChangeInput, error) {
@@ -241,8 +400,25 @@ func (a *App) tagWritebackPreview(w http.ResponseWriter, r *http.Request) {
 		writeTagWritebackError(w, err)
 		return
 	}
+	verifications, legacy := tagWritebackAudit(result.Changes)
+	previewChanges := make([]tagWritebackPreviewChange, 0, len(result.Changes))
+	for _, change := range result.Changes {
+		item := tagWritebackPreviewChange{Change: change}
+		for _, verification := range verifications {
+			if verification.Path == change.Path {
+				item.Verifications = append(item.Verifications, verification)
+			}
+		}
+		for _, suggestion := range legacy {
+			if suggestion.Path == change.Path {
+				item.LegacySuggestions = append(item.LegacySuggestions, suggestion)
+			}
+		}
+		previewChanges = append(previewChanges, item)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "changes": result.Changes, "ready": result.Ready, "needs_review": result.NeedsReview,
+		"ok": true, "changes": previewChanges, "ready": result.Ready, "needs_review": result.NeedsReview,
+		"verifications": verifications, "legacy_suggestions": legacy,
 	})
 }
 
@@ -263,14 +439,38 @@ func (a *App) tagWritebackApply(w http.ResponseWriter, r *http.Request) {
 		writeTagWritebackError(w, tagwriteback.ErrBackendUnavailable)
 		return
 	}
-	run, err := service.Apply(inputs, body.AllowUnverified)
+	allowUnverified := body.AllowUnverified
+	if body.StrictVerify {
+		allowUnverified = false
+		preview, err := service.Preview(inputs)
+		if err != nil {
+			writeTagWritebackError(w, err)
+			return
+		}
+		verifications, legacy := tagWritebackAudit(preview.Changes)
+		if tagWritebackVerifyFailed(verifications, preview.Changes) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"ok": false, "code": "TAG_WRITEBACK_VERIFICATION_FAILED",
+				"error":              "strict_verify rejected unverified or destructive tag writeback",
+				"verifications":      verifications,
+				"legacy_suggestions": legacy,
+			})
+			return
+		}
+	}
+	run, err := service.Apply(inputs, allowUnverified)
 	if err != nil {
 		writeTagWritebackError(w, err)
 		return
 	}
+	verifications, legacy := tagWritebackAudit(run.Changes)
+	legacy = filterUncoveredLegacy(legacy, run.Changes)
+	verifyWarnings := tagWritebackVerifyWarnings(verifications, run.Changes)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "run_id": run.RunID, "status": run.Status, "run": run,
 		"changes": run.Changes, "summary": run.Summarize(),
+		"verifications": verifications, "legacy_suggestions": legacy,
+		"verify_warnings": verifyWarnings,
 	})
 }
 

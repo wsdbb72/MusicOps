@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -381,6 +382,137 @@ func TestTagWritebackRevertRejectsMalformedJSONAndAllowsEmptyQueryBody(t *testin
 	application.Handler().ServeHTTP(recorder, empty)
 	if recorder.Code != http.StatusNotFound {
 		t.Fatalf("empty query revert status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestTagWritebackPreviewVerificationsAndLegacySuggestions(t *testing.T) {
+	application := newApp(t)
+	rel := "incoming/legacy.flac"
+	writeTagWritebackFLAC(t, application, rel, map[string][]string{
+		"TITLE": {"Íõ·Æ"}, "ARTIST": {"artist"},
+	})
+	code, body := tagWritebackPost(t, application, "/v1/library/tag-writeback/preview", map[string]any{
+		"path": rel, "tags": map[string]any{"title": "王菲"},
+	})
+	if code != http.StatusOK || body["ok"] != true {
+		t.Fatalf("preview code=%d body=%v", code, body)
+	}
+	verifications, _ := body["verifications"].([]any)
+	if len(verifications) == 0 {
+		t.Fatalf("missing verifications: %v", body)
+	}
+	verification := verifications[0].(map[string]any)
+	if verification["field"] != "title" || verification["value"] != "王菲" || verification["ok"] != true {
+		t.Fatalf("unexpected verification: %v", verification)
+	}
+	if verification["quote"] == "" || verification["source"] == "" {
+		t.Fatalf("verification missing quote evidence: %v", verification)
+	}
+	suggestions, _ := body["legacy_suggestions"].([]any)
+	if len(suggestions) == 0 {
+		t.Fatalf("missing legacy suggestions: %v", body)
+	}
+	suggestion := suggestions[0].(map[string]any)
+	if suggestion["field"] != "title" || suggestion["original"] != "Íõ·Æ" ||
+		suggestion["encoding"] == "" || suggestion["value"] == "" || suggestion["decoded"] != suggestion["value"] {
+		t.Fatalf("unexpected legacy suggestion: %v", suggestion)
+	}
+	change := body["changes"].([]any)[0].(map[string]any)
+	if items, _ := change["verifications"].([]any); len(items) == 0 {
+		t.Fatalf("change missing verifications: %v", change)
+	}
+	if items, _ := change["legacy_suggestions"].([]any); len(items) == 0 {
+		t.Fatalf("change missing legacy_suggestions: %v", change)
+	}
+}
+
+func TestTagWritebackStrictVerifyRejectsUnsafeApply(t *testing.T) {
+	application := newApp(t)
+	rel := "incoming/strict.flac"
+	path := writeTagWritebackFLAC(t, application, rel, map[string][]string{"TITLE": {"old song"}})
+
+	code, rejected := tagWritebackPost(t, application, "/v1/library/tag-writeback/apply", map[string]any{
+		"path": rel, "strict_verify": true,
+		"tags": map[string]any{"title": "Brand New"},
+	})
+	if code != http.StatusUnprocessableEntity || rejected["ok"] != false ||
+		rejected["code"] != "TAG_WRITEBACK_VERIFICATION_FAILED" {
+		t.Fatalf("strict apply code=%d body=%v", code, rejected)
+	}
+	verifications, _ := rejected["verifications"].([]any)
+	if len(verifications) == 0 || verifications[0].(map[string]any)["reason"] == "" {
+		t.Fatalf("strict rejection missing verifications: %v", rejected)
+	}
+	if got := readWritebackTags(t, path)["TITLE"]; len(got) != 1 || got[0] != "old song" {
+		t.Fatalf("strict rejection modified file: %v", got)
+	}
+
+	// 默认 strict_verify=false 保持原有兼容行为：不返回 422，未校验项被跳过。
+	code, compatible := tagWritebackPost(t, application, "/v1/library/tag-writeback/apply", map[string]any{
+		"path": rel, "tags": map[string]any{"title": "Brand New"},
+	})
+	if code != http.StatusOK || compatible["ok"] != true {
+		t.Fatalf("default apply code=%d body=%v", code, compatible)
+	}
+	if warnings, _ := compatible["verify_warnings"].(float64); warnings < 1 {
+		t.Fatalf("default apply verify_warnings = %v", compatible["verify_warnings"])
+	}
+	if got := readWritebackTags(t, path)["TITLE"]; len(got) != 1 || got[0] != "old song" {
+		t.Fatalf("default unverified apply modified file: %v", got)
+	}
+
+	// 通过校验的提案在显式 strict_verify=true 下正常写入。
+	code, applied := tagWritebackPost(t, application, "/v1/library/tag-writeback/apply", map[string]any{
+		"path": rel, "quote": "old song", "strict_verify": true,
+		"tags": map[string]any{"title": "Old Song"},
+	})
+	if code != http.StatusOK || applied["status"] != tagwriteback.StatusApplied {
+		t.Fatalf("verified strict apply code=%d body=%v", code, applied)
+	}
+	if warnings, _ := applied["verify_warnings"].(float64); warnings != 0 {
+		t.Fatalf("verified strict apply verify_warnings = %v", applied["verify_warnings"])
+	}
+	if got := readWritebackTags(t, path)["TITLE"]; len(got) != 1 || got[0] != "Old Song" {
+		t.Fatalf("verified strict apply not written: %v", got)
+	}
+}
+
+func TestTagWritebackWebUIPanelExposesEndpointsAndValidJS(t *testing.T) {
+	application := newApp(t)
+	home := getAuth(t, application, "/")
+	if home.Code != http.StatusOK {
+		t.Fatalf("home status=%d", home.Code)
+	}
+	script := getAuth(t, application, "/app.js")
+	if script.Code != http.StatusOK {
+		t.Fatalf("script status=%d", script.Code)
+	}
+	page := home.Body.String()
+	if !strings.Contains(page, `src="/app.js"`) {
+		t.Fatal("home page does not load /app.js")
+	}
+	combined := page + script.Body.String()
+	for _, expected := range []string{
+		"/v1/library/tag-writeback/preview",
+		"/v1/library/tag-writeback/apply",
+		"/v1/library/tag-writeback/runs",
+		"/v1/library/tag-writeback/revert",
+	} {
+		if !strings.Contains(combined, expected) {
+			t.Fatalf("tag writeback web UI missing %s", expected)
+		}
+	}
+	for _, expected := range []string{"标签批量写回与撤销", "twb-strict", "legacy_suggestions", "strict_verify"} {
+		if !strings.Contains(appJS, expected) {
+			t.Fatalf("tag writeback web UI missing %s", expected)
+		}
+	}
+	if node, err := exec.LookPath("node"); err == nil {
+		cmd := exec.Command(node, "--check", "-")
+		cmd.Stdin = strings.NewReader(appJS)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("web UI JavaScript failed syntax check: %v\n%s", err, out)
+		}
 	}
 }
 

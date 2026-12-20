@@ -44,6 +44,8 @@ const appJS = `(function () {
   var libraryRows = [];
   var duplicateRows = [];
   var duplicateScanStatus = null;
+  var twbLegacySuggestions = [];
+  var lastTagWritebackChanges = [];
   var libraryFileOffset = 0;
   var libraryFileTotal = 0;
   var libraryPageFiles = [];
@@ -2557,7 +2559,7 @@ const appJS = `(function () {
         '<div class="action-row compact"><button type="button" id="plan-artist-folders">查看艺人目录</button><button type="button" id="apply-artist-folders" class="primary">一键补全歌手目录</button></div>' +
         '<div class="action-row compact"><button type="button" id="preview-compilations">预览合辑</button><button type="button" id="merge-compilations">合并合辑</button></div><p id="compilation-result" class="meta"></p>' +
         '<label>NCM 路径<input type="text" id="ncm-source" placeholder="库内 .ncm 路径"></label><div class="action-row compact"><button type="button" id="decrypt-ncm">解密 NCM</button></div><p id="library-tools-result" class="meta"></p></article>' +
-        guardCard();
+        guardCard() + tagWritebackCard();
       if (transcodeRows.length) {
         bodyHtml += '<article><h2>转码记录</h2>';
         transcodeRows.forEach(function (receipt) {
@@ -2678,6 +2680,13 @@ const appJS = `(function () {
       if (!dir) { document.getElementById("guard-result").textContent = "先填专辑目录。"; return; }
       saveGuard(dir, [], false);
     });
+    var twbPreview = document.getElementById("twb-preview");
+    if (twbPreview) twbPreview.addEventListener("click", previewTagWriteback);
+    var twbApply = document.getElementById("twb-apply");
+    if (twbApply) twbApply.addEventListener("click", applyTagWriteback);
+    var twbRefresh = document.getElementById("twb-refresh");
+    if (twbRefresh) twbRefresh.addEventListener("click", loadTagWritebackRuns);
+    if (document.getElementById("twb-runs")) loadTagWritebackRuns();
     refreshGuards();
     scheduleLibraryRunRefresh(!!(libraryAutomation && libraryAutomation.running));
   }
@@ -2692,6 +2701,186 @@ const appJS = `(function () {
       '<label><input type="checkbox" id="guard-suppress"> 不参与重复扫描与合并</label>' +
       '<p><button type="button" id="guard-save" class="primary">保存</button> <button type="button" id="guard-clear">清除这张专辑</button></p>' +
       '<p id="guard-result" class="meta"></p><p id="guard-list" class="meta"></p></article>';
+  }
+  function tagWritebackCard() {
+    return '<article id="tag-writeback-panel"><h2>标签批量写回与撤销</h2><p class="meta">预览并校验标签变更，确认后再写入；旧编码乱码会给出还原建议，写入批次可一键撤销。</p>' +
+      '<label>音频路径或变更 JSON<textarea id="twb-source" rows="2" placeholder="库内 .flac 路径，或粘贴 changes JSON 数组"></textarea></label>' +
+      '<div class="option-grid">' +
+      '<label>标题<input type="text" id="twb-field-title" placeholder="不改则留空"></label>' +
+      '<label>艺人<input type="text" id="twb-field-artist" placeholder="不改则留空"></label>' +
+      '<label>专辑<input type="text" id="twb-field-album" placeholder="不改则留空"></label>' +
+      '<label>专辑艺人<input type="text" id="twb-field-albumartist" placeholder="不改则留空"></label>' +
+      '<label>日期<input type="text" id="twb-field-date" placeholder="不改则留空"></label>' +
+      '<label>分类<input type="text" id="twb-field-genre" placeholder="不改则留空"></label>' +
+      '<label>音轨号<input type="text" id="twb-field-tracknumber" placeholder="不改则留空"></label>' +
+      '<label>作曲<input type="text" id="twb-field-composer" placeholder="不改则留空"></label>' +
+      '</div>' +
+      '<label>引文依据（可选）<input type="text" id="twb-quote" placeholder="标签或文件名中的原文"></label>' +
+      '<label><input type="checkbox" id="twb-strict" checked> 严格校验（拦截高风险覆盖，strict_verify）</label>' +
+      '<div class="action-row compact"><button type="button" id="twb-preview">预览与校验</button><button type="button" id="twb-apply" class="primary">执行写回</button><button type="button" id="twb-refresh">刷新批次</button></div>' +
+      '<p id="twb-result" class="meta" aria-live="polite"></p><div id="twb-preview-result" class="meta"></div><div id="twb-runs"></div></article>';
+  }
+  function twbTagValue(value) {
+    if (Array.isArray(value)) return value.join(" / ");
+    return String(value == null ? "" : value);
+  }
+  function tagWritebackRequest(strict) {
+    var sourceBox = document.getElementById("twb-source");
+    var source = sourceBox ? (sourceBox.value || "").trim() : "";
+    var quoteBox = document.getElementById("twb-quote");
+    var quote = quoteBox ? (quoteBox.value || "").trim() : "";
+    var payload = {};
+    if (source.charAt(0) === "[" || source.charAt(0) === "{") {
+      var parsed = JSON.parse(source);
+      if (Array.isArray(parsed)) {
+        payload.changes = parsed;
+      } else if (parsed && typeof parsed === "object") {
+        payload = Object.assign({}, parsed);
+      } else {
+        throw new Error("变更 JSON 必须是数组或对象。");
+      }
+    } else {
+      if (!source) throw new Error("先填写库内音频路径或变更 JSON。");
+      var tags = {};
+      ["title", "artist", "album", "albumartist", "date", "genre", "tracknumber", "composer"].forEach(function (field) {
+        var input = document.getElementById("twb-field-" + field);
+        var value = input ? (input.value || "").trim() : "";
+        if (value) tags[field] = value;
+      });
+      if (!Object.keys(tags).length) throw new Error("至少填写一个目标标签字段。");
+      payload.path = source;
+      payload.tags = tags;
+      if (quote) payload.quote = quote;
+    }
+    payload.strict_verify = !!strict;
+    return payload;
+  }
+  function renderTagWritebackPreview(body) {
+    var host = document.getElementById("twb-preview-result");
+    if (!host) return;
+    var changes = Array.isArray(body.changes) ? body.changes : [];
+    if (Array.isArray(body.changes)) lastTagWritebackChanges = changes.slice();
+    var verifications = Array.isArray(body.verifications) ? body.verifications : [];
+    var suggestions = Array.isArray(body.legacy_suggestions) ? body.legacy_suggestions : [];
+    twbLegacySuggestions = suggestions.slice();
+    var html = '<p class="meta">可写回 ' + escapeText(body.ready || 0) + ' 条 · 需复核 ' + escapeText(body.needs_review || 0) + ' 条</p>';
+    if (!changes.length) html += '<p class="meta">没有预览变更。</p>';
+    changes.forEach(function (change) {
+      html += '<div class="twb-change"><p class="meta"><strong>' + escapeText(change.path || "") + '</strong> · ' + escapeText(change.status || "") + (change.reason ? ' · ' + escapeText(change.reason) : '') + '</p>';
+      var before = change.before || {};
+      var after = change.after || {};
+      Object.keys(after).sort().forEach(function (key) {
+        html += '<p class="meta">' + escapeText(key) + '：' + escapeText(twbTagValue(before[key]) || "（空）") + ' → ' + escapeText(twbTagValue(after[key]) || "（删除）") + '</p>';
+      });
+      html += '</div>';
+    });
+    if (verifications.length) {
+      html += '<h3>校验结果</h3>';
+      verifications.forEach(function (item) {
+        var ok = !!(item.ok && item.verified && !item.needs_review);
+        html += '<p class="meta">' + (ok ? '通过' : '需复核') + ' · ' + escapeText(item.path || "") + ' · ' + escapeText(item.field || item.tag || "") + ' = ' + escapeText(item.value || "") +
+          (item.reason ? ' · ' + escapeText(item.reason) : '') + (item.quote ? ' · 依据：' + escapeText(item.quote) : '') + '</p>';
+      });
+    }
+    if (suggestions.length) {
+      html += '<h3>疑似旧编码乱码</h3>';
+      suggestions.forEach(function (item, index) {
+        html += '<p class="meta">' + escapeText(item.field || item.tag || "") + ' 原值 ' + escapeText(item.original || "") + ' → 候选 ' + escapeText(item.encoding || "") + '：' + escapeText(item.value || item.decoded || "") +
+          ' <button type="button" data-twb-suggestion="' + index + '">填入</button></p>';
+      });
+    }
+    host.innerHTML = html;
+    host.querySelectorAll("[data-twb-suggestion]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        var item = twbLegacySuggestions[parseInt(button.getAttribute("data-twb-suggestion"), 10)];
+        if (!item) return;
+        var field = item.field || "";
+        var aliases = {album_artist: "albumartist", year: "date", track_number: "tracknumber", disc_number: "discnumber"};
+        field = aliases[field] || field;
+        var input = document.getElementById("twb-field-" + field);
+        if (!input) {
+          setStatus("info", "没有对应的标签输入框：" + field);
+          return;
+        }
+        input.value = item.value || item.decoded || "";
+        setStatus("ok", "已填入还原文本：" + input.value);
+      });
+    });
+  }
+  async function previewTagWriteback() {
+    var result = document.getElementById("twb-result");
+    try {
+      var payload = tagWritebackRequest(false);
+      if (result) result.textContent = "正在预览并校验…";
+      var response = await fetch("/v1/library/tag-writeback/preview", {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify(payload)});
+      var body = await response.json();
+      if (!response.ok || !body || !body.ok) throw new Error((body && (body.error || body.code)) || "预览失败");
+      if (result) result.textContent = "预览完成。";
+      renderTagWritebackPreview(body);
+    } catch (err) {
+      if (result) result.textContent = "预览失败：" + err.message;
+    }
+  }
+  async function applyTagWriteback() {
+    var result = document.getElementById("twb-result");
+    try {
+      var strictBox = document.getElementById("twb-strict");
+      var strict = !!(strictBox && strictBox.checked);
+      var payload = tagWritebackRequest(strict);
+      if (result) result.textContent = "正在执行写回…";
+      var response = await fetch("/v1/library/tag-writeback/apply", {method: "POST", headers: {"Content-Type": "application/json", Accept: "application/json"}, body: JSON.stringify(payload)});
+      var body = await response.json();
+      if (!response.ok || !body || body.ok === false) {
+        if (body && Array.isArray(body.verifications) && body.verifications.length) {
+          renderTagWritebackPreview({changes: lastTagWritebackChanges, verifications: body.verifications, legacy_suggestions: body.legacy_suggestions || []});
+        }
+        throw new Error((body && (body.error || body.code)) || "写回失败");
+      }
+      if (result) result.textContent = "写回完成：" + (body.status || "") + "，校验告警 " + (body.verify_warnings || 0) + " 条。";
+      await loadTagWritebackRuns();
+    } catch (err) {
+      if (result) result.textContent = "写回失败：" + err.message;
+    }
+  }
+  async function loadTagWritebackRuns() {
+    var host = document.getElementById("twb-runs");
+    if (!host) return;
+    host.textContent = "正在读取历史批次…";
+    try {
+      var response = await fetch("/v1/library/tag-writeback/runs", {headers: {Accept: "application/json"}});
+      var body = await response.json();
+      if (!response.ok || !body || !body.ok) throw new Error((body && (body.error || body.code)) || "读取失败");
+      var runs = Array.isArray(body.runs) ? body.runs : [];
+      if (!runs.length) {
+        host.innerHTML = '<p class="meta">暂无写回批次。</p>';
+        return;
+      }
+      var html = '<h3>历史批次</h3>';
+      runs.forEach(function (run) {
+        var count = Array.isArray(run.changes) ? run.changes.length : 0;
+        var revertable = run.status === "applied" || run.status === "partial" || run.status === "interrupted";
+        html += '<p class="meta"><code>' + escapeText(run.run_id || "") + '</code> · ' + escapeText(run.created_at || "") + ' · ' + escapeText(run.status || "") + ' · ' + escapeText(count) + ' 条' +
+          (revertable ? ' <button type="button" data-twb-revert="' + escapeText(run.run_id || "") + '">撤销</button>' : '') + '</p>';
+      });
+      host.innerHTML = html;
+      host.querySelectorAll("[data-twb-revert]").forEach(function (button) {
+        button.addEventListener("click", function () { revertTagWriteback(button.getAttribute("data-twb-revert") || ""); });
+      });
+    } catch (err) {
+      host.textContent = "读取历史批次失败：" + err.message;
+    }
+  }
+  async function revertTagWriteback(runID) {
+    if (!runID) return;
+    var result = document.getElementById("twb-result");
+    if (result) result.textContent = "正在撤销批次…";
+    try {
+      var body = await postSetting("/v1/library/tag-writeback/revert", {run_id: runID});
+      if (result) result.textContent = "批次已撤销：" + (body.run_id || runID);
+      await loadTagWritebackRuns();
+    } catch (err) {
+      if (result) result.textContent = "撤销失败：" + err.message;
+    }
   }
   async function refreshGuards() {
     var target = document.getElementById("guard-list");

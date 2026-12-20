@@ -27,7 +27,9 @@ var patterns = []tokenPattern{
 	{"instrumental", regexp.MustCompile(`(?i)\binstrumental\b|\boff[- ]?vocal\b|伴奏|纯音乐|純音樂|无人声|無人聲`)},
 	{"karaoke", regexp.MustCompile(`(?i)\bkaraoke\b|卡拉\s*ok|卡拉\s*OK|卡拉OK`)},
 	{"acoustic", regexp.MustCompile(`(?i)\bacoustic\b|\bunplugged\b|不插电|不插電`)},
-	{"cover", regexp.MustCompile(`(?i)\bcover\b|翻唱|翻自`)},
+	{"cover", regexp.MustCompile(`(?i)\bcover(?:ed|ing)?\b|\bcover(?:ed)?\s+by\b|翻唱|翻自`)},
+	{"tribute", regexp.MustCompile(`(?i)\btribute(?:d|s|ing)?\b|致敬`)},
+	{"reverb", regexp.MustCompile(`(?i)\bslowed(?:\s*\+|\s*&|\s+)?\s*reverb\b|\breverb\b`)},
 	{"demo", regexp.MustCompile(`(?i)\bdemo\b|小样|小樣`)},
 	{"spedup", regexp.MustCompile(`(?i)\bsped[- ]?up\b|\bspeed[- ]?up\b|加速`)},
 	{"slowed", regexp.MustCompile(`(?i)\bslowed\b|降速|慢速|减速|減速`)},
@@ -120,7 +122,8 @@ func Conflict(expected, candidate string) bool {
 var albumQualifierTokens = map[string]struct{}{
 	"live": {}, "remix": {}, "instrumental": {}, "karaoke": {}, "acoustic": {},
 	"cover": {}, "demo": {}, "spedup": {}, "slowed": {}, "pitch": {},
-	"nightcore": {}, "ringtone": {}, "lang-en": {}, "lang-zh": {},
+	"nightcore": {}, "ringtone": {}, "tribute": {}, "reverb": {},
+	"lang-en": {}, "lang-zh": {},
 	"lang-yue": {}, "lang-ja": {}, "lang-ko": {}, "lang-minnan": {},
 }
 

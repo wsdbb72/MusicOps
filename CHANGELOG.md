@@ -1,3 +1,12 @@
+MusicOps 1.0.104
+
+- **选源错版拦截**：流媒体候选按期望艺人、曲名、专辑版本与目标时长联合校验；MC HotDog `贫民百万歌星`、Red Hot Chili Peppers `Snow (Hey Oh)` 等目标不再放行 225 秒翻唱、Tribute、Cover、Slowed+Reverb 或时长严重不符候选。
+- **艺人信用严格匹配**：多艺人协作按全集精确匹配，`A & B`、`A feat. B` 与 `A / B` 等价；候选缺少艺人、只给出部分艺人、混入额外艺人或艺人名带 `Cover/Tribute/DJ/Instrumental` 等限定词时拒绝。双语艺人名可匹配已审阅的中文或英文半名，不把 `翻唱自...` 当别名。
+- **版本与时长门禁**：版本词覆盖 tribute、reverb、cover-by、slowed、sped up、nightcore、piano/guitar、男女声、烟嗓、伴奏与语言/现场版本；候选专辑或歌名新增期望没有的版本属性即拒绝。期望时长存在时，目录与下载后实际时长都须落在安全容差内。
+- **低可信源与已知候选**：kugou/kuwo/migu/qianqian/joox 等高翻唱风险源缺少目标时长或候选时长时宁可跳过继续找下一源；`knownSong` 直接下载前同样执行艺人、曲名、版本和时长校验，不再绕过搜索匹配。
+- **配套收口**：保留 Apple Music 下载优先级调整、`fillverify` 乱码还原/原文引文校验接入标签写回与 Web UI 批量撤销面板；协作歌曲与普通单曲保留放行路径，不误杀。
+- **回归与验证**：新增 MC HotDog、Snow (Hey Oh)、协作/单曲、高翻唱风险源、已知候选与版本词回归；`go vet`、Linux/Windows 交叉构建、相关 `-race` 测试通过。
+
 MusicOps 1.0.103
 
 - **Apple Music 公开歌单兜底**：未配置凭据时直接读取 `music.apple.com` 公开歌单页面；配置凭据但官方 API 返回 401/403/非 200 或解析失败时自动回退公开页面，回退失败时保留双侧错误。
@@ -7,11 +16,6 @@ MusicOps 1.0.103
 - **鉴权错误提示**：平台歌单请求 401/403 返回更明确的鉴权失败/权限拒绝提示，保留原有错误前缀。
 - **回归与验证**：新增公开页面、JSON-LD、重定向安全、storefront 识别/持久化/刷新测试；`go vet`、Linux/Windows 交叉构建与相关 `-race` 测试通过。
 
-## 1.0.104
-
-- **下载优先级**：Apple Music 下载优先级调整至 `qobuz` 之后，并保留歌单 URL 中的地区码。
-- **标签写回校验**：`fillverify` 旧编码乱码还原与原文引文校验接入 `tagwriteback` 预览与 `strict_verify` 严格拦截，并改进校验告警统计与旧乱码提示过滤。
-- **Web UI**：新增标签批量写回与撤销面板，支持预览校验、乱码建议填入、严格执行与历史批次撤销。
 
 MusicOps 1.0.102
 

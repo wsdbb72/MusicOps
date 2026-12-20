@@ -23,6 +23,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
 	"github.com/wsdbb72/MusicOps/native/core/internal/downloadpolicy"
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
@@ -147,6 +148,9 @@ func (a *App) tryConfiguredStreamSong(ctx context.Context, source string, plan S
 		}
 		if candidate.Source != service {
 			return "", source + " 返回了其他音源的候选", downloadpolicy.ClassNoResult
+		}
+		if !streamKnownSongMatches(plan, candidate) {
+			return "", source + " 已知候选身份未通过艺人、曲名、版本或时长校验", downloadpolicy.ClassNoResult
 		}
 		candidates = []streamSong{candidate}
 	} else {
@@ -551,6 +555,53 @@ func rankStreamCandidates(plan SearchPlan, service string, cards []streamSong) [
 	return out
 }
 
+func streamKnownSongMatches(plan SearchPlan, song streamSong) bool {
+	if song.ID == "" || song.Source == "" || strings.TrimSpace(song.Name) == "" {
+		return false
+	}
+	if strings.TrimSpace(plan.ExpectedArtist) != "" &&
+		(strings.TrimSpace(song.Artist) == "" || !streamArtistIdentityMatches(plan.ExpectedArtist, song.Artist)) {
+		return false
+	}
+	if plan.ExpectedDuration > 0 && song.Duration > 0 && absInt(song.Duration-plan.ExpectedDuration) > 3 {
+		return false
+	}
+	if streamSourceIsCoverRisk(song.Source) &&
+		(plan.ExpectedDuration <= 0 || song.Duration <= 0 ||
+			absInt(song.Duration-plan.ExpectedDuration) > 3) {
+		return false
+	}
+	expectedTrack := strings.TrimSpace(firstNonEmpty(plan.PlaylistTrack, neteasePlaylistTitle(plan)))
+	if expectedTrack != "" {
+		if !neteaseAlternateTitleMatches(expectedTrack, song.Name) || streamVersionConflict(expectedTrack, song.Name) {
+			return false
+		}
+		album := strings.TrimSpace(plan.ExpectedTitle)
+		expectedText := expectedTrack
+		if album != "" && normalizeKey(album) != normalizeKey(expectedTrack) {
+			expectedText += " " + album
+		}
+		if streamAlbumVersionConflict(expectedText, song.Album) {
+			return false
+		}
+		return true
+	}
+	album := strings.TrimSpace(plan.ExpectedTitle)
+	if album != "" && song.Album != "" && normalizeKey(song.Album) != normalizeKey(album) {
+		return false
+	}
+	return streamVersionConflict(album, song.Name) == false
+}
+
+func streamSourceIsCoverRisk(service string) bool {
+	switch strings.ToLower(strings.TrimSpace(service)) {
+	case "kugou", "kuwo", "migu", "qianqian", "joox":
+		return true
+	default:
+		return false
+	}
+}
+
 func streamCandidateScore(plan SearchPlan, song streamSong) (int64, bool) {
 	expectedTitle := strings.TrimSpace(plan.ExpectedTitle)
 	playlistTrack := strings.TrimSpace(neteasePlaylistTitle(plan))
@@ -578,6 +629,14 @@ func streamCandidateScore(plan SearchPlan, song streamSong) (int64, bool) {
 		}
 	}
 	if streamAlbumVersionConflict(streamExpectedVersionText(plan, playlistTrack), song.Album) {
+		return 0, false
+	}
+	// Cover-heavy public sources lack durable recording IDs and frequently
+	// omit duration. Do not auto-ingest from them without explicit duration
+	// evidence; let the fallback continue or park the job for review instead.
+	if streamSourceIsCoverRisk(song.Source) &&
+		(plan.ExpectedDuration <= 0 || song.Duration <= 0 ||
+			absInt(song.Duration-plan.ExpectedDuration) > 3) {
 		return 0, false
 	}
 
@@ -664,29 +723,172 @@ func compactIdentityText(value string) string {
 	return builder.String()
 }
 
-func streamArtistIdentityMatches(expected, actual string) bool {
-	want := splitPlaylistArtists(expected)
-	got := splitPlaylistArtists(actual)
-	if playlistArtistsMatch(want, got) || streamChineseDJAliasMatches(expected, actual) {
+// streamArtistOnlyQualifier counts qualifier words that are meaningful for a
+// performer credit but are intentionally not a universal song-title token.
+// Plain "DJ" would also turn every legitimate DJ stage name into a conflict,
+// so the count is only compared between the expected and observed credit.
+var streamArtistQualifierPatterns = []struct {
+	token string
+	re    *regexp.Regexp
+}{
+	{"cover", regexp.MustCompile(`(?i)(^|[^a-z0-9])(?:covers?|covered|covering|cover(?:ed)?\s+by|翻唱|翻自)([^a-z0-9]|$)`)},
+	{"tribute", regexp.MustCompile(`(?i)(^|[^a-z0-9])tribut(?:e|es|ing|to)([^a-z0-9]|$)`)},
+	{"dj", regexp.MustCompile(`(?i)(^|[^a-z0-9])dj([^a-z0-9]|$)`)},
+	{"karaoke", regexp.MustCompile(`(?i)(^|[^a-z0-9])(?:karaoke|卡拉\s*ok|卡拉OK)([^a-z0-9]|$)`)},
+	{"instrumental", regexp.MustCompile(`(?i)(^|[^a-z0-9])(?:instrumental|off\s*vocal|伴奏|无人声|無人聲)([^a-z0-9]|$)`)},
+	{"spedup", regexp.MustCompile(`(?i)(^|[^a-z0-9])(?:sped\s*up|speed\s*up|加速)([^a-z0-9]|$)`)},
+	{"slowed", regexp.MustCompile(`(?i)(^|[^a-z0-9])(?:slowed|降速|慢速|减速|減速)([^a-z0-9]|$)`)},
+	{"reverb", regexp.MustCompile(`(?i)(^|[^a-z0-9])(?:slowed\s*(?:\+\s*reverb|&\s*reverb|reverb)|reverb)([^a-z0-9]|$)`)},
+	{"nightcore", regexp.MustCompile(`(?i)(^|[^a-z0-9])nightcore([^a-z0-9]|$)`)},
+	{"malevocal", regexp.MustCompile(`男声|男嗓`)},
+	{"femalevocal", regexp.MustCompile(`女声|女嗓`)},
+	{"smokyvocal", regexp.MustCompile(`烟嗓|煙嗓`)},
+}
+
+func streamArtistQualifierConflict(expected, actual string) bool {
+	if songversion.Conflict(foldPlaylistMatchText(expected), foldPlaylistMatchText(actual)) {
 		return true
 	}
-	for _, expectedArtist := range flattenPlaylistArtists(want) {
-		needle := compactIdentityText(expectedArtist)
-		if needle == "" {
-			return false
+	want := streamArtistQualifierCounts(expected)
+	got := streamArtistQualifierCounts(actual)
+	for token, count := range got {
+		if count > want[token] {
+			return true
 		}
-		found := false
-		for _, actualArtist := range flattenPlaylistArtists(got) {
-			if compactIdentityText(actualArtist) == needle {
-				found = true
-				break
+	}
+	return false
+}
+
+func streamArtistQualifierCounts(value string) map[string]int {
+	folded := foldPlaylistMatchText(value)
+	out := map[string]int{}
+	for _, item := range streamArtistQualifierPatterns {
+		out[item.token] = len(item.re.FindAllStringIndex(folded, -1))
+	}
+	return out
+}
+
+// streamBilingualArtistAliasMatch accepts the Han or Latin half of a bilingual
+// artist credit only when the other side is empty: "MC HotDog 热狗" may be
+// credited as "MC HotDog" or "热狗", but "翻唱自MC HotDog" or
+// "MC HotDog (Cover by X)" still carries extra identity and is rejected.
+func streamBilingualArtistAliasMatch(expected, actual string) bool {
+	expectedParts := streamCreditArtists(expected)
+	actualParts := streamCreditArtists(actual)
+	for _, expectedArtist := range expectedParts {
+		halves := streamBilingualArtistHalves(expectedArtist)
+		if len(halves) < 2 {
+			continue
+		}
+		for _, actualArtist := range actualParts {
+			key := artistnorm.Key(actualArtist)
+			if key == "" {
+				continue
 			}
+			for _, half := range halves {
+				if half == key {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func streamBilingualArtistHalves(value string) []string {
+	value = strings.TrimSpace(value)
+	if value == "" || !containsHanRune(value) || !containsLatinLetterRune(value) {
+		return nil
+	}
+	var han, latin strings.Builder
+	for _, r := range value {
+		switch {
+		case unicode.Is(unicode.Han, r):
+			han.WriteRune(r)
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			latin.WriteRune(r)
+		}
+	}
+	hanKey := artistnorm.Key(han.String())
+	latinKey := artistnorm.Key(latin.String())
+	if hanKey == "" || latinKey == "" {
+		return nil
+	}
+	return []string{hanKey, latinKey}
+}
+
+func containsHanRune(value string) bool {
+	return strings.ContainsFunc(value, func(r rune) bool { return unicode.Is(unicode.Han, r) })
+}
+
+func containsLatinLetterRune(value string) bool {
+	return strings.ContainsFunc(value, func(r rune) bool {
+		return unicode.IsLetter(r) && unicode.Is(unicode.Latin, r)
+	})
+}
+
+func streamCreditArtists(value string) []string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	// "&" is a common catalog separator for collaborations. Keep unspaced "&"
+	// and ASCII "/" intact because they can belong to a single act's name.
+	value = strings.ReplaceAll(value, " & ", "\n")
+	value = strings.ReplaceAll(value, "＆", "\n")
+	value = strings.ReplaceAll(value, "＆", "\n")
+	value = strings.ReplaceAll(value, " ＆ ", "\n")
+	return flattenPlaylistArtists(splitPlaylistArtists(value))
+}
+
+func streamArtistIdentityMatches(expected, actual string) bool {
+	got := streamCreditArtists(actual)
+	if len(got) == 0 {
+		return false
+	}
+	wantSeen := map[string]bool{}
+	var want []string
+	for _, expectedArtist := range streamCreditArtists(expected) {
+		key := artistnorm.Key(expectedArtist)
+		if key == "" || wantSeen[key] {
+			continue
+		}
+		wantSeen[key] = true
+		want = append(want, expectedArtist)
+	}
+	if len(want) == 0 {
+		return false
+	}
+	if streamArtistQualifierConflict(strings.Join(want, " / "), strings.Join(got, " / ")) {
+		return false
+	}
+	used := make(map[int]bool, len(got))
+	for _, expectedArtist := range want {
+		found := false
+		for i, actualArtist := range got {
+			if used[i] || !streamSingleArtistMatches(expectedArtist, actualArtist) {
+				continue
+			}
+			used[i], found = true, true
+			break
 		}
 		if !found {
 			return false
 		}
 	}
-	return len(want) > 0
+	for i := range got {
+		if !used[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func streamSingleArtistMatches(expected, actual string) bool {
+	if artistnorm.Same(expected, actual) || compactIdentityText(expected) == compactIdentityText(actual) {
+		return true
+	}
+	return streamChineseDJAliasMatches(expected, actual) || streamBilingualArtistAliasMatch(expected, actual)
 }
 
 func streamChineseDJAliasMatches(expected, actual string) bool {

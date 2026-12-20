@@ -305,6 +305,10 @@ func (a *App) neteaseSearchSong(ctx context.Context, plan SearchPlan) (*neteaseS
 		if wantTitle != "" && foldTagText(item.Name) != wantTitle {
 			continue
 		}
+		if plan.ExpectedDuration > 0 && item.Duration > 0 &&
+			!neteaseDurationAccepted(int64(item.Duration)-int64(plan.ExpectedDuration)*1000, true) {
+			continue
+		}
 		// Reject recording-version or language variants whether the qualifier is
 		// on the track title or only on the release/album name. Single-track
 		// searches have no expected album, so the requested title is the anchor.
@@ -324,7 +328,7 @@ func (a *App) neteaseSearchSong(ctx context.Context, plan SearchPlan) (*neteaseS
 				artists = append(artists, name)
 			}
 		}
-		artistMatch := len(wantParts) == 0 || playlistArtistsMatch(wantParts, artists)
+		artistMatch := len(wantParts) == 0 || streamArtistIdentityMatches(plan.ExpectedArtist, strings.Join(artists, " / "))
 		if plan.PlaylistTrack != "" && !(plan.NeteaseSongID > 0 && item.ID == plan.NeteaseSongID) {
 			artistMatch = artistMatch && normalizeKey(item.Album.Name) == normalizeKey(plan.ExpectedTitle)
 		}
@@ -1072,11 +1076,16 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 			}
 		}
 	}
-	if plan.PlaylistTrack != "" && song.DurationMS > 0 {
+	referenceMS := int64(0)
+	if plan.ExpectedDuration > 0 {
+		referenceMS = int64(plan.ExpectedDuration) * 1000
+	} else if song.DurationMS > 0 {
+		referenceMS = int64(song.DurationMS)
+	}
+	if referenceMS > 0 {
 		actual := int64(tags.StreamInfo.TotalSamples) * 1000 / int64(tags.StreamInfo.SampleRate)
-		drift := actual - int64(song.DurationMS)
-		if !neteaseDurationAccepted(drift, song.CatalogVerified) {
-			return "", "网易云音频时长与目录差异过大，未保存", downloadpolicy.ClassNoResult, true
+		if !neteaseDurationAccepted(actual-referenceMS, song.CatalogVerified) {
+			return "", "网易云音频时长与请求目标差异过大，未保存", downloadpolicy.ClassNoResult, true
 		}
 	}
 	if err := os.MkdirAll(a.workPath("incoming"), 0o700); err != nil {
@@ -1144,11 +1153,23 @@ func (a *App) stageNeteaseSong(ctx context.Context, plan SearchPlan, song *netea
 func playlistArtistsMatch(want, got []string) bool {
 	want = flattenPlaylistArtists(want)
 	got = flattenPlaylistArtists(got)
+	if len(want) == 0 || len(got) == 0 {
+		return false
+	}
+	used := make(map[string]bool, len(got))
 	for _, expected := range want {
 		found := false
+		expectedKey := normalizeNeteaseArtist(expected)
+		if expectedKey == "" {
+			return false
+		}
 		for _, actual := range got {
-			if normalizeNeteaseArtist(expected) == normalizeNeteaseArtist(actual) && normalizeNeteaseArtist(expected) != "" {
-				found = true
+			key := normalizeNeteaseArtist(actual)
+			if key == "" || used[key] {
+				continue
+			}
+			if key == expectedKey {
+				used[key], found = true, true
 				break
 			}
 		}
@@ -1156,7 +1177,21 @@ func playlistArtistsMatch(want, got []string) bool {
 			return false
 		}
 	}
-	return len(want) > 0
+	seenGot := map[string]bool{}
+	for _, actual := range got {
+		key := normalizeNeteaseArtist(actual)
+		if key == "" {
+			return false
+		}
+		if seenGot[key] {
+			continue
+		}
+		seenGot[key] = true
+		if !used[key] {
+			return false
+		}
+	}
+	return true
 }
 
 // A catalog-verified NetEase song id is stronger identity evidence than a

@@ -328,7 +328,7 @@ func (a *App) neteaseSearchSong(ctx context.Context, plan SearchPlan) (*neteaseS
 				artists = append(artists, name)
 			}
 		}
-		artistMatch := len(wantParts) == 0 || streamArtistIdentityMatches(plan.ExpectedArtist, strings.Join(artists, " / "))
+		artistMatch := len(wantParts) == 0 || streamCatalogArtistsMatch(plan.ExpectedArtist, strings.Join(artists, " / "))
 		if plan.PlaylistTrack != "" && !(plan.NeteaseSongID > 0 && item.ID == plan.NeteaseSongID) {
 			artistMatch = artistMatch && normalizeKey(item.Album.Name) == normalizeKey(plan.ExpectedTitle)
 		}
@@ -1347,6 +1347,9 @@ func (a *App) recoverNeteaseFromSecondaryStreams(ctx context.Context, plan Searc
 			recoveryPlan.ExpectedArtist = artist
 			recoveryPlan.PlaylistTrack = ""
 			recoveryPlan.Query = anchor.Name + " " + artist
+			// The anchor duration is the reviewed evidence; carry it so the
+			// cover-risk sources cannot download without a duration match.
+			recoveryPlan.ExpectedDuration = int((anchor.DurationMS + 500) / 1000)
 			path, note, stepClass := a.tryConfiguredStreamSong(ctx, source, recoveryPlan, nil)
 			if path == "" {
 				if len(notes) < 6 {

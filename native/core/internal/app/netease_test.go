@@ -21,13 +21,20 @@ import (
 
 // neteaseFake serves the three calls the built-in source makes: search, URL
 // resolution and the media file. kind is what the URL call reports.
+// catalogDurationMS keeps the fake catalogue row physically consistent with
+// the supplied audio, so the download-time duration reconciliation is exercised
+// with realistic evidence instead of being bypassed by the fixture.
 func neteaseFake(t *testing.T, kind string, audio []byte) *httptest.Server {
+	return neteaseFakeCatalogDuration(t, kind, audio, 200000)
+}
+
+func neteaseFakeCatalogDuration(t *testing.T, kind string, audio []byte, catalogDurationMS int) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	var server *httptest.Server
 	mux.HandleFunc("/api/search/get/web", func(w http.ResponseWriter, r *http.Request) {
 		payload := map[string]any{"code": 200, "result": map[string]any{"songs": []map[string]any{
-			{"id": 42, "name": "夏恋慕", "duration": 267888, "album": map[string]any{"name": "夏恋慕"},
+			{"id": 42, "name": "夏恋慕", "duration": catalogDurationMS, "album": map[string]any{"name": "夏恋慕"},
 				"artists": []map[string]any{{"name": "kobasolo"}, {"name": "春茶"}}},
 			{"id": 43, "name": "别的歌", "duration": 100000, "album": map[string]any{"name": "别的"},
 				"artists": []map[string]any{{"name": "别人"}}},
@@ -118,7 +125,7 @@ func TestNeteaseStreamConvertsLossyFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := neteaseFake(t, "mp3", audio)
+	server := neteaseFakeCatalogDuration(t, "mp3", audio, 1000)
 	application.neteaseBases = map[string]string{"api": server.URL}
 	path, note, class, handled := application.tryNeteaseStream(context.Background(), SearchPlan{
 		RootJobID: "root-2", ExpectedTitle: "夏恋慕", ExpectedArtist: "kobasolo",

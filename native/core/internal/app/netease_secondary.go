@@ -130,6 +130,9 @@ func (a *App) recoverNeteaseByTitleDuration(ctx context.Context, plan SearchPlan
 			recoveryPlan.ExpectedArtist = match.song.Artist
 			recoveryPlan.PlaylistTrack = ""
 			recoveryPlan.Query = anchor.Name
+			// The anchor duration stays the evidence even when the other
+			// provider omits a catalog duration for the card.
+			recoveryPlan.ExpectedDuration = int((anchor.DurationMS + 500) / 1000)
 			known := match.song
 			path, note, _ := a.tryConfiguredStreamSong(ctx, source, recoveryPlan, &known)
 			if path == "" {

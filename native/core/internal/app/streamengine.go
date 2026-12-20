@@ -587,7 +587,10 @@ func streamKnownSongMatches(plan SearchPlan, song streamSong) bool {
 		return true
 	}
 	album := strings.TrimSpace(plan.ExpectedTitle)
-	if album != "" && song.Album != "" && normalizeKey(song.Album) != normalizeKey(album) {
+	// The album label itself may differ between providers (the known song is
+	// usually the other catalogue's release), so only version qualifiers on
+	// the album are a conflict, not a different release name.
+	if streamAlbumVersionConflict(album, song.Album) {
 		return false
 	}
 	return streamVersionConflict(album, song.Name) == false
@@ -878,6 +881,49 @@ func streamArtistIdentityMatches(expected, actual string) bool {
 	}
 	for i := range got {
 		if !used[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// streamCatalogArtistsMatch matches the built-in NetEase catalogue, whose rows
+// carry the canonical credit list. Playlist rows frequently omit a featured
+// credit ("kobasolo / 春茶" listed as "kobasolo"), so every expected artist
+// must still be credited but extra credits are tolerated — unless the extra
+// credit carries a cover/tribute/DJ/version qualifier, which still rejects the
+// row. Durable catalog IDs plus title, album-version and duration checks keep
+// this path from admitting covers.
+func streamCatalogArtistsMatch(expected, actual string) bool {
+	got := streamCreditArtists(actual)
+	if len(got) == 0 {
+		return false
+	}
+	wantSeen := map[string]bool{}
+	var want []string
+	for _, expectedArtist := range streamCreditArtists(expected) {
+		key := artistnorm.Key(expectedArtist)
+		if key == "" || wantSeen[key] {
+			continue
+		}
+		wantSeen[key] = true
+		want = append(want, expectedArtist)
+	}
+	if len(want) == 0 {
+		return false
+	}
+	if streamArtistQualifierConflict(strings.Join(want, " / "), strings.Join(got, " / ")) {
+		return false
+	}
+	for _, expectedArtist := range want {
+		found := false
+		for _, actualArtist := range got {
+			if streamSingleArtistMatches(expectedArtist, actualArtist) {
+				found = true
+				break
+			}
+		}
+		if !found {
 			return false
 		}
 	}

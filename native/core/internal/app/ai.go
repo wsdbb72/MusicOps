@@ -114,6 +114,11 @@ func (a *App) updateAISettings(mutate func(*aiSettings) error) (aiSettings, erro
 	return a.updateAISettingsLocked(mutate)
 }
 
+// persistAISettingsFromSave 是 saveAI 的测试接缝，用于验证设置写入失败时的 Vault 回滚。
+var persistAISettingsFromSave = func(a *App, mutate func(*aiSettings) error) (aiSettings, error) {
+	return a.updateAISettingsLocked(mutate)
+}
+
 func (a *App) updateAISettingsLocked(mutate func(*aiSettings) error) (aiSettings, error) {
 	var saved aiSettings
 	_, err := updateTypedSetting(a, aiSettingsKey, decodeAISettings, func(v *aiSettings) error {
@@ -242,7 +247,7 @@ func (a *App) saveAI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}
-	var prevKey string
+	var prevKey, prevKeyHost string
 	var prevKeyFound bool
 	if body.APIKey != "" {
 		if strings.ContainsAny(body.APIKey, "\r\n") {
@@ -253,7 +258,11 @@ func (a *App) saveAI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "保存 API Key 需要先填 AI 地址"})
 			return
 		}
-		prevKey, prevKeyFound, _ = a.vault.Get(aiKeyRef, host)
+		// aiKeyRef 是跨主机共用的单个引用，写入会覆盖绑定主机；回滚必须按旧地址主机恢复。
+		if _, oldHost, oldErr := cleanURL(previous.BaseURL, false); oldErr == nil && oldHost != "" {
+			prevKey, prevKeyFound, _ = a.vault.Get(aiKeyRef, oldHost)
+			prevKeyHost = oldHost
+		}
 		if _, err := a.vault.Set(aiKeyRef, body.APIKey, host); err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
@@ -261,7 +270,7 @@ func (a *App) saveAI(w http.ResponseWriter, r *http.Request) {
 		keyChanged = true
 	}
 	var latestChanged bool
-	saved, err := a.updateAISettingsLocked(func(cur *aiSettings) error {
+	saved, err := persistAISettingsFromSave(a, func(cur *aiSettings) error {
 		before := *cur
 		if body.Enabled != nil {
 			cur.Enabled = *body.Enabled
@@ -286,8 +295,8 @@ func (a *App) saveAI(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if keyChanged {
-			if prevKeyFound {
-				_, _ = a.vault.Set(aiKeyRef, prevKey, host)
+			if prevKeyFound && prevKeyHost != "" {
+				_, _ = a.vault.Set(aiKeyRef, prevKey, prevKeyHost)
 			} else {
 				_, _ = a.vault.Delete(aiKeyRef)
 			}

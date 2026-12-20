@@ -209,7 +209,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 - **原子发布与回滚**：媒体/音频发布按名称加锁、原子链接或临时文件提交并校验摘要；失败回滚保留旧版本并在必要时清理孤儿文件，避免索引与文件不一致。 路径组件在全部平台统一拒绝反斜杠与 ASCII 控制字符，兼容 Windows/SMB 导出；歌词服务鉴权按 `host:port` 绑定，修改地址或同主机换端口需重新填写鉴权值。
 - **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器、macOS arm64 与 amd64 原生三件套与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
 
-当前版本：**1.0.100** · 详细变更记录见 [发布说明](docs/发布说明.md)。
+当前版本：**1.0.101** · 详细变更记录见 [发布说明](docs/发布说明.md)。
 
 
 ## 配套 Telegram Bot 联动

@@ -187,6 +187,8 @@ func (a *App) saveCookie(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "unknown site: " + body.Site})
 		return
 	}
+	unlock := a.lockKey("settings:" + string(cookieSettingsKey))
+	defer unlock()
 	settings, err := a.loadCookieSettings()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})

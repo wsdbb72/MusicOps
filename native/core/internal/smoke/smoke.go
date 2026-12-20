@@ -379,6 +379,30 @@ func binaryVersionWithTimeout(timeout time.Duration, path string, args ...string
 	return doc.Version, nil
 }
 
+// isAllowedCodeSignatureDir reports whether rel is a code-signature directory
+// created by macOS signing: Contents/_CodeSignature at a bundle root, the
+// nested <name>.app/Contents/_CodeSignature, or a <name>.framework/.../_CodeSignature.
+// Ordinary directories named _CodeSignature are not exempt from manifest checks.
+func isAllowedCodeSignatureDir(rel string) bool {
+	rel = filepath.ToSlash(filepath.Clean(filepath.FromSlash(rel)))
+	parts := strings.Split(rel, "/")
+	if len(parts) == 0 || parts[len(parts)-1] != "_CodeSignature" {
+		return false
+	}
+	if len(parts) == 2 && parts[0] == "Contents" {
+		return true
+	}
+	if len(parts) >= 3 && parts[len(parts)-2] == "Contents" && strings.HasSuffix(strings.ToLower(parts[len(parts)-3]), ".app") {
+		return true
+	}
+	for _, part := range parts[:len(parts)-1] {
+		if strings.HasSuffix(strings.ToLower(part), ".framework") {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckManifest verifies the manifest at manifestRel (relative to
 // bundleDir) when present: a JSON array of {path, size, sha256} (the
 // shape build_windows.ps1 writes), each entry hashed against the
@@ -471,17 +495,17 @@ func CheckManifest(bundleDir, manifestRel string, required bool) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() {
-			if d.Name() == "_CodeSignature" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
 		rel, relErr := filepath.Rel(bundleDir, p)
 		if relErr != nil {
 			return relErr
 		}
 		key := filepath.ToSlash(rel)
+		if d.IsDir() {
+			if isAllowedCodeSignatureDir(key) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if key == manifestKey {
 			return nil
 		}
@@ -491,6 +515,14 @@ func CheckManifest(bundleDir, manifestRel string, required bool) error {
 				return statErr
 			}
 			if info.IsDir() {
+				resolved, resolveErr := filepath.EvalSymlinks(p)
+				if resolveErr != nil {
+					return resolveErr
+				}
+				resolvedRel, relErr := filepath.Rel(resolvedBundle, resolved)
+				if relErr != nil || resolvedRel == ".." || strings.HasPrefix(resolvedRel, ".."+string(filepath.Separator)) || filepath.IsAbs(resolvedRel) {
+					return fmt.Errorf("bundle directory symlink %s escapes the bundle", key)
+				}
 				return nil
 			}
 		} else if !d.Type().IsRegular() {

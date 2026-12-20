@@ -123,6 +123,10 @@ type App struct {
 	backgroundActive             map[string]int
 	duplicateMu                  sync.Mutex
 	duplicateScanMu              sync.Mutex
+	scanInvalidMu                sync.Mutex
+	scanInvalidSeq               uint64
+	scanInvalidGen               map[string]uint64
+	scanActivePaths              map[string]int
 	duplicateScanStateMu         sync.Mutex
 	duplicateScanRunning         bool
 	duplicateScanCancel          context.CancelFunc

@@ -272,6 +272,7 @@ func TestReleasedCandidateReviewRetryActuallyDownloadsSameCandidate(t *testing.T
 		plan.Synthetic = true
 		plan.BaseURL = server.URL
 		plan.Budget = 10
+		plan.AcquireCandidates = []AcquireCandidate{{Site: "dicmusic", CandidateID: "dicmusic:11"}}
 	})
 	saveTestCookie(t, application, "dicmusic")
 	application.rememberDownload(rootID, "dicmusic", "1234567890abcdef")

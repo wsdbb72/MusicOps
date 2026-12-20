@@ -723,7 +723,23 @@ func acquireCandidatesFromObservations(plan SearchPlan, observations map[string]
 		_, sitePicks, _ := summarizeSiteCandidates(plan, site, observations[site])
 		picks = append(picks, sitePicks...)
 	}
-	return acquireCandidatesForSelection(plan, picks, selectedSite, selectedID)
+	out := acquireCandidatesForSelection(plan, picks, selectedSite, selectedID)
+	if len(out) > 0 || selectedSite == "" || selectedID == "" {
+		return out
+	}
+	// 人工核对可以接受观测到的近似候选；只允许该站点实际观测过的 ID，不把外部 ID 当兜底。
+	site, _, ok := strings.Cut(selectedID, ":")
+	if !ok || site != selectedSite {
+		return nil
+	}
+	for _, candidate := range observations[selectedSite].Candidates {
+		if candidate.CandidateID != selectedID {
+			continue
+		}
+		hit := releaseHit(candidate)
+		return []AcquireCandidate{{Site: selectedSite, CandidateID: selectedID, Title: hit.Title, Artists: append([]string(nil), hit.Artists...)}}
+	}
+	return nil
 }
 
 type identityPick struct {

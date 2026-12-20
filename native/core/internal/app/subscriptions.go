@@ -597,7 +597,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 		if reusableCache == nil {
 			reusableCache = &subscriptionReusableCache{}
 		}
-		jobID, reusable, err := a.resolveSubscriptionAlbumJobIDWithCache(playlistID, groupKey, reusableCache)
+		jobID, reusable, err := a.queueSubscriptionAlbumGroup(playlistID, groupKey, album, members, completeAlbum, reusableCache)
 		if err != nil {
 			sort.Strings(row.Seen)
 			row.LastResult = "排队未完成：" + err.Error()
@@ -606,12 +606,6 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 		}
 		if reusable {
 			continue
-		}
-		if err := a.queueSubscriptionAlbum(jobID, playlistID, album, members, completeAlbum); err != nil {
-			sort.Strings(row.Seen)
-			row.LastResult = "排队未完成：" + err.Error()
-			_ = a.updateStoredSubscription(row)
-			return nil, err
 		}
 		jobIDs = append(jobIDs, jobID)
 		queuedTracks += len(members)
@@ -712,44 +706,85 @@ func (a *App) loadSubscriptionReusableIndex(cache *subscriptionReusableCache) er
 	return nil
 }
 
-func (a *App) resolveSubscriptionAlbumJobID(playlistID, groupKey string) (string, bool, error) {
-	return a.resolveSubscriptionAlbumJobIDWithCache(playlistID, groupKey, &subscriptionReusableCache{})
-}
-
-func (a *App) resolveSubscriptionAlbumJobIDWithCache(playlistID, groupKey string, cache *subscriptionReusableCache) (string, bool, error) {
+// queueSubscriptionAlbumGroup 在同一把 playlist:<baseJobID> 锁内完成分配 ID、
+// 写盘并创建任务，再取消旧任务族；创建失败时不会提前取消旧任务。
+func (a *App) queueSubscriptionAlbumGroup(playlistID, groupKey, album string, members []playlistTrack, completeAlbum bool, cache *subscriptionReusableCache) (string, bool, error) {
 	baseJobID := subscriptionBaseJobID(playlistID, groupKey)
-	existing, err := a.flows.Job(baseJobID)
-	if err != nil {
+	unlockBase := a.lockKey("playlist:" + baseJobID)
+	defer unlockBase()
+	jobID, reusable, replacing, err := a.resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey, cache)
+	if err != nil || reusable {
+		return jobID, reusable, err
+	}
+	if err := a.queueSubscriptionAlbum(jobID, playlistID, album, members, completeAlbum); err != nil {
 		return "", false, err
 	}
-	if existing == nil {
-		return baseJobID, false, nil
-	}
-	if !existing.CancelRequested && playlistJobTargetReusable(existing.Stage) {
-		return baseJobID, true, nil
-	}
-	if cache != nil {
-		if err := a.loadSubscriptionReusableIndex(cache); err != nil {
+	if replacing {
+		if err := a.supersedePlaylistFamilyExcept(baseJobID, jobID); err != nil {
+			nowNS := a.now().UnixNano()
+			if _, cancelErr := a.flows.Control(boundedReviewRequestID("cancel-replacement-"+jobID+"-"+strconv.FormatInt(nowNS, 10)), jobID, "cancel", nowNS); cancelErr != nil {
+				return "", false, errors.Join(err, fmt.Errorf("撤销刚创建的替换任务 %s 失败: %w", jobID, cancelErr))
+			}
 			return "", false, err
 		}
-		if reusableID, ok := cache.byBase[baseJobID]; ok {
-			return reusableID, true, nil
-		}
-	}
-	jobID, reused, err := a.replacementPlaylistJobID(baseJobID, existing.Revision)
-	if err != nil {
-		return "", false, err
-	}
-	if reused {
-		return jobID, true, nil
-	}
-	if err := a.supersedePlaylistFamily(baseJobID); err != nil {
-		return "", false, err
 	}
 	if cache != nil && cache.byBase != nil {
 		cache.byBase[baseJobID] = jobID
 	}
 	return jobID, false, nil
+}
+
+func (a *App) resolveSubscriptionAlbumJobID(playlistID, groupKey string) (string, bool, error) {
+	baseJobID := subscriptionBaseJobID(playlistID, groupKey)
+	unlock := a.lockKey("playlist:" + baseJobID)
+	defer unlock()
+	jobID, reusable, _, err := a.resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey, &subscriptionReusableCache{})
+	return jobID, reusable, err
+}
+
+func (a *App) resolveSubscriptionAlbumJobIDWithCache(playlistID, groupKey string, cache *subscriptionReusableCache) (string, bool, error) {
+	baseJobID := subscriptionBaseJobID(playlistID, groupKey)
+	unlock := a.lockKey("playlist:" + baseJobID)
+	defer unlock()
+	jobID, reusable, _, err := a.resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey, cache)
+	return jobID, reusable, err
+}
+
+func (a *App) resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey string, cache *subscriptionReusableCache) (string, bool, bool, error) {
+	baseJobID := subscriptionBaseJobID(playlistID, groupKey)
+	existing, err := a.flows.Job(baseJobID)
+	if err != nil {
+		return "", false, false, err
+	}
+	if existing == nil {
+		return baseJobID, false, false, nil
+	}
+	if !existing.CancelRequested && playlistJobTargetReusable(existing.Stage) {
+		return baseJobID, true, false, nil
+	}
+	if cache != nil {
+		if err := a.loadSubscriptionReusableIndex(cache); err != nil {
+			return "", false, false, err
+		}
+		if reusableID, ok := cache.byBase[baseJobID]; ok {
+			if err := a.supersedePlaylistFamilyExcept(baseJobID, reusableID); err != nil {
+				return "", false, false, err
+			}
+			return reusableID, true, false, nil
+		}
+	}
+	jobID, reused, err := a.replacementPlaylistJobID(baseJobID, existing.Revision)
+	if err != nil {
+		return "", false, false, err
+	}
+	if reused {
+		// 复用上次已创建但旧任务取消未完成的替换任务：补齐取消旧任务族，避免新旧并行。
+		if err := a.supersedePlaylistFamilyExcept(baseJobID, jobID); err != nil {
+			return "", false, false, err
+		}
+		return jobID, true, false, nil
+	}
+	return jobID, false, true, nil
 }
 
 func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []playlistTrack, completeAlbum bool) error {

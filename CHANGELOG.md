@@ -1,3 +1,13 @@
+MusicOps 1.0.101
+
+- **本轮收口**：清零两轮审阅残留 8 项与复核收口 6 项，聚焦凭据回滚、任务替换事务、扫描缓存、候选校验、发布校验与非标准标签。
+- **凭据与设置**：AI Key 保存失败时按旧地址主机的原文和绑定主机恢复，不误删旧主机有效 Key；Cookie 保存按 `app/settings/cookies` 设置键加锁串行化，避免并发覆盖与错误回滚；非 FLAC 容器跳过 `ALBUMARTISTS` 非标准 `-metadata` 键并保持返回字段准确。
+- **订阅替换事务**：`playlist:<baseJobID>` 锁覆盖分配/写盘/创建替换任务全过程，先建新任务再取消旧任务族；复用已有替换任务前补齐旧任务族取消，避免新旧并行；创建后回滚取消新任务的 `flows.Control` 错误返回调用方，不再静默吞错。
+- **扫描缓存防复活**：复用缓存结果不再整份写回；仅按活跃扫描路径追踪失效代数并在扫描结束回收；flush CAS 提交后复查失效代数，删除在 CAS 前并发失效的条目，确保过期快照不会复活。
+- **候选与别名校验**：移除 `兔子舞` 匹配中未校验艺人/专辑/时长的 `penguinsgame` 快捷分支，统一由 Gelato 双语别名约束放行；旧持久化计划缺少 `SelectedSite` 观测或未观测 `SelectedCandidateID` 时失败关闭，不再无条件注入候选队列。
+- **发布校验**：`CheckManifest` 仅放行根 `Contents/_CodeSignature`、嵌套 `.app/Contents/_CodeSignature` 与 `.framework/.../_CodeSignature`，继续拒绝普通目录 `_CodeSignature`；目录符号链接解析真实目标，断链或逃出 bundle 拒绝，bundle 内合法链接跳过重复遍历。
+- **回归与验证**：补充对应回归测试与 `-race` 并发测试；`go build ./...`、`go vet ./...`、Windows/Linux 交叉构建及 `internal/smoke`、`internal/releasegate`、相关 `internal/app` 测试通过。
+
 MusicOps 1.0.100
 
 - **安全与发布边界加固（审阅 issue 1 / issue 4 清零）**：歌词/封面抓取与封面代理强制公网地址策略（DNS 解析后校验 IPv4/IPv6、禁用环境代理绕过、每次重定向复检）；人工/AI 审核 `accept` 校验候选必须来自观测候选；歌单/预检不再向回环地址携带 Vault 凭据，生产模式禁用回环 catalog 覆盖；`startSearch`/`downloadJob` 使用任务级互斥与凭据代次 CAS 防止并发覆盖或删除；`workflow_yml` 输入改由环境变量传递并校验；旧库迁移任务消息清除全部凭据关键字；`mediatx` 按名称加锁并原子发布、回滚校验摘要；容器入口使用 `mktemp` 防符号链接；`releasegate`/`smoke` manifest 拒绝路径穿越并校验文件集合；`audiopublish` 独立临时文件与目录锁；`lrc`/`flactags` 在不支持硬链接的文件系统回退 `O_EXCL` 写入；`dataengine` 仅清理自有临时文件并写入初始化标记；`secretGen` 设置上限与全局序列；路径组件按 GOOS 区分并拒绝 Windows 保留名；SQLite URI DSN 正确转义。

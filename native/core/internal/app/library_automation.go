@@ -139,6 +139,9 @@ func (a *App) saveLibraryAutomationScanCache(doc libraryAutomationScanDocument) 
 	})
 }
 
+// scanCacheBeforeCommit 是测试接缝：在扫描缓存 mutate 完成后、CAS 提交前触发。
+var scanCacheBeforeCommit func()
+
 // updateLibraryAutomationScanCache 在 CAS 重试中重新读取最新文档后只应用本轮增量，
 // 避免把并发失效（refreshPublishedDigests 删除条目）用旧快照写回复活。
 func (a *App) updateLibraryAutomationScanCache(root string, apply func(files map[string]cachedLibraryScan)) error {
@@ -156,8 +159,98 @@ func (a *App) updateLibraryAutomationScanCache(root string, apply func(files map
 			}
 		}
 		apply(doc.Files)
+		if scanCacheBeforeCommit != nil {
+			scanCacheBeforeCommit()
+		}
 		return json.Marshal(doc)
 	})
+}
+
+func scanCacheInvalidationPath(path string) string {
+	clean := filepath.Clean(strings.TrimSpace(path))
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	if runtime.GOOS == "windows" {
+		clean = strings.ToLower(clean)
+	}
+	return clean
+}
+
+// beginScanCacheTracking 只跟踪当前活跃扫描涉及的路径，并在扫描结束后回收失效代数，
+// 避免 scanInvalidGen 随历史路径无限增长。
+func (a *App) beginScanCacheTracking(paths []string) func() {
+	if a == nil || len(paths) == 0 {
+		return func() {}
+	}
+	keys := make([]string, 0, len(paths))
+	a.scanInvalidMu.Lock()
+	if a.scanActivePaths == nil {
+		a.scanActivePaths = map[string]int{}
+	}
+	if a.scanInvalidGen == nil {
+		a.scanInvalidGen = map[string]uint64{}
+	}
+	for _, path := range paths {
+		if strings.TrimSpace(path) == "" {
+			continue
+		}
+		key := scanCacheInvalidationPath(path)
+		a.scanActivePaths[key]++
+		keys = append(keys, key)
+	}
+	a.scanInvalidMu.Unlock()
+	return func() {
+		a.scanInvalidMu.Lock()
+		defer a.scanInvalidMu.Unlock()
+		for _, key := range keys {
+			if a.scanActivePaths[key] <= 1 {
+				delete(a.scanActivePaths, key)
+				delete(a.scanInvalidGen, key)
+			} else {
+				a.scanActivePaths[key]--
+			}
+		}
+		if len(a.scanActivePaths) == 0 {
+			a.scanInvalidGen = map[string]uint64{}
+		}
+	}
+}
+
+// noteScanCacheInvalidation 记录每条路径的失效代数，供进行中的扫描在 flush 时判断
+// 自己读到的快照是否已被并发改写失效。
+func (a *App) noteScanCacheInvalidation(paths ...string) {
+	if a == nil || len(paths) == 0 {
+		return
+	}
+	a.scanInvalidMu.Lock()
+	defer a.scanInvalidMu.Unlock()
+	if len(a.scanActivePaths) == 0 {
+		return
+	}
+	if a.scanInvalidGen == nil {
+		a.scanInvalidGen = map[string]uint64{}
+	}
+	for _, path := range paths {
+		if strings.TrimSpace(path) == "" {
+			continue
+		}
+		key := scanCacheInvalidationPath(path)
+		if a.scanActivePaths[key] <= 0 {
+			continue
+		}
+		a.scanInvalidSeq++
+		a.scanInvalidGen[key] = a.scanInvalidSeq
+	}
+}
+
+func (a *App) scanCacheInvalidationGeneration(path string) uint64 {
+	if a == nil || strings.TrimSpace(path) == "" {
+		return 0
+	}
+	a.scanInvalidMu.Lock()
+	defer a.scanInvalidMu.Unlock()
+	return a.scanInvalidGen[scanCacheInvalidationPath(path)]
 }
 
 // invalidateLibraryAutomationScanEntries 从自动化扫描缓存中移除刚改写标签的文件，
@@ -166,6 +259,7 @@ func (a *App) invalidateLibraryAutomationScanEntries(paths ...string) {
 	if a == nil || a.engine == nil || len(paths) == 0 {
 		return
 	}
+	a.noteScanCacheInvalidation(paths...)
 	currentRoot := filepath.Clean(a.libraryDir())
 	_ = a.updateJSONSetting(libraryAutomationScanKey, func(found bool, raw []byte) ([]byte, error) {
 		if !found || len(raw) == 0 {
@@ -982,6 +1076,9 @@ type libraryAutomationScanResult struct {
 	err     error
 }
 
+// automationScanFile 是 runAutomatedScrape 的测试接缝。
+var automationScanFile = scanAutomationFile
+
 func scanAutomationFile(ctx context.Context, input libraryAutomationScanInput) libraryAutomationScanResult {
 	result := libraryAutomationScanResult{input: input}
 	if ctx.Err() != nil {
@@ -1138,7 +1235,7 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 		go func() {
 			defer workersWG.Done()
 			for input := range jobs {
-				results <- scanAutomationFile(ctx, input)
+				results <- automationScanFile(ctx, input)
 			}
 		}()
 	}
@@ -1162,18 +1259,42 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 	repairSeen := map[string]bool{}
 	checked, reused, failed := 0, 0, 0
 	pendingUpdates := map[string]cachedLibraryScan{}
+	pendingGeneration := map[string]uint64{}
 	pendingDeletes := map[string]bool{}
 	invalidated := map[string]bool{}
+	pathByKey := make(map[string]string, len(inputs))
+	startGeneration := make(map[string]uint64, len(inputs))
+	scanPaths := make([]string, 0, len(inputs))
+	for _, input := range inputs {
+		pathByKey[input.key] = input.path
+		scanPaths = append(scanPaths, input.path)
+	}
+	endScanTracking := a.beginScanCacheTracking(scanPaths)
+	defer endScanTracking()
+	for _, input := range inputs {
+		startGeneration[input.key] = a.scanCacheInvalidationGeneration(input.path)
+	}
 	flushScanCache := func(prune bool) error {
 		if len(pendingUpdates) == 0 && len(pendingDeletes) == 0 && !prune {
 			return nil
 		}
+		written := map[string]string{}
 		err := a.updateLibraryAutomationScanCache(root, func(files map[string]cachedLibraryScan) {
 			for key := range pendingDeletes {
 				delete(files, key)
 			}
 			for key, entry := range pendingUpdates {
+				path, hasPath := pathByKey[key]
+				if hasPath {
+					if gen, hasGen := pendingGeneration[key]; hasGen && a.scanCacheInvalidationGeneration(path) != gen {
+						delete(files, key)
+						continue
+					}
+				}
 				files[key] = entry
+				if hasPath {
+					written[key] = path
+				}
 			}
 			if prune {
 				for key := range files {
@@ -1183,8 +1304,26 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 				}
 			}
 		})
+		if err == nil && len(written) > 0 {
+			// CAS 提交后再次核对失效代数：若失效恰发生在 mutate 检查之后、CAS 提交之前，
+			// 或失效时文档尚无该键，这里删除刚写入的条目，避免旧快照复活。
+			stale := make([]string, 0)
+			for key, path := range written {
+				if gen, hasGen := pendingGeneration[key]; hasGen && a.scanCacheInvalidationGeneration(path) != gen {
+					stale = append(stale, key)
+				}
+			}
+			if len(stale) > 0 {
+				err = a.updateLibraryAutomationScanCache(root, func(files map[string]cachedLibraryScan) {
+					for _, key := range stale {
+						delete(files, key)
+					}
+				})
+			}
+		}
 		if err == nil {
 			pendingUpdates = map[string]cachedLibraryScan{}
+			pendingGeneration = map[string]uint64{}
 			pendingDeletes = map[string]bool{}
 		}
 		return err
@@ -1194,19 +1333,31 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 		seen[result.input.key] = true
 		if result.ok {
 			nextCache.Files[result.input.key] = result.entry
-			delete(pendingDeletes, result.input.key)
-			pendingUpdates[result.input.key] = result.entry
 			if result.reused {
 				reused++
+				delete(pendingUpdates, result.input.key)
+				delete(pendingGeneration, result.input.key)
+			} else {
+				delete(pendingDeletes, result.input.key)
+				gen := startGeneration[result.input.key]
+				if a.scanCacheInvalidationGeneration(result.input.path) != gen {
+					delete(pendingUpdates, result.input.key)
+					delete(pendingGeneration, result.input.key)
+				} else {
+					pendingUpdates[result.input.key] = result.entry
+					pendingGeneration[result.input.key] = gen
+				}
 			}
 		} else if result.missing {
 			delete(nextCache.Files, result.input.key)
 			delete(pendingUpdates, result.input.key)
+			delete(pendingGeneration, result.input.key)
 			pendingDeletes[result.input.key] = true
 			state.update(func(report *libraryAutomationReport) { report.IndexedPruned++ })
 		} else {
 			delete(nextCache.Files, result.input.key)
 			delete(pendingUpdates, result.input.key)
+			delete(pendingGeneration, result.input.key)
 			pendingDeletes[result.input.key] = true
 			failed++
 			state.addError(result.err)
@@ -1252,6 +1403,7 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 	for key := range invalidated {
 		delete(nextCache.Files, key)
 		delete(pendingUpdates, key)
+		delete(pendingGeneration, key)
 		pendingDeletes[key] = true
 	}
 	if err := flushScanCache(completeScan); err != nil {
@@ -1578,6 +1730,7 @@ func (a *App) runAutomatedScrape(ctx context.Context, root string, paths []strin
 	for key := range invalidated {
 		delete(nextCache.Files, key)
 		delete(pendingUpdates, key)
+		delete(pendingGeneration, key)
 		pendingDeletes[key] = true
 	}
 	if err := flushScanCache(false); err != nil {

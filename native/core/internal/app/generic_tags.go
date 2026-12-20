@@ -254,6 +254,9 @@ func genericFFmpegMetadataKey(field string) string {
 		return "disc"
 	case "DATE", "YEAR":
 		return "date"
+	case "ARTISTS", "ALBUMARTISTS":
+		// 多艺人 Vorbis 键在 MP3/M4A 等非 FLAC 容器没有标准对应字段。
+		return "artists"
 	default:
 		return strings.ToLower(strings.TrimSpace(field))
 	}

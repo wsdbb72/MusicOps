@@ -2133,12 +2133,16 @@ func playlistJobNeedsSupersede(job workflow.Job) bool {
 // still queued or blocked; cancelling only the root would leave that child
 // running beside the replacement revision.
 func (a *App) supersedePlaylistFamily(root string) error {
+	return a.supersedePlaylistFamilyExcept(root, "")
+}
+
+func (a *App) supersedePlaylistFamilyExcept(root, keep string) error {
 	family, err := a.flows.Family(root)
 	if err != nil {
 		return err
 	}
 	for _, job := range family {
-		if !playlistJobNeedsSupersede(job) {
+		if job.ID == keep || !playlistJobNeedsSupersede(job) {
 			continue
 		}
 		requestID := boundedReviewRequestID("supersede-" + job.ID + "-" + strconv.FormatUint(job.Revision, 10))
@@ -2151,7 +2155,7 @@ func (a *App) supersedePlaylistFamily(root string) error {
 		return err
 	}
 	for _, job := range family {
-		if playlistJobNeedsSupersede(job) {
+		if job.ID != keep && playlistJobNeedsSupersede(job) {
 			return fmt.Errorf("旧歌单任务 %s 未能安全取消", job.ID)
 		}
 	}
@@ -2274,7 +2278,7 @@ func (a *App) startPlaylistAlbumJobWithStatus(ctx context.Context, client *music
 	// 先成功创建替换任务，再取消旧任务：替换任务创建失败时旧任务保持原状。
 	// 若随后取消失败，撤掉刚创建的替换任务并返回错误，避免并发/重试产生重复任务。
 	if replacing {
-		if err := a.supersedePlaylistFamily(baseJobID); err != nil {
+		if err := a.supersedePlaylistFamilyExcept(baseJobID, jobID); err != nil {
 			nowNS := a.now().UnixNano()
 			_, _ = a.flows.Control(boundedReviewRequestID("cancel-replacement-"+jobID+"-"+strconv.FormatInt(nowNS, 10)), jobID, "cancel", nowNS)
 			return "", false, err

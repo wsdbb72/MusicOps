@@ -41,12 +41,45 @@ func unavailableTokenCandidate(message, class string) error {
 	return &candidateUnavailable{message: message, class: class, token: true}
 }
 
+func acquireCandidateListContains(candidates []AcquireCandidate, site, id string) bool {
+	if site == "" || id == "" {
+		return false
+	}
+	for _, candidate := range candidates {
+		if candidate.Site == site && candidate.CandidateID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func observedCandidateInSite(observation trackersearch.Observation, id string) bool {
+	for _, candidate := range observation.Candidates {
+		if candidate.CandidateID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func selectObservedPlanCandidate(plan SearchPlan, observations map[string]trackersearch.Observation) (SearchPlan, bool) {
+	if plan.SelectedSite == "" || plan.SelectedCandidateID == "" {
+		return plan, false
+	}
+	observation, hasObservation := observations[plan.SelectedSite]
+	if !hasObservation || !observedCandidateInSite(observation, plan.SelectedCandidateID) {
+		plan.SelectedSite, plan.SelectedCandidateID = "", ""
+		// 已持久化的 ranked 候选仍可用于其它站点，但不能保留未观测的 SelectedCandidateID。
+		plan.AcquireCandidates = append([]AcquireCandidate(nil), plan.AcquireCandidates...)
+		return plan, false
+	}
+	plan.AcquireCandidates = acquireCandidatesFromObservations(plan, observations, plan.SelectedSite, plan.SelectedCandidateID)
+	return plan, true
+}
+
 func acquireCandidateOrder(plan SearchPlan) []AcquireCandidate {
 	selected := AcquireCandidate{Site: plan.SelectedSite, CandidateID: plan.SelectedCandidateID}
 	all := plan.AcquireCandidates
-	if len(all) == 0 {
-		all = []AcquireCandidate{selected}
-	}
 	out := make([]AcquireCandidate, 0, len(all)+1)
 	seen := map[string]bool{}
 	add := func(candidate AcquireCandidate) {
@@ -64,9 +97,11 @@ func acquireCandidateOrder(plan SearchPlan) []AcquireCandidate {
 		seen[key] = true
 		out = append(out, candidate)
 	}
-	// The selected candidate is always first, even for an older plan whose
-	// stored ranking has not yet been rewritten by a manual selection.
-	add(selected)
+	// The selected candidate is placed first only when it is already part of
+	// the persisted/observed candidate list; a bare external ID is never injected.
+	if acquireCandidateListContains(all, selected.Site, selected.CandidateID) {
+		add(selected)
+	}
 	for _, candidate := range all {
 		add(candidate)
 	}
@@ -153,15 +188,19 @@ func (a *App) acquire(ctx context.Context, execution *scheduler.Execution, paylo
 	if job.Stage != "requesting" {
 		return a.finishAcquire(held, *job, "candidate", "当前阶段不能获取；尚未下载、尚未入库", "", nil)
 	}
-	if len(plan.AcquireCandidates) == 0 && plan.SelectedSite != "" && plan.SelectedCandidateID != "" {
-		// Tasks created before ranked candidates were persisted still have the
-		// per-site observations. Rebuild the safe order from that durable
-		// evidence instead of stranding the old task or skipping straight to
-		// streaming.
+	if plan.SelectedSite != "" && plan.SelectedCandidateID != "" &&
+		(len(plan.AcquireCandidates) == 0 || !acquireCandidateListContains(plan.AcquireCandidates, plan.SelectedSite, plan.SelectedCandidateID)) {
+		// 旧计划或外部注入的 SelectedCandidateID 必须能在持久观测候选中找到；
+		// 找不到时不能因为 acquireCandidateOrder 的无条件注入而向站点请求任意资源。
+		readObservations := false
 		if inspection, inspectErr := a.flows.Inspect(job.ID); inspectErr == nil {
 			if observations, _, _, observationErr := a.reviewObservations(inspection, plan); observationErr == nil {
-				plan.AcquireCandidates = acquireCandidatesFromObservations(plan, observations, plan.SelectedSite, plan.SelectedCandidateID)
+				plan, _ = selectObservedPlanCandidate(plan, observations)
+				readObservations = true
 			}
+		}
+		if !readObservations {
+			plan.SelectedSite, plan.SelectedCandidateID = "", ""
 		}
 	}
 	candidates := a.allowedAcquireCandidateOrder(plan)

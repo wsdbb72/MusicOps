@@ -767,14 +767,6 @@ func streamTitleIdentityMatches(plan SearchPlan, song streamSong) bool {
 	if streamGelatoRemixAlias(plan, song) || streamGelatoBilingualAlias(plan, song) {
 		return true
 	}
-	expectedCompact := compactIdentityText(expected)
-	candidateCompact := compactIdentityText(song.Name)
-	// The same Gelato recording is distributed under both names. This alias is
-	// narrow enough to test independently of unrelated Penguin's Game covers.
-	if expectedCompact == "兔子舞" && strings.Contains(candidateCompact, "penguinsgame") &&
-		!streamVersionConflict(expected, song.Name) {
-		return true
-	}
 	if plan.ExpectedDuration > 0 && song.Duration > 0 && absInt(song.Duration-plan.ExpectedDuration) <= 3 &&
 		!streamVersionConflict(expected, song.Name) {
 		base := compactIdentityText(stripNeteaseTitleQualifiers(expected))

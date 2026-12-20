@@ -158,7 +158,7 @@ func TestCompilationMergeRelocatesIndexedRecordAndLyrics(t *testing.T) {
 	if err != nil || !found {
 		t.Fatal(source, found, err)
 	}
-	lyrics := filepath.Join(filepath.Dir(source), "01 Song.lrc")
+	lyrics := filepath.Join(filepath.Dir(source), "Song.lrc")
 	if err := os.WriteFile(lyrics, []byte("[00:00.00]lyrics\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestCompilationMergeRelocatesIndexedRecordAndLyrics(t *testing.T) {
 	if _, err := os.Stat(dest); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(dest), "01 Song.lrc")); err != nil {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dest), "Song.lrc")); err != nil {
 		t.Fatal("lyrics sidecar was not moved with the audio:", err)
 	}
 	if _, err := os.Stat(dest + ".lrc"); err != nil {

@@ -45,9 +45,24 @@ type playlistSubscription struct {
 	Platform        string            `json:"platform,omitempty"`
 	RemoteID        string            `json:"remote_id,omitempty"`
 	Storefront      string            `json:"storefront,omitempty"`
-	LastChecked     string            `json:"last_checked,omitempty"`
-	NextCheck       string            `json:"next_check,omitempty"`
-	LastResult      string            `json:"last_result,omitempty"`
+	// ChartPeriod 仅用于 Apple Music 排行榜订阅（weekly / monthly）；与
+	// Platform=applemusic-charts 一起把排行榜行与普通歌单/歌手订阅区分开。
+	ChartPeriod string `json:"chart_period,omitempty"`
+	// Enabled 是排行榜订阅的显式启用标记；普通歌单订阅继续只使用 Paused。
+	// 两者在排行榜行上保持同步，兼容现有暂停/恢复接口。
+	Enabled     *bool  `json:"enabled,omitempty"`
+	LastChecked string `json:"last_checked,omitempty"`
+	NextCheck   string `json:"next_check,omitempty"`
+	LastResult  string `json:"last_result,omitempty"`
+}
+
+// subscriptionEnabled 统一读取启用状态：排行榜行优先看 Enabled，
+// 其它订阅沿用 Paused 的旧语义。
+func subscriptionEnabled(row playlistSubscription) bool {
+	if row.Enabled != nil {
+		return *row.Enabled
+	}
+	return !row.Paused
 }
 
 func (a *App) subscriptionPath() string {
@@ -253,6 +268,10 @@ func (a *App) pauseSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 	row, err := a.updateSubscription(body.PlaylistID, func(row *playlistSubscription) {
 		row.Paused = body.Paused
+		if row.Enabled != nil {
+			enabled := !body.Paused
+			row.Enabled = &enabled
+		}
 		if body.Paused {
 			row.LastResult = "已暂停"
 		} else {
@@ -336,11 +355,15 @@ func (a *App) runDueSubscriptions() {
 	}
 	now := a.now()
 	for _, row := range rows {
-		if row.Paused {
+		if !subscriptionEnabled(row) {
 			continue
 		}
 		next, err := time.Parse(time.RFC3339, row.NextCheck)
 		if err != nil || now.Before(next) {
+			continue
+		}
+		if isAppleMusicChartSubscription(row) {
+			_, _ = a.runAppleMusicChartsSubscription(row.PlaylistID, false)
 			continue
 		}
 		_, _ = a.runSubscriptionCheck(row.PlaylistID, false)
@@ -349,6 +372,11 @@ func (a *App) runDueSubscriptions() {
 
 func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]any, error) {
 	playlistID = normalizeSubscriptionPlaylistID(playlistID)
+	// Apple Music 排行榜订阅与普通歌单订阅共用同一份 subscriptions.json、
+	// 暂停/删除接口与调度循环；检查请求按 ID 前缀路由到排行榜执行器。
+	if isAppleMusicChartSubscriptionID(playlistID) {
+		return a.runAppleMusicChartsSubscription(playlistID, manual)
+	}
 	if !a.subscriptionCheckMu.TryLock() {
 		return nil, errors.New("已有订阅正在检查，请稍后重试")
 	}
@@ -1003,6 +1031,8 @@ func (a *App) updateStoredSubscription(row playlistSubscription) error {
 				merged.RemoteID = latest.RemoteID
 				merged.Storefront = latest.Storefront
 				merged.ArtistID = latest.ArtistID
+				merged.ChartPeriod = latest.ChartPeriod
+				merged.Enabled = latest.Enabled
 				rows[i] = merged
 				return rows, nil
 			}

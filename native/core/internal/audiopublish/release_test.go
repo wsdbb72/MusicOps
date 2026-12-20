@@ -29,7 +29,7 @@ func minimalWAV() []byte {
 	return buf
 }
 
-func TestPublishTrackPaddingMatchesAudioRelease(t *testing.T) {
+func TestPublishNamesDropTrackPrefixAndSuffixDuplicateTitles(t *testing.T) {
 	wav := minimalWAV()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(wav)
@@ -47,10 +47,10 @@ func TestPublishTrackPaddingMatchesAudioRelease(t *testing.T) {
 		track int
 		want  string
 	}{
-		{9, "09 Song.wav"},
-		{10, "10 Song.wav"},
-		{99, "99 Song.wav"},
-		{100, "100 Song.wav"},
+		{9, "Song.wav"},
+		{10, "Song (2).wav"},
+		{99, "Song (3).wav"},
+		{100, "Song (4).wav"},
 	}
 	for _, tc := range cases {
 		res, err := Publish(context.Background(), engine, Request{
@@ -69,6 +69,55 @@ func TestPublishTrackPaddingMatchesAudioRelease(t *testing.T) {
 		if got := filepath.Base(res.Path); got != tc.want {
 			t.Fatalf("track %d filename = %q, want %q", tc.track, got, tc.want)
 		}
+	}
+}
+
+func TestPublishDuplicateTitleSuffixIsDeterministicAndIdempotent(t *testing.T) {
+	wav := minimalWAV()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := append([]byte(nil), wav...)
+		if r.URL.Query().Get("i") == "2" {
+			body[len(body)-1] = 7
+		}
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	engine, err := dataengine.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	lib := filepath.Join(t.TempDir(), "library")
+	firstReq := Request{
+		RequestID: "req-dup-1", Artist: "Artist", Album: "Album", Title: "Shared", Track: 1,
+		Library: lib, SourceURL: srv.URL + "/?i=1", Now: time.Now(),
+	}
+	secondReq := Request{
+		RequestID: "req-dup-2", Artist: "Artist", Album: "Album", Title: "Shared", Track: 2,
+		Library: lib, SourceURL: srv.URL + "/?i=2", Now: time.Now(),
+	}
+	first, err := Publish(context.Background(), engine, firstReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Publish(context.Background(), engine, secondReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(first.Path) != "Shared.wav" || filepath.Base(second.Path) != "Shared (2).wav" {
+		t.Fatalf("duplicate title paths = %q, %q", first.Path, second.Path)
+	}
+	if first.Path == second.Path || first.SHA256 == second.SHA256 {
+		t.Fatalf("duplicate titles must produce distinct files: %+v %+v", first, second)
+	}
+	againFirst, err := Publish(context.Background(), engine, firstReq)
+	if err != nil || !againFirst.Replayed || againFirst.Path != first.Path {
+		t.Fatalf("first replay = %+v err=%v", againFirst, err)
+	}
+	againSecond, err := Publish(context.Background(), engine, secondReq)
+	if err != nil || !againSecond.Replayed || againSecond.Path != second.Path {
+		t.Fatalf("second replay = %+v err=%v", againSecond, err)
 	}
 }
 

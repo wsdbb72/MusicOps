@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -48,7 +49,13 @@ func (a *App) fetchNeteaseSubscriptionArtist(ctx context.Context, id string) (re
 		params := url.Values{"id": {id}, "work_type": {"1"}, "order": {"time"}, "offset": {strconv.Itoa(offset)}, "limit": {strconv.Itoa(pageSize)}}
 		raw, err := a.neteaseGet(ctx, a.neteaseBase()+"/api/v1/artist/songs?"+params.Encode(), a.neteaseCookie())
 		if err != nil {
-			return remotePlaylist{}, err
+			// 首页失败无法核实任何曲目，直接返回错误；后续分页失败保留已取回前缀并显式标记截断，
+			// 避免把不完整目录当作全量结果静默写回。
+			if page == 0 || len(feed.Tracks) == 0 {
+				return remotePlaylist{}, err
+			}
+			feed.Truncated = true
+			break
 		}
 		var response struct {
 			Code  int
@@ -57,9 +64,17 @@ func (a *App) fetchNeteaseSubscriptionArtist(ctx context.Context, id string) (re
 			Total int
 		}
 		if err := json.Unmarshal(raw, &response); err != nil || response.Code != 200 {
-			return remotePlaylist{}, errors.New("无法读取网易云歌手曲目")
+			if page == 0 || len(feed.Tracks) == 0 {
+				return remotePlaylist{}, errors.New("无法读取网易云歌手曲目")
+			}
+			feed.Truncated = true
+			break
 		}
 		if len(response.Songs) == 0 {
+			// 接口声明还有后续（more 或 total 未取完）却返回空页时，标记截断而不是静默结束。
+			if response.More || (response.Total > 0 && offset < response.Total) {
+				feed.Truncated = true
+			}
 			break
 		}
 		for _, item := range response.Songs {
@@ -89,6 +104,10 @@ func (a *App) fetchNeteaseSubscriptionArtist(ctx context.Context, id string) (re
 		}
 		offset += len(response.Songs)
 		more := response.More || (response.Total > 0 && offset < response.Total)
+		// 个别响应缺少 total/more 字段：满页时继续向后翻一页，直到空页/短页确认到底。
+		if !more && response.Total <= 0 && len(response.Songs) >= pageSize {
+			more = true
+		}
 		if !more {
 			break
 		}
@@ -100,4 +119,29 @@ func (a *App) fetchNeteaseSubscriptionArtist(ctx context.Context, id string) (re
 		return remotePlaylist{}, errors.New("网易云未返回该歌手的可核实曲目")
 	}
 	return feed, nil
+}
+
+// neteaseArtistAlbumReleases 把网易云歌手曲目按专辑归并为去重后的发行目录，
+// 保持曲目原有顺序（按时间倒序），供歌手入库处理器逐张入队。
+func neteaseArtistAlbumReleases(tracks []playlistTrack) []mbReleaseGroup {
+	out := make([]mbReleaseGroup, 0, len(tracks))
+	seen := map[string]bool{}
+	for _, track := range tracks {
+		title := strings.TrimSpace(track.Album)
+		if title == "" {
+			continue
+		}
+		key := ""
+		if track.NeteaseAlbumID > 0 {
+			key = fmt.Sprintf("netease-album-%d", track.NeteaseAlbumID)
+		} else {
+			key = "title:" + strings.ToLower(title)
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, mbReleaseGroup{ID: key, Title: title, PrimaryType: "Album"})
+	}
+	return out
 }

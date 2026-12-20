@@ -64,13 +64,15 @@ const searchJSON = `{"releases": [
 ]}`
 
 const detailJSON = `{"id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "title": "First Album", "date": "2019-01-02", "country": "JP", "status": "Official",
+  "barcode": "4988001000001",
   "artist-credit": [{"artist": {"name": "Some Artist"}, "name": "Some Artist"}],
-  "release-group": {"id": "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"},
+  "label-info": [{"catalog-number": "TOCT-1", "label": {"name": "Example Label"}}],
+  "release-group": {"id": "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", "first-release-date": "2018-12-01"},
   "genres": [{"name": "Ambient", "count": 3}, {"name": "Electronic", "count": 1}, {"name": "ambient", "count": 1}],
   "media": [{"position": 1, "track-count": 2, "tracks": [
     {"id": "t1", "title": "Opening", "position": 1, "length": 200000,
      "artist-credit": [{"artist": {"name": "Some Artist"}, "name": "Some Artist"}],
-     "recording": {"id": "22222222-3333-4444-5555-666666666666", "title": "Opening", "length": 200000}},
+     "recording": {"id": "22222222-3333-4444-5555-666666666666", "title": "Opening", "length": 200000, "isrcs": ["JPABCD1900001"]}},
     {"id": "t2", "title": "Closing", "position": 2, "length": 180500,
      "recording": {"id": "33333333-4444-5555-6666-777777777777", "title": "Closing", "length": 180500}}
   ]}]}`
@@ -79,7 +81,7 @@ const incompleteDetailJSON = `{"id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "ti
   "artist-credit": [{"artist": {"name": "Some Artist"}, "name": "Some Artist"}],
   "media": [{"position": 1, "track-count": 2, "tracks": [
     {"id": "t1", "title": "Opening", "position": 1, "length": 200000,
-     "recording": {"id": "22222222-3333-4444-5555-666666666666", "title": "Opening", "length": 200000}},
+     "recording": {"id": "22222222-3333-4444-5555-666666666666", "title": "Opening", "length": 200000, "isrcs": ["JPABCD1900001"]}},
     {"id": "t2", "title": "Closing", "position": 2,
      "recording": {"id": "33333333-4444-5555-6666-777777777777", "title": "Closing"}}
   ]}]}`
@@ -231,8 +233,8 @@ func TestGetReleaseMapping(t *testing.T) {
 	if gotPath != "/ws/2/release/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" {
 		t.Errorf("path = %q, want lower-cased MBID path", gotPath)
 	}
-	if gotInc != "artists+recordings+genres" {
-		t.Errorf("inc = %q, want artists+recordings+genres", gotInc)
+	if gotInc != "artists+recordings+genres+labels+isrcs+release-groups" {
+		t.Errorf("inc = %q, want artists+recordings+genres+labels+isrcs+release-groups", gotInc)
 	}
 	if detail.Title != "First Album" || detail.Date != "2019-01-02" || detail.Country != "JP" {
 		t.Errorf("detail = %+v", detail)
@@ -246,6 +248,10 @@ func TestGetReleaseMapping(t *testing.T) {
 	if detail.ReleaseGroupID != "bbbbbbbb-cccc-dddd-eeee-ffffffffffff" {
 		t.Errorf("ReleaseGroupID = %q", detail.ReleaseGroupID)
 	}
+	if detail.OriginalDate != "2018-12-01" || detail.Label != "Example Label" || detail.CatalogNumber != "TOCT-1" || detail.Barcode != "4988001000001" {
+		t.Errorf("scrape detail fields = orig=%q label=%q cat=%q barcode=%q",
+			detail.OriginalDate, detail.Label, detail.CatalogNumber, detail.Barcode)
+	}
 	if len(detail.Tracks) != 2 {
 		t.Fatalf("got %d tracks, want 2", len(detail.Tracks))
 	}
@@ -256,6 +262,9 @@ func TestGetReleaseMapping(t *testing.T) {
 	if first.LengthMs != 200000 || first.DurationSec != 200 || !first.HasDuration {
 		t.Errorf("first duration = %dms %.1fs has=%v, want 200000ms 200s true",
 			first.LengthMs, first.DurationSec, first.HasDuration)
+	}
+	if first.ISRC != "JPABCD1900001" {
+		t.Errorf("first ISRC = %q, want JPABCD1900001", first.ISRC)
 	}
 	if first.RecordingMBID != "22222222-3333-4444-5555-666666666666" {
 		t.Errorf("first recording MBID = %q", first.RecordingMBID)

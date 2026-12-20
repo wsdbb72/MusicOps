@@ -396,6 +396,9 @@ type neteaseMediaEndpoint struct {
 	BR    int
 }
 
+// neteaseLosslessLevels 是网易云无损音质探测顺序：先请求 Hi-Res 层，再回退 CD 无损层。
+var neteaseLosslessLevels = []string{"hires", "lossless"}
+
 // neteaseV1URLAtLevel queries exactly one quality tier. The caller decides
 // whether the returned audio is genuine Hi-Res or should fall back to 44.1k.
 func (a *App) neteaseV1URLAtLevel(ctx context.Context, song *neteaseSong, level string) (neteaseMediaEndpoint, bool, error) {
@@ -525,7 +528,7 @@ func (a *App) neteaseLossyURL(ctx context.Context, song *neteaseSong) (string, s
 func (a *App) neteaseURLFor(ctx context.Context, song *neteaseSong) (string, string, error) {
 	bestLossyURL, bestLossyType := "", ""
 	bestLossyScore := -1
-	for _, level := range []string{"hires", "lossless"} {
+	for _, level := range neteaseLosslessLevels {
 		ep, found, err := a.neteaseV1URLAtLevel(ctx, song, level)
 		if err != nil {
 			if classifyNeteaseFailure(err) != downloadpolicy.ClassNoResult {
@@ -894,8 +897,11 @@ type neteaseFetchFailure struct {
 func (a *App) fetchNeteaseBestAudio(ctx context.Context, song *neteaseSong) ([]byte, string, *neteaseFetchFailure) {
 	fakeSkipped := ""
 	var pendingLossy []byte
+	var pendingLossless []byte
+	var pendingLosslessRate uint32
+	var pendingLosslessBits int
 	var layerFailure *neteaseFetchFailure
-	for _, level := range []string{"hires", "lossless"} {
+	for _, level := range neteaseLosslessLevels {
 		ep, found, err := a.neteaseV1URLAtLevel(ctx, song, level)
 		if err != nil {
 			class := classifyNeteaseFailure(err)
@@ -941,16 +947,18 @@ func (a *App) fetchNeteaseBestAudio(ctx context.Context, song *neteaseSong) ([]b
 			fakeSkipped = reason
 			continue
 		}
-		qualityNote := "已取到 44.1kHz 无损音频并通过校验"
-		if sampleRate > 44100 {
-			qualityNote = fmt.Sprintf("已取到 Hi-Res 无损音频（%dHz/%dbit）并通过校验", sampleRate, bits)
-		} else if sampleRate != 44100 {
-			qualityNote = fmt.Sprintf("已取到 %s 无损音频并通过校验", neteaseRateLabel(sampleRate))
+		if level == "hires" && sampleRate <= 44100 {
+			// 请求 Hi-Res 层却被服务端降级为普通 CD 无损：先保留有效音频，
+			// 继续探测 lossless 层后再决定最终回退结果。
+			if pendingLossless == nil {
+				pendingLossless, pendingLosslessRate, pendingLosslessBits = body, sampleRate, bits
+			}
+			continue
 		}
-		if fakeSkipped != "" {
-			qualityNote = "已跳过" + fakeSkipped + "，回退 " + neteaseRateLabel(sampleRate) + " 无损音频并通过校验"
-		}
-		return body, qualityNote, nil
+		return body, neteaseLosslessQualityNote(sampleRate, bits, fakeSkipped), nil
+	}
+	if pendingLossless != nil {
+		return pendingLossless, neteaseLosslessQualityNote(pendingLosslessRate, pendingLosslessBits, fakeSkipped), nil
 	}
 	if pendingLossy != nil {
 		note := "仅提供有损音源（待转换）"
@@ -981,6 +989,19 @@ func (a *App) fetchNeteaseBestAudio(ctx context.Context, song *neteaseSong) ([]b
 		note = "已跳过" + fakeSkipped + "，" + note
 	}
 	return body, note, nil
+}
+
+func neteaseLosslessQualityNote(sampleRate uint32, bits int, fakeSkipped string) string {
+	qualityNote := "已取到 44.1kHz 无损音频并通过校验"
+	if sampleRate > 44100 {
+		qualityNote = fmt.Sprintf("已取到 Hi-Res 无损音频（%dHz/%dbit）并通过校验", sampleRate, bits)
+	} else if sampleRate != 44100 {
+		qualityNote = fmt.Sprintf("已取到 %s 无损音频并通过校验", neteaseRateLabel(sampleRate))
+	}
+	if fakeSkipped != "" {
+		qualityNote = "已跳过" + fakeSkipped + "，回退 " + neteaseRateLabel(sampleRate) + " 无损音频并通过校验"
+	}
+	return qualityNote
 }
 
 // neteaseRateLabel 把采样率格式化成入库说明里易读的标签。

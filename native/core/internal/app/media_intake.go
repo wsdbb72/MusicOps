@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/netproxy"
 )
 
@@ -25,7 +26,7 @@ var (
 	reOGTitle   = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']`)
 	reOGDesc    = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']`)
 	reHTMLTitle = regexp.MustCompile(`(?i)<title[^>]*>([^<]+)</title>`)
-	reValidMBID = regexp.MustCompile(`^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|itunes-artist:[0-9]{1,20})$`)
+	reValidMBID = regexp.MustCompile(`^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|itunes-artist:[0-9]{1,20}|netease-artist:[0-9]{1,20})$`)
 )
 
 // intakeAllowedDomains 列出了媒体链接解析允许访问的外部音乐平台与元数据域名白名单，
@@ -547,6 +548,19 @@ type mbArtistCandidate struct {
 	Country        string `json:"country"`
 	Disambiguation string `json:"disambiguation"`
 	Score          int    `json:"score"`
+	// 以下是自描述的摘要字段：前端无需了解各数据源细节即可展示确信度、来源、地区与作品概况。
+	ExactMatch  bool     `json:"exact_match"`
+	Sources     []string `json:"sources,omitempty"`
+	Region      string   `json:"region,omitempty"`
+	Genres      []string `json:"genres,omitempty"`
+	ActiveYears string   `json:"active_years,omitempty"`
+	AlbumCount  int      `json:"album_count,omitempty"`
+	TopSongs    []string `json:"top_songs,omitempty"`
+	Aliases     []string `json:"aliases,omitempty"`
+	NeteaseID   string   `json:"netease_id,omitempty"`
+
+	// source 是候选的主要来源，仅内部排序与去重使用，不参与 JSON 序列化。
+	source string
 }
 
 // itunesCountriesFor 按语种选择海外无审查 iTunes 区域（中文优先 TW+HK 绕过大陆平台屏蔽，日文优先 JP）。
@@ -569,11 +583,15 @@ func itunesCountriesFor(text string) []string {
 }
 
 func mbSearchArtists(ctx context.Context, query string) ([]mbArtistCandidate, error) {
-	out := make([]mbArtistCandidate, 0, 10)
-	seen := map[string]bool{}
+	return (&App{}).searchIntakeArtists(ctx, query)
+}
 
-	// 1. MusicBrainz（宽松查询，兼容简繁别名）
-	endpoint := "https://musicbrainz.org/ws/2/artist/?query=" + url.QueryEscape(query) + "&fmt=json&limit=6"
+// fetchMusicBrainzArtistCandidatesWith 拉取 MusicBrainz 歌手候选；limit 保持为 6 与原行为一致。
+func fetchMusicBrainzArtistCandidatesWith(ctx context.Context, query string, getJSON intakeJSONGetter) ([]mbArtistCandidate, error) {
+	if getJSON == nil {
+		return nil, nil
+	}
+	endpoint := "https://musicbrainz.org/ws/2/artist/?query=" + url.QueryEscape(strings.TrimSpace(query)) + "&fmt=json&limit=6"
 	var resp struct {
 		Artists []struct {
 			ID             string `json:"id"`
@@ -583,30 +601,43 @@ func mbSearchArtists(ctx context.Context, query string) ([]mbArtistCandidate, er
 			Score          int    `json:"score"`
 		} `json:"artists"`
 	}
-	if err := httpGetJSON(ctx, endpoint, &resp); err == nil {
-		for _, item := range resp.Artists {
-			if strings.TrimSpace(item.ID) == "" || strings.TrimSpace(item.Name) == "" {
-				continue
-			}
-			if seen["mb:"+item.ID] {
-				continue
-			}
-			seen["mb:"+item.ID] = true
-			out = append(out, mbArtistCandidate{
-				MBID:           item.ID,
-				Name:           item.Name,
-				Country:        item.Country,
-				Disambiguation: item.Disambiguation,
-				Score:          item.Score,
-			})
-		}
+	if err := getJSON(ctx, endpoint, &resp); err != nil {
+		return nil, err
 	}
+	out := make([]mbArtistCandidate, 0, len(resp.Artists))
+	for _, item := range resp.Artists {
+		id := strings.TrimSpace(item.ID)
+		name := strings.TrimSpace(item.Name)
+		if id == "" || name == "" {
+			continue
+		}
+		out = append(out, mbArtistCandidate{
+			MBID:           id,
+			Name:           name,
+			Country:        strings.TrimSpace(item.Country),
+			Region:         strings.TrimSpace(item.Country),
+			Disambiguation: strings.TrimSpace(item.Disambiguation),
+			Score:          item.Score,
+			Sources:        []string{artistSourceMusicBrainz},
+			source:         artistSourceMusicBrainz,
+		})
+	}
+	return out, nil
+}
 
-	// 2. 海外 iTunes（中文自动查 TW/HK 港台区，收录被大陆屏蔽的独立/敏感歌手）
+// fetchITunesArtistCandidatesWith 拉取海外 iTunes 歌手候选；中文自动查 TW/HK 港台区，
+// 收录被大陆屏蔽的独立/敏感歌手。
+func fetchITunesArtistCandidatesWith(ctx context.Context, query string, getJSON intakeJSONGetter) ([]mbArtistCandidate, error) {
+	if getJSON == nil {
+		return nil, nil
+	}
+	query = strings.TrimSpace(query)
 	countries := itunesCountriesFor(query)
 	if len(countries) > 2 {
 		countries = countries[:2]
 	}
+	out := make([]mbArtistCandidate, 0, len(countries)*5)
+	seen := map[string]bool{}
 	for _, cc := range countries {
 		u := "https://itunes.apple.com/search?term=" + url.QueryEscape(query) + "&entity=musicArtist&country=" + cc + "&limit=5"
 		var ir struct {
@@ -616,7 +647,7 @@ func mbSearchArtists(ctx context.Context, query string) ([]mbArtistCandidate, er
 				PrimaryGenreName string `json:"primaryGenreName"`
 			} `json:"results"`
 		}
-		if httpGetJSON(ctx, u, &ir) != nil {
+		if getJSON(ctx, u, &ir) != nil {
 			continue
 		}
 		for _, a := range ir.Results {
@@ -624,7 +655,8 @@ func mbSearchArtists(ctx context.Context, query string) ([]mbArtistCandidate, er
 			if a.ArtistID <= 0 || name == "" {
 				continue
 			}
-			k := "itunes:" + strings.ToLower(name)
+			// 同一艺人在 TW/HK 两个区域返回相同 artistId，按 ID 去重（名称归一化在合并阶段处理）。
+			k := fmt.Sprintf("itunes:%d", a.ArtistID)
 			if seen[k] {
 				continue
 			}
@@ -633,24 +665,29 @@ func mbSearchArtists(ctx context.Context, query string) ([]mbArtistCandidate, er
 			if disamb == "" {
 				disamb = "Apple Music " + cc
 			}
+			var genres []string
+			if genre := strings.TrimSpace(a.PrimaryGenreName); genre != "" {
+				genres = []string{genre}
+			}
 			out = append(out, mbArtistCandidate{
 				MBID:           fmt.Sprintf("itunes-artist:%d", a.ArtistID),
 				Name:           name,
 				Country:        cc,
+				Region:         cc,
 				Disambiguation: disamb,
 				Score:          90,
+				Genres:         genres,
+				Sources:        []string{artistSourceITunes},
+				source:         artistSourceITunes,
 			})
 		}
-	}
-
-	if len(out) > 8 {
-		out = out[:8]
 	}
 	return out, nil
 }
 
 type mbReleaseGroup struct {
 	ID               string   `json:"id"`
+	UPC              string   `json:"upc,omitempty"`
 	Title            string   `json:"title"`
 	PrimaryType      string   `json:"primary-type"`
 	SecondaryTypes   []string `json:"secondary-types"`
@@ -658,6 +695,77 @@ type mbReleaseGroup struct {
 }
 
 func fetchITunesArtistReleases(ctx context.Context, artistName, itunesArtistID string) []mbReleaseGroup {
+	return fetchITunesArtistReleasesWith(ctx, artistName, itunesArtistID, httpGetJSON)
+}
+
+// itunesArtistCreditMatches 判断 iTunes 搜索返回的合集署名是否属于查询歌手。
+// 旧实现使用裸子串包含（strings.Contains），会把查询 "HoneyWorks" 的专辑结果
+// 误收 "CHiCO with HoneyWorks" 的作品。新规则：
+//  1. 精确大小写折叠相等或 artistnorm 归一化身份相等（Same）直接接受；
+//  2. 候选名包含查询作为整词后缀时（例如 "The Beatles" 对 "Beatles"），只有
+//     在 artistnorm.Key/Same 证明两者是同一艺人时才接受；缺少同一性证据时
+//     拒绝（"CHiCO with HoneyWorks" 与 "HoneyWorks" 的归一化键不同，因此拒绝）。
+func itunesArtistCreditMatches(query, candidate string) bool {
+	q := strings.TrimSpace(query)
+	c := strings.TrimSpace(candidate)
+	if q == "" || c == "" {
+		return false
+	}
+	if strings.EqualFold(q, c) {
+		return true
+	}
+	if artistnorm.Same(q, c) {
+		return true
+	}
+	if containsWholeTokenSuffix(c, q) {
+		// 整词后缀命中仍须同一性证据；artistnorm.Same 已在上方判断，这里显式记录规则
+		// 并在未来增加更多已审核别名时继续复用同一个判定。
+		return artistnorm.Same(q, c)
+	}
+	return false
+}
+
+func containsWholeTokenSuffix(candidate, query string) bool {
+	candidateTokens := artistNameTokens(candidate)
+	queryTokens := artistNameTokens(query)
+	if len(queryTokens) == 0 || len(candidateTokens) <= len(queryTokens) {
+		return false
+	}
+	return tokensSuffixEqual(candidateTokens, queryTokens)
+}
+
+// releaseGroupIdentityKey 优先使用 MBID/来源 ID，其次 UPC，最后才回退到“标题+发行日期”。
+// 只有缺少稳定 ID 时才按标题+日期去重，避免把同名但不同发行（不同 MBID/不同日期）误合并。
+func releaseGroupIdentityKey(rg mbReleaseGroup) string {
+	if id := strings.ToLower(strings.TrimSpace(rg.ID)); id != "" {
+		return "id:" + id
+	}
+	if upc := strings.ToLower(strings.TrimSpace(rg.UPC)); upc != "" {
+		return "upc:" + upc
+	}
+	title := strings.ToLower(strings.TrimSpace(rg.Title))
+	date := strings.TrimSpace(rg.FirstReleaseDate)
+	return "title:" + title + "|date:" + date
+}
+
+func sortReleaseGroups(all []mbReleaseGroup) {
+	sort.SliceStable(all, func(i, j int) bool {
+		if all[i].FirstReleaseDate != all[j].FirstReleaseDate {
+			return all[i].FirstReleaseDate > all[j].FirstReleaseDate
+		}
+		ti := strings.ToLower(strings.TrimSpace(all[i].Title))
+		tj := strings.ToLower(strings.TrimSpace(all[j].Title))
+		if ti != tj {
+			return ti < tj
+		}
+		return strings.ToLower(strings.TrimSpace(all[i].ID)) < strings.ToLower(strings.TrimSpace(all[j].ID))
+	})
+}
+
+func fetchITunesArtistReleasesWith(ctx context.Context, artistName, itunesArtistID string, getJSON intakeJSONGetter) []mbReleaseGroup {
+	if getJSON == nil {
+		return nil
+	}
 	var out []mbReleaseGroup
 	seen := map[string]bool{}
 	countries := itunesCountriesFor(artistName)
@@ -683,7 +791,7 @@ func fetchITunesArtistReleases(ctx context.Context, artistName, itunesArtistID s
 				ReleaseDate    string `json:"releaseDate"`
 			} `json:"results"`
 		}
-		if httpGetJSON(ctx, u, &d) != nil {
+		if getJSON(ctx, u, &d) != nil {
 			continue
 		}
 		for _, it := range d.Results {
@@ -694,57 +802,86 @@ func fetchITunesArtistReleases(ctx context.Context, artistName, itunesArtistID s
 			if title == "" {
 				continue
 			}
-			if itunesArtistID == "" && artistName != "" {
-				an := strings.ToLower(strings.TrimSpace(it.ArtistName))
-				qa := strings.ToLower(strings.TrimSpace(artistName))
-				if an != qa && !strings.Contains(an, qa) && !strings.Contains(qa, an) {
-					continue
-				}
-			}
-			key := strings.ToLower(title)
-			if seen[key] {
+			if itunesArtistID == "" && artistName != "" && !itunesArtistCreditMatches(artistName, it.ArtistName) {
 				continue
 			}
-			seen[key] = true
 			yr := extractReleaseYear(it.ReleaseDate)
-			out = append(out, mbReleaseGroup{
+			rg := mbReleaseGroup{
 				ID:               fmt.Sprintf("itunes-%d", it.CollectionID),
 				Title:            title,
 				PrimaryType:      "Album",
 				FirstReleaseDate: yr,
-			})
+			}
+			key := releaseGroupIdentityKey(rg)
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, rg)
 		}
 	}
 	return out
 }
 
-// mbArtistOfficialReleases 拉取歌手权威发行目录：优先 MusicBrainz Album/EP；若不足 3 张自动补齐 Single 及海外 iTunes 港台发行。
+const (
+	// mbReleasePageLimit 是 MusicBrainz release-group 每页条数。
+	mbReleasePageLimit = 100
+	// mbMaxReleasePages 是每种发行类型最多翻页数（50 × 100 = 5000 组），
+	// 达到上限时通过 Truncated 标记显式告知调用方，绝不静默截断。
+	mbMaxReleasePages = 50
+)
+
+// mbArtistOfficialReleases 保留旧签名供兼容调用；截断状态由
+// mbArtistOfficialReleasesReport 返回。
 func mbArtistOfficialReleases(ctx context.Context, mbid, artistName string) ([]mbReleaseGroup, error) {
+	all, _, err := mbArtistOfficialReleasesReport(ctx, mbid, artistName, httpGetJSON)
+	return all, err
+}
+
+// mbArtistOfficialReleasesReport 拉取歌手权威发行目录：优先 MusicBrainz Album/EP；
+// 若不足 3 张自动补齐 Single 及海外 iTunes 港台发行。返回的 truncated 表示目录在
+// 分页上限（mbMaxReleasePages）或中途失败处停止，调用方必须向用户展示该标记。
+func mbArtistOfficialReleasesReport(ctx context.Context, mbid, artistName string, getJSON intakeJSONGetter) ([]mbReleaseGroup, bool, error) {
 	if strings.HasPrefix(mbid, "itunes-artist:") {
 		aid := strings.TrimPrefix(mbid, "itunes-artist:")
-		all := fetchITunesArtistReleases(ctx, artistName, aid)
-		sort.Slice(all, func(i, j int) bool { return all[i].FirstReleaseDate > all[j].FirstReleaseDate })
-		return all, nil
+		all := fetchITunesArtistReleasesWith(ctx, artistName, aid, getJSON)
+		sortReleaseGroups(all)
+		return all, false, nil
+	}
+	if getJSON == nil {
+		return nil, false, errors.New("缺少 JSON 抓取器")
 	}
 	excludedSecondary := map[string]bool{
 		"Compilation": true, "Remix": true, "DJ-mix": true,
 		"Mixtape/Street": true, "Live": true, "Interview": true,
 		"Spokenword": true, "Audiobook": true, "Demo": true,
 	}
-	var all []mbReleaseGroup
+	all := make([]mbReleaseGroup, 0, 32)
 	seen := map[string]bool{}
-	const (
-		mbReleasePageLimit = 100
-		mbMaxReleasePages  = 5
-	)
+	truncated := false
+	addRelease := func(rg mbReleaseGroup) {
+		title := strings.TrimSpace(rg.Title)
+		if title == "" {
+			return
+		}
+		rg.Title = title
+		key := releaseGroupIdentityKey(rg)
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		all = append(all, rg)
+	}
 	collect := func(rtypes []string) error {
 		var lastErr error
 		for _, rtype := range rtypes {
+			previousShortPage := false
 			for page := 0; page < mbMaxReleasePages; page++ {
 				if ctx.Err() != nil {
 					if len(all) == 0 {
 						return ctx.Err()
 					}
+					truncated = true
 					return nil
 				}
 				offset := page * mbReleasePageLimit
@@ -756,10 +893,17 @@ func mbArtistOfficialReleases(ctx context.Context, mbid, artistName string) ([]m
 					ReleaseGroups     []mbReleaseGroup `json:"release-groups"`
 					ReleaseGroupCount int              `json:"release-group-count"`
 				}
-				if err := httpGetJSON(ctx, endpoint, &resp); err != nil {
+				if err := getJSON(ctx, endpoint, &resp); err != nil {
 					if page == 0 {
 						lastErr = err
 					}
+					// 上一页已经不足一页说明已到末尾，后续页请求失败不视为截断。
+					if !previousShortPage && (page > 0 || len(all) > 0) {
+						truncated = true
+					}
+					break
+				}
+				if len(resp.ReleaseGroups) == 0 {
 					break
 				}
 				for _, rg := range resp.ReleaseGroups {
@@ -773,18 +917,11 @@ func mbArtistOfficialReleases(ctx context.Context, mbid, artistName string) ([]m
 					if skip {
 						continue
 					}
-					key := strings.ToLower(strings.TrimSpace(rg.Title))
-					if key == "" || seen[key] {
-						continue
-					}
-					seen[key] = true
-					all = append(all, rg)
+					addRelease(rg)
 				}
-				if len(resp.ReleaseGroups) < mbReleasePageLimit {
-					break
-				}
-				if resp.ReleaseGroupCount > 0 && offset+len(resp.ReleaseGroups) >= resp.ReleaseGroupCount {
-					break
+				previousShortPage = len(resp.ReleaseGroups) < mbReleasePageLimit
+				if page == mbMaxReleasePages-1 {
+					truncated = true
 				}
 			}
 		}
@@ -794,25 +931,19 @@ func mbArtistOfficialReleases(ctx context.Context, mbid, artistName string) ([]m
 		return nil
 	}
 	if err := collect([]string{"album", "ep"}); err != nil {
-		return nil, err
+		return nil, truncated, err
 	}
 	// 若正规专辑/EP 少于 3 张（例如网络/独立/被封禁歌手以单曲为主），自动补充 Single 及海外 iTunes 港台区发行
 	if len(all) < 3 {
 		_ = collect([]string{"single"})
 		if strings.TrimSpace(artistName) != "" {
-			for _, it := range fetchITunesArtistReleases(ctx, artistName, "") {
-				key := strings.ToLower(strings.TrimSpace(it.Title))
-				if key != "" && !seen[key] {
-					seen[key] = true
-					all = append(all, it)
-				}
+			for _, it := range fetchITunesArtistReleasesWith(ctx, artistName, "", getJSON) {
+				addRelease(it)
 			}
 		}
 	}
-	sort.Slice(all, func(i, j int) bool {
-		return all[i].FirstReleaseDate > all[j].FirstReleaseDate
-	})
-	return all, nil
+	sortReleaseGroups(all)
+	return all, truncated, nil
 }
 
 func shortHash(s string) string {
@@ -1023,7 +1154,7 @@ func (a *App) intakeArtistSearchHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	artists, err := mbSearchArtists(ctx, strings.TrimSpace(body.Query))
+	artists, err := a.searchIntakeArtists(ctx, strings.TrimSpace(body.Query))
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "MusicBrainz 查询失败：" + err.Error()})
 		return
@@ -1053,14 +1184,46 @@ func (a *App) intakeArtistApplyHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "歌手 MBID 格式无效"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	releases, err := mbArtistOfficialReleases(ctx, mbid, artistName)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "获取歌手专辑目录失败：" + err.Error()})
-		return
+	var releases []mbReleaseGroup
+	var truncated bool
+	artistPlatform := "musicbrainz"
+	artistRemoteID := mbid
+	if strings.HasPrefix(mbid, "netease-artist:") {
+		// 网易云歌手候选：复用现有网易云歌手订阅拉取与分页逻辑，把艺人 ID 一并写入订阅行，
+		// 后续周期刷新由 subscriptions.go 通过 ArtistID 调用 fetchNeteaseSubscriptionArtist。
+		artistID, idErr := neteaseSubscriptionArtistID(strings.TrimPrefix(mbid, "netease-artist:"))
+		if idErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "网易云歌手 ID 无效"})
+			return
+		}
+		remote, fetchErr := a.fetchNeteaseSubscriptionArtist(ctx, artistID)
+		if fetchErr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "获取歌手专辑目录失败：" + fetchErr.Error()})
+			return
+		}
+		releases = neteaseArtistAlbumReleases(remote.Tracks)
+		truncated = remote.Truncated
+		if strings.TrimSpace(remote.Name) != "" {
+			artistName = strings.TrimSpace(remote.Name)
+		}
+		artistPlatform = "netease"
+		artistRemoteID = artistID
+	} else {
+		var err error
+		releases, truncated, err = mbArtistOfficialReleasesReport(ctx, mbid, artistName, httpGetJSON)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "获取歌手专辑目录失败：" + err.Error()})
+			return
+		}
 	}
 	pid := "mb-artist-" + strings.ReplaceAll(mbid, ":", "-")
+	artistID := ""
+	if artistPlatform == "netease" {
+		pid = "netease-artist-" + artistRemoteID
+		artistID = artistRemoteID
+	}
 	queued := 0
 	now := time.Now()
 	for i, rg := range releases {
@@ -1070,7 +1233,7 @@ func (a *App) intakeArtistApplyHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		jobID := subscriptionJobID(pid, albumTitle, now, i)
 		tracks := []playlistTrack{{
-			Artist: strings.TrimSpace(body.Name),
+			Artist: artistName,
 			Title:  albumTitle,
 			Album:  albumTitle,
 		}}
@@ -1081,16 +1244,21 @@ func (a *App) intakeArtistApplyHandler(w http.ResponseWriter, r *http.Request) {
 	subscribed := false
 	if body.Subscribe {
 		hours := clampedIntervalHours(body.IntervalHours, 24)
+		lastResult := fmt.Sprintf("已入队 %d 张正规专辑/EP", queued)
+		if truncated {
+			lastResult += "（专辑目录达到分页上限，结果已截断）"
+		}
 		sub := playlistSubscription{
 			PlaylistID:      pid,
-			Name:            "歌手：" + strings.TrimSpace(body.Name),
-			Platform:        "musicbrainz",
-			RemoteID:        strings.TrimSpace(body.MBID),
+			ArtistID:        artistID,
+			Name:            "歌手：" + strings.TrimSpace(artistName),
+			Platform:        artistPlatform,
+			RemoteID:        artistRemoteID,
 			IntervalHours:   hours,
 			IncludeExisting: true,
 			LastChecked:     now.UTC().Format(time.RFC3339),
 			NextCheck:       now.Add(time.Duration(hours) * time.Hour).UTC().Format(time.RFC3339),
-			LastResult:      fmt.Sprintf("已入队 %d 张正规专辑/EP", queued),
+			LastResult:      lastResult,
 		}
 		if err := a.upsertStoredSubscription(sub); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{
@@ -1108,11 +1276,12 @@ func (a *App) intakeArtistApplyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
-		"artist":     body.Name,
+		"artist":     artistName,
 		"mbid":       body.MBID,
 		"releases":   len(releases),
 		"queued":     queued,
 		"subscribed": subscribed,
+		"truncated":  truncated,
 	})
 }
 

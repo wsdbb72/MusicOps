@@ -112,6 +112,43 @@ func TestDesiredTagsCarriesIdentityAndStyleFields(t *testing.T) {
 	}
 }
 
+// 最详尽刮削字段：原始日期/厂牌/目录号/条码/ISRC/MOOD/演职员/简介都必须传递，
+// 空值不得生成标签。
+func TestDesiredTagsCarriesDetailedScrapeFields(t *testing.T) {
+	view := &catalogReleaseView{
+		ReleaseID: "mbid:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", Title: "First Album", Date: "2019-01-02",
+		OriginalDate: "2018-12-01", Label: "Example Label", CatalogNumber: "TOCT-1", Barcode: "4988001000001",
+		Mood: "Calm", AlbumDescription: "专辑简介", ArtistBio: "歌手简介",
+	}
+	track := catalogReleaseTrack{
+		Title: "Opening", Position: 1, ISRC: "JPABCD1900001",
+		Artists: []string{"Some Artist", "Guest"},
+	}
+	desired := desiredTags(view, track)
+	checks := map[string]string{
+		"ORIGINALDATE":      "2018-12-01",
+		"LABEL":             "Example Label",
+		"CATALOGNUMBER":     "TOCT-1",
+		"BARCODE":           "4988001000001",
+		"ISRC":              "JPABCD1900001",
+		"MOOD":              "Calm",
+		"DESCRIPTION":       "专辑简介",
+		"ARTISTDESCRIPTION": "歌手简介",
+		"CREDITS":           "Some Artist; Guest",
+	}
+	for key, want := range checks {
+		if got := strings.Join(desired[key], "; "); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	empty := desiredTags(&catalogReleaseView{Title: "Album"}, catalogReleaseTrack{Title: "Song", Position: 1})
+	for _, key := range []string{"ORIGINALDATE", "LABEL", "CATALOGNUMBER", "BARCODE", "ISRC", "MOOD", "DESCRIPTION", "ARTISTDESCRIPTION", "CREDITS"} {
+		if _, exists := empty[key]; exists {
+			t.Errorf("empty catalog produced %s tag: %v", key, empty[key])
+		}
+	}
+}
+
 func TestLyricsSidecarEndsWithAttribution(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "attributed.flac")

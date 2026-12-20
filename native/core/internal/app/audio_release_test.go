@@ -86,7 +86,7 @@ func TestVerifiedAudioIngestsLocallyAndTorrentDoesNot(t *testing.T) {
 		t.Fatal(receipt, err, released.Body.String())
 	}
 	sourceHash, err := wavflac.PCMHash(filepath.Join(incoming, "song.wav"))
-	publishedHash, readErr := wavflac.PCMHash(filepath.Join(application.Dir, "library-audio", "Artist", "Album", "01 Title.flac"))
+	publishedHash, readErr := wavflac.PCMHash(filepath.Join(application.Dir, "library-audio", "Artist", "Album", "Title.flac"))
 	if err != nil || readErr != nil || sourceHash != publishedHash {
 		t.Fatal(err, readErr, sourceHash, publishedHash)
 	}
@@ -225,10 +225,10 @@ func TestSecondTrackAndOriginThroughHTTP(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(incoming, "one.wav")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(application.Dir, "library-audio", "Artist", "Album", "01 One.flac")); err != nil {
+	if _, err := os.Stat(filepath.Join(application.Dir, "library-audio", "Artist", "Album", "One.flac")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(application.Dir, "library-audio", "Artist", "Album", "02 Two.flac")); err != nil {
+	if _, err := os.Stat(filepath.Join(application.Dir, "library-audio", "Artist", "Album", "Two.flac")); err != nil {
 		t.Fatal(err)
 	}
 	bad := postCode(t, application, "/v1/audio/release", map[string]any{

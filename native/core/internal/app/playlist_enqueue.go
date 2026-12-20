@@ -2017,6 +2017,7 @@ func (a *App) enqueuePlaylistTracks(ctx context.Context, playlistJobID string, r
 	}
 	seenTracks := map[string]bool{}
 	seenAlbums := map[string]bool{}
+	albumJobIDs := map[string]string{}
 	createdSet := map[string]bool{}
 	reusedSet := map[string]bool{}
 	for _, index := range indices {
@@ -2057,6 +2058,9 @@ func (a *App) enqueuePlaylistTracks(ctx context.Context, playlistJobID string, r
 		if albumCompletion && album != "" {
 			key := playlistAlbumGroupKey(row, album)
 			if seenAlbums[key] {
+				if !present[index] {
+					a.recordPlaylistPlacementForManifest(playlistJobID, rows, index, row, albumJobIDs[key])
+				}
 				continue
 			}
 			jobID, reused, err := a.startPlaylistAlbumJobWithStatus(ctx, client, playlistJobID, sites, budget, row, albumCompletion, opts.NeteaseOnly)
@@ -2065,6 +2069,10 @@ func (a *App) enqueuePlaylistTracks(ctx context.Context, playlistJobID string, r
 				continue
 			}
 			seenAlbums[key] = true
+			albumJobIDs[key] = jobID
+			if !present[index] {
+				a.recordPlaylistPlacementForManifest(playlistJobID, rows, index, row, jobID)
+			}
 			if reused {
 				if !reusedSet[jobID] {
 					reusedSet[jobID] = true
@@ -2081,6 +2089,9 @@ func (a *App) enqueuePlaylistTracks(ctx context.Context, playlistJobID string, r
 		if err != nil {
 			report.Unmatched = append(report.Unmatched, artist+" - "+title+": "+err.Error())
 			continue
+		}
+		if !present[index] {
+			a.recordPlaylistPlacementForManifest(playlistJobID, rows, index, row, jobID)
 		}
 		if reused {
 			if !reusedSet[jobID] {

@@ -162,14 +162,14 @@ func TestCompilationMergeRollsBackCompletedMovesAndWritesReceipt(t *testing.T) {
 	writeToneWAV(t, filepath.Join(incoming, "a.wav"), 440)
 	writeToneWAV(t, filepath.Join(incoming, "b.wav"), 660)
 	first, err := audiorelease.Release(context.Background(), application.engine, audiorelease.Request{
-		RequestID: "comp-a", RootID: "root-a", Artist: "AArtist", Album: "合辑", Title: "Song", Track: 1,
+		RequestID: "comp-a", RootID: "root-a", Artist: "AArtist", Album: "合辑", Title: "Song A", Track: 1,
 		SourceName: "a.wav", Incoming: incoming, Library: library,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	second, err := audiorelease.Release(context.Background(), application.engine, audiorelease.Request{
-		RequestID: "comp-b", RootID: "root-b", Artist: "BArtist", Album: "合辑", Title: "Song", Track: 2,
+		RequestID: "comp-b", RootID: "root-b", Artist: "BArtist", Album: "合辑", Title: "Song B", Track: 2,
 		SourceName: "b.wav", Incoming: incoming, Library: library,
 	})
 	if err != nil {

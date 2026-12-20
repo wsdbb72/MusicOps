@@ -3107,8 +3107,9 @@ func (a *App) enqueueLibraryMaintenanceWorkflows(ctx context.Context, byDir map[
 		}
 		if settings.Upgrade && upgradeJobs < upgradeLimit {
 			lossy := make([]localWorkflowTrack, 0)
+			hiResUpgrade := settings.upgradeHiResEnabled()
 			for _, track := range tracks {
-				if isLossyUpgradeSource(track.Codec) {
+				if localTrackUpgradeEligible(track, hiResUpgrade) {
 					lossy = append(lossy, track)
 				}
 			}

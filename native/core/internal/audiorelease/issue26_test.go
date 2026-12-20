@@ -16,8 +16,8 @@ func TestIssue26_R2_RelocateRemovesOldPathIndexes(t *testing.T) {
 	if err != nil || !got.LibraryPublished {
 		t.Fatal(got, err)
 	}
-	published := filepath.Join(library, "Artist", "Album", "01 Title.wav")
-	moved := filepath.Join(library, "Artist", "Album", "01 Title (moved).wav")
+	published := filepath.Join(library, "Artist", "Album", "Title.wav")
+	moved := filepath.Join(library, "Artist", "Album", "Title (moved).wav")
 	if err := os.Rename(published, moved); err != nil {
 		t.Fatal(err)
 	}

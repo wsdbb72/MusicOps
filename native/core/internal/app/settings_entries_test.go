@@ -427,7 +427,7 @@ func TestLibraryDirCustomPublish(t *testing.T) {
 		t.Fatal(posted.Code, posted.Body.String())
 	}
 	waitJob(t, application, "pub-lib", "completed")
-	published, err := os.ReadFile(filepath.Join(library, "Artist", "Album", "01 Title.wav"))
+	published, err := os.ReadFile(filepath.Join(library, "Artist", "Album", "Title.wav"))
 	if err != nil || !bytes.Equal(wav, published) {
 		t.Fatal(err)
 	}
@@ -444,7 +444,7 @@ func TestLibraryDirCustomPublish(t *testing.T) {
 	if err := json.NewDecoder(entries.Body).Decode(&listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Entries) != 1 || listed.Entries[0].File != "Artist/Album/01 Title.wav" || listed.Entries[0].LibraryDir != library {
+	if len(listed.Entries) != 1 || listed.Entries[0].File != "Artist/Album/Title.wav" || listed.Entries[0].LibraryDir != library {
 		t.Fatalf("%+v", listed)
 	}
 }
@@ -490,7 +490,7 @@ func TestLibraryDirSymlinkResolves(t *testing.T) {
 		t.Fatal(posted.Code, posted.Body.String())
 	}
 	waitJob(t, application, "pub-link", "completed")
-	published, err := os.ReadFile(filepath.Join(real, "Artist", "Album", "01 Title.wav"))
+	published, err := os.ReadFile(filepath.Join(real, "Artist", "Album", "Title.wav"))
 	if err != nil || !bytes.Equal(wav, published) {
 		t.Fatal(err)
 	}

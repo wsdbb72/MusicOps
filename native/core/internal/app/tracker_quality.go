@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wsdbb72/MusicOps/native/core/internal/downloadpolicy"
 	"github.com/wsdbb72/MusicOps/native/core/internal/trackersearch"
 )
 
@@ -13,6 +14,15 @@ var (
 	qualityBitDepthPattern   = regexp.MustCompile(`(?i)(?:\b|/)(16|24|32)[ -]?bit\b`)
 	qualitySampleRatePattern = regexp.MustCompile(`(?i)(?:\b|/)(44\.1|48|88\.2|96|176\.4|192|352\.8|384)\s?k(?:hz)?\b|(?:\b|/)(?:16|24|32)\s*(?:-?\s*bit)?\s*/\s*(44\.1|48|88\.2|96|176\.4|192|352\.8|384)(?:/|\b)`)
 	qualityBitratePattern    = regexp.MustCompile(`(?i)(?:\b|_)(64|96|128|160|192|224|256|320|1411)\s?(?:kbps|k)\b`)
+	qualityHiResMarker       = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:hi-?res|hi_res|hires|高解析)(?:[^a-z0-9]|$)`)
+	qualityLossyMarker       = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:lossy|mp3|mpeg|aac|opus|vorbis|ogg|wma)(?:[^a-z0-9]|$)|有损|有損`)
+)
+
+// 统一音质档位：Hi-Res 严格高于普通无损，普通无损严格高于有损。
+const (
+	qualityTierLossy    = 0
+	qualityTierLossless = 1
+	qualityTierHiRes    = 2
 )
 
 type candidateQualityRank struct {
@@ -24,6 +34,150 @@ type candidateQualityRank struct {
 	Free       int
 	Seeders    int
 	SiteOrder  int
+	// LossySource 标记来源明确为有损转码（例如引擎写入的 -lossy 标记），
+	// 即使容器是 FLAC 也必须排在任何无损候选之后。
+	LossySource int
+	// HiRes 标记标题/元数据中明确声明 Hi-Res 但缺少具体位深/采样率的候选。
+	HiRes int
+	// SourceOrder 是归一化后的流媒体来源顺序（数值越大越靠前），
+	// 仅在音质完全相同时用于确定性排序。
+	SourceOrder int
+	// Title/ID 作为最终的确定性平局裁决，避免同一批输入不同顺序得到不同结果。
+	Title string
+	ID    string
+}
+
+// qualityTier 返回候选所属的统一音质档位。LossySource 或未标记无损时一律按有损处理。
+func (r candidateQualityRank) qualityTier() int {
+	if r.LossySource > 0 || r.Lossless <= 0 {
+		return qualityTierLossy
+	}
+	if r.HiRes > 0 || r.BitDepth >= 24 || r.SampleRate > 44100 {
+		return qualityTierHiRes
+	}
+	return qualityTierLossless
+}
+
+// normalizeQualityTieText 归一化最终平局裁决使用的标题/标识，保证排序可复现。
+func normalizeQualityTieText(value string) string {
+	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(value)), " "))
+}
+
+// streamSourcePriority 返回来源在规范回退顺序中的优先级，数值越大越靠前。
+func streamSourcePriority(source string) int {
+	name := strings.ToLower(strings.TrimSpace(source))
+	name = strings.TrimSuffix(name, "-lossy")
+	order := downloadpolicy.CanonicalOrder()
+	for index, item := range order {
+		if item == name {
+			return len(order) - index
+		}
+	}
+	return 0
+}
+
+func hasHiResQualityMarker(text string) bool {
+	return qualityHiResMarker.MatchString(strings.ToLower(text))
+}
+
+func hasLossyQualityMarker(text string) bool {
+	return qualityLossyMarker.MatchString(strings.ToLower(text))
+}
+
+func isLosslessQualityText(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" || hasLossyQualityMarker(lower) {
+		return false
+	}
+	for _, marker := range []string{"flac", "alac", "wav", "aiff", "dsd", "lossless", "无损", "無損"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return isLosslessCandidateFormat("", "", lower)
+}
+
+// streamCandidateQualityRank 将流媒体引擎/来源与质量标签转换为同一套排序键。
+// 带有 -lossy 或明确有损标签的候选始终属于有损档，不能压过任何无损候选。
+func streamCandidateQualityRank(source, quality string) candidateQualityRank {
+	baseSource := strings.ToLower(strings.TrimSpace(source))
+	baseSource = strings.TrimSuffix(baseSource, "-lossy")
+	text := strings.ToLower(strings.TrimSpace(strings.TrimSpace(source) + " " + quality))
+	rank := candidateQualityRank{SourceOrder: streamSourcePriority(baseSource)}
+	if strings.Contains(strings.ToLower(source), "-lossy") || hasLossyQualityMarker(text) {
+		rank.LossySource = 1
+		return rank
+	}
+	if !isLosslessQualityText(text) {
+		return rank
+	}
+	rank.Lossless, rank.BitDepth, rank.SampleRate = 1, 16, 44100
+	if bits := firstQualityInt(qualityBitDepthPattern, text); bits > 0 {
+		rank.BitDepth = bits
+	}
+	if rate := firstQualityRate(text); rate > 0 {
+		rank.SampleRate = rate
+	}
+	if hasHiResQualityMarker(text) || rank.BitDepth >= 24 || rank.SampleRate > 44100 {
+		rank.HiRes = 1
+	}
+	return rank
+}
+
+// streamSongQualityRank 在来源质量标签基础上合并引擎返回的可选位深/采样率元数据。
+func streamSongQualityRank(song streamSong) candidateQualityRank {
+	rank := streamCandidateQualityRank(song.Source, song.Quality)
+	if song.BitDepth > 0 || song.SampleRate > 0 {
+		if rank.LossySource > 0 {
+			return rank
+		}
+		rank.Lossless, rank.BitDepth, rank.SampleRate = 1, 16, 44100
+		if song.BitDepth > 0 {
+			rank.BitDepth = song.BitDepth
+		}
+		if song.SampleRate > 0 {
+			rank.SampleRate = song.SampleRate
+		}
+		if rank.BitDepth >= 24 || rank.SampleRate > 44100 {
+			rank.HiRes = 1
+		}
+	}
+	rank.Title = normalizeQualityTieText(song.Name)
+	rank.ID = normalizeQualityTieText(song.ID)
+	return rank
+}
+
+// acquireCandidateQualityRank 解析持久化候选的质量说明，用于恢复质量优先顺序。
+func acquireCandidateQualityRank(candidate AcquireCandidate) candidateQualityRank {
+	text := strings.ToLower(strings.TrimSpace(candidate.Quality))
+	rank := candidateQualityRank{
+		SiteOrder:   siteOrder(candidate.Site),
+		SourceOrder: streamSourcePriority(candidate.Site),
+		Title:       normalizeQualityTieText(candidate.Title),
+		ID:          normalizeQualityTieText(candidate.Site + "\x00" + candidate.CandidateID),
+	}
+	if text == "" {
+		return rank
+	}
+	if hasLossyQualityMarker(text) && !strings.Contains(text, "lossless") {
+		rank.BitRate = lossyBitrate(text)
+		return rank
+	}
+	if !isLosslessQualityText(text) {
+		rank.BitRate = lossyBitrate(text)
+		return rank
+	}
+	rank.Lossless, rank.BitDepth, rank.SampleRate = 1, 16, 44100
+	if bits := firstQualityInt(qualityBitDepthPattern, text); bits > 0 {
+		rank.BitDepth = bits
+	}
+	if rate := firstQualityRate(text); rate > 0 {
+		rank.SampleRate = rate
+	}
+	if hasHiResQualityMarker(text) || rank.BitDepth >= 24 || rank.SampleRate > 44100 {
+		rank.HiRes = 1
+	}
+	return rank
 }
 
 func candidateQuality(plan SearchPlan, site string, candidate trackersearch.Candidate) (candidateQualityRank, bool) {
@@ -34,7 +188,11 @@ func candidateQuality(plan SearchPlan, site string, candidate trackersearch.Cand
 	format := strings.ToUpper(strings.TrimSpace(mediaText(candidate.Media, "format")))
 	encoding := strings.ToLower(mediaText(candidate.Media, "encoding"))
 	lossless := isLosslessCandidateFormat(format, encoding, text)
-	rank := candidateQualityRank{SiteOrder: siteOrder(site)}
+	rank := candidateQualityRank{
+		SiteOrder: siteOrder(site),
+		Title:     normalizeQualityTieText(candidate.Title),
+		ID:        normalizeQualityTieText(candidate.CandidateID),
+	}
 	switch format {
 	case "DSD":
 		rank.Codec = 9
@@ -65,6 +223,9 @@ func candidateQuality(plan SearchPlan, site string, candidate trackersearch.Cand
 	}
 	if rate := numericMedia(candidate.Media, "sampleRate", "samplingRate"); rate > 0 {
 		rank.SampleRate = rate
+	}
+	if lossless && (format == "DSD" || hasHiResQualityMarker(text) || rank.BitDepth >= 24 || rank.SampleRate > 44100) {
+		rank.HiRes = 1
 	}
 	if !lossless {
 		rank.BitRate = lossyBitrate(text)
@@ -288,13 +449,42 @@ func candidateQualityLabel(rank candidateQualityRank, candidate trackersearch.Ca
 	return mediaText(candidate.Media, "encoding")
 }
 
-func compareCandidateQuality(a, b candidateQualityRank) int {
-	av := []int{a.Lossless, a.BitDepth, a.SampleRate, a.BitRate, a.Codec, a.Free, a.Seeders, -a.SiteOrder}
-	bv := []int{b.Lossless, b.BitDepth, b.SampleRate, b.BitRate, b.Codec, b.Free, b.Seeders, -b.SiteOrder}
+// compareCandidateSoundQuality 只比较音频音质本身（档位、位深、采样率、码率、
+// 编码），不包含免费/做种/站点/来源顺序等偏好，供“是否值得替换”判断使用。
+func compareCandidateSoundQuality(a, b candidateQualityRank) int {
+	av := []int{a.qualityTier(), a.Lossless, a.BitDepth, a.SampleRate, a.BitRate, a.Codec}
+	bv := []int{b.qualityTier(), b.Lossless, b.BitDepth, b.SampleRate, b.BitRate, b.Codec}
 	for i := range av {
 		if av[i] != bv[i] {
 			return av[i] - bv[i]
 		}
+	}
+	return 0
+}
+
+func compareCandidateQuality(a, b candidateQualityRank) int {
+	if diff := compareCandidateSoundQuality(a, b); diff != 0 {
+		return diff
+	}
+	av := []int{a.Free, a.Seeders, -a.SiteOrder, a.SourceOrder}
+	bv := []int{b.Free, b.Seeders, -b.SiteOrder, b.SourceOrder}
+	for i := range av {
+		if av[i] != bv[i] {
+			return av[i] - bv[i]
+		}
+	}
+	// 确定性平局裁决：归一化标题、再归一化候选标识按字典序靠前者优先。
+	if a.Title != b.Title {
+		if a.Title < b.Title {
+			return 1
+		}
+		return -1
+	}
+	if a.ID != b.ID {
+		if a.ID < b.ID {
+			return 1
+		}
+		return -1
 	}
 	return 0
 }

@@ -579,6 +579,37 @@ func (a *App) confirmSelectedLibrary(ctx context.Context, plan *SearchPlan) erro
 	return nil
 }
 
+// localTrackNeedsHiResUpgrade 识别库内已核实的 16bit/44.1kHz（或更低音质）
+// 无损 FLAC：只有真实读取到 streaminfo 且音质低于 Hi-Res（24bit 且 >44.1kHz）
+// 时才返回 true；无路径或无法证明音质时不贸然判定升级。
+func localTrackNeedsHiResUpgrade(track localWorkflowTrack) bool {
+	if !strings.EqualFold(strings.TrimSpace(track.Codec), "flac") || strings.TrimSpace(track.Path) == "" {
+		return false
+	}
+	if localFLACMarkedLossy(track.Path) {
+		return false
+	}
+	tags, err := readFLACTagsPrefix(track.Path)
+	if err != nil || tags == nil {
+		return false
+	}
+	bits := int(tags.StreamInfo.BitsPerSample)
+	rate := int(tags.StreamInfo.SampleRate)
+	if bits <= 0 && rate <= 0 {
+		return false
+	}
+	return bits < 24 || (rate > 0 && rate <= 44100)
+}
+
+// localTrackUpgradeEligible 是升级池的准入判断：有损/伪无损始终可升级；
+// 无损 FLAC 仅在开启「16-bit 追升 Hi-Res」且本身低于 Hi-Res 时进入升级池。
+func localTrackUpgradeEligible(track localWorkflowTrack, hiRes bool) bool {
+	if isLossyUpgradeSource(track.Codec) {
+		return true
+	}
+	return hiRes && localTrackNeedsHiResUpgrade(track)
+}
+
 func localUpgradeAdmits(plan SearchPlan, hit reviewmatch.Hit) bool {
 	if plan.Scene != "upgrade" {
 		return true
@@ -586,8 +617,12 @@ func localUpgradeAdmits(plan SearchPlan, hit reviewmatch.Hit) bool {
 	if len(plan.LibraryTracks) == 0 || !strings.EqualFold(hit.Format, "flac") {
 		return false
 	}
+	hiResEnabled := plan.UpgradeHiRes == nil || *plan.UpgradeHiRes
 	for _, track := range plan.LibraryTracks {
-		if !isLossyUpgradeSource(track.Codec) {
+		if isLossyUpgradeSource(track.Codec) {
+			continue
+		}
+		if !hiResEnabled || !localTrackNeedsHiResUpgrade(track) {
 			return false
 		}
 	}

@@ -33,7 +33,7 @@ func TestWAVPublishesOnceAndKeepsTheSource(t *testing.T) {
 	if err != nil || !bytes.Equal(source, body) {
 		t.Fatal("source changed", err)
 	}
-	published := filepath.Join(library, "Artist", "Album", "01 Title.wav")
+	published := filepath.Join(library, "Artist", "Album", "Title.wav")
 	file, err := os.ReadFile(published)
 	if err != nil || !bytes.Equal(file, body) {
 		t.Fatal(err, len(file))
@@ -66,7 +66,7 @@ func TestExistingIdenticalLibraryFileCanBeAdoptedByAnotherRoot(t *testing.T) {
 	if err != nil || got.LibraryPublished != true || got.SHA256 == "" {
 		t.Fatal(got, err)
 	}
-	published := filepath.Join(library, "Artist", "Album", "01 Title.wav")
+	published := filepath.Join(library, "Artist", "Album", "Title.wav")
 	if data, err := os.ReadFile(published); err != nil || !bytes.Equal(data, body) {
 		t.Fatal("identical destination changed", err)
 	}
@@ -85,9 +85,9 @@ func TestUpgradeCanAtomicallyReplaceTheSameLibraryPath(t *testing.T) {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dest := filepath.Join(folder, "01 Title.wav")
+	dest := filepath.Join(folder, "Title.wav")
 	oldBody := wav(16)
-	writeSource(t, folder, "01 Title.wav", oldBody)
+	writeSource(t, folder, "Title.wav", oldBody)
 	newBody := wav(64)
 	writeSource(t, incoming, "song.wav", newBody)
 	request := sample(incoming, library, "song.wav")
@@ -129,7 +129,7 @@ func TestUpgradeCanPreserveOriginalPathWhenCorrectedTagsChangeTheTarget(t *testi
 	if body, err := os.ReadFile(dest); err != nil || !bytes.Equal(body, newBody) {
 		t.Fatalf("pinned replacement bytes=%d err=%v", len(body), err)
 	}
-	computed := filepath.Join(library, "New Artist", "New Album", "02 New Title.wav")
+	computed := filepath.Join(library, "New Artist", "New Album", "New Title.wav")
 	if _, err := os.Stat(computed); !os.IsNotExist(err) {
 		t.Fatalf("upgrade created a second path instead of replacing the pinned file: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestUpgradeRejectsAnUnauthorizedReplacementPath(t *testing.T) {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dest := filepath.Join(folder, "01 Title.wav")
+	dest := filepath.Join(folder, "Title.wav")
 	current := wav(32)
 	writeSource(t, folder, filepath.Base(dest), current)
 	other := filepath.Join(folder, "other.wav")
@@ -184,7 +184,7 @@ func TestReleaseRecoversReplacementBackupBeforePublishing(t *testing.T) {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dest := filepath.Join(folder, "01 Title.wav")
+	dest := filepath.Join(folder, "Title.wav")
 	request := sample(incoming, library, "song.wav")
 	request.RequestID, request.RootID = "rel-recover", "root-recover"
 	request.ReplacePath = dest
@@ -208,7 +208,7 @@ func TestReplacementRecoveryKeepsBackupUntilCASCommits(t *testing.T) {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dest := filepath.Join(folder, "01 Title.wav")
+	dest := filepath.Join(folder, "Title.wav")
 	writeSource(t, incoming, "old.wav", wav(16))
 	first := sample(incoming, library, "old.wav")
 	first.RequestID, first.RootID = "rel-cas-first", "root-cas-conflict"
@@ -241,7 +241,7 @@ func TestCommittedReplayMismatchPreservesBackup(t *testing.T) {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dest := filepath.Join(folder, "01 Title.wav")
+	dest := filepath.Join(folder, "Title.wav")
 	writeSource(t, folder, filepath.Base(dest), wav(16))
 	writeSource(t, incoming, "song.wav", wav(64))
 	request := sample(incoming, library, "song.wav")
@@ -266,7 +266,7 @@ func TestReleaseReplayCleansCommittedReplacementBackup(t *testing.T) {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dest := filepath.Join(folder, "01 Title.wav")
+	dest := filepath.Join(folder, "Title.wav")
 	writeSource(t, folder, filepath.Base(dest), wav(16))
 	body := wav(64)
 	writeSource(t, incoming, "song.wav", body)
@@ -369,7 +369,7 @@ func TestReplacementRollbackDoesNotOverwriteConcurrentPublish(t *testing.T) {
 }
 
 func TestReleasePathLockSerializesSameDestination(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "Artist", "Album", "01 Title.wav")
+	path := filepath.Join(t.TempDir(), "Artist", "Album", "Title.wav")
 	unlockFirst := lockReleasePath(path)
 	acquired := make(chan struct{})
 	go func() {
@@ -449,7 +449,7 @@ func TestConcurrentReleasesDoNotInterleaveAfterDestinationScan(t *testing.T) {
 	if !errors.Is(secondOutcome.err, ErrConflict) {
 		t.Fatalf("second release must conflict with the first destination, got result=%+v err=%v", secondOutcome.result, secondOutcome.err)
 	}
-	dest := filepath.Join(library, "Artist", "Album", "01 Title.wav")
+	dest := filepath.Join(library, "Artist", "Album", "Title.wav")
 	if body, err := os.ReadFile(dest); err != nil || !bytes.Equal(body, wav(24)) {
 		t.Fatalf("first destination was overwritten: bytes=%d err=%v", len(body), err)
 	}
@@ -461,7 +461,7 @@ func TestReleaseConsumesBackupAfterHardLinkRollbackExit(t *testing.T) {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dest := filepath.Join(folder, "01 Title.wav")
+	dest := filepath.Join(folder, "Title.wav")
 	original := wav(16)
 	writeSource(t, folder, filepath.Base(dest), original)
 	request := sample(incoming, library, "song.wav")
@@ -711,7 +711,7 @@ func TestVerifyChecksLibraryFile(t *testing.T) {
 		t.Fatal("missing record verified", err)
 	}
 	// A library file that no longer hashes to the stored digest fails.
-	if err := os.Remove(filepath.Join(library, "Artist", "Album", "01 Title.wav")); err != nil {
+	if err := os.Remove(filepath.Join(library, "Artist", "Album", "Title.wav")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Verify(engine, "rel-1"); !errors.Is(err, ErrMissing) {
@@ -1058,15 +1058,15 @@ func TestListReturnsEntriesSorted(t *testing.T) {
 	if err != nil || len(entries) != 2 {
 		t.Fatal(entries, err)
 	}
-	if entries[0].Track != 1 || entries[0].File != "Artist/Album/01 One.wav" || !entries[0].FilePresent {
+	if entries[0].Track != 1 || entries[0].File != "Artist/Album/One.wav" || !entries[0].FilePresent {
 		t.Fatal(entries[0])
 	}
-	if entries[1].Track != 2 || entries[1].File != "Artist/Album/02 Two.wav" || entries[1].Format != "wav" {
+	if entries[1].Track != 2 || entries[1].File != "Artist/Album/Two.wav" || entries[1].Format != "wav" {
 		t.Fatal(entries[1])
 	}
 	// A missing file stays listed with FilePresent false: the gap is shown,
 	// not hidden.
-	if err := os.Remove(filepath.Join(library, "Artist", "Album", "02 Two.wav")); err != nil {
+	if err := os.Remove(filepath.Join(library, "Artist", "Album", "Two.wav")); err != nil {
 		t.Fatal(err)
 	}
 	entries, err = List(engine)
@@ -1093,7 +1093,7 @@ func TestSecondTrackPublishesSeparately(t *testing.T) {
 	if err != nil || second.Replayed || second.Downloaded || second.SHA256 == first.SHA256 {
 		t.Fatal(second, err)
 	}
-	for _, name := range []string{"01 One.wav", "02 Two.wav"} {
+	for _, name := range []string{"One.wav", "Two.wav"} {
 		if _, err := os.Stat(filepath.Join(library, "Artist", "Album", name)); err != nil {
 			t.Fatal(name, err)
 		}
@@ -1139,7 +1139,7 @@ func TestCASFailureRemovesOrphanFile(t *testing.T) {
 	if !errors.Is(err, ErrConflict) {
 		t.Fatal("expected conflict", err)
 	}
-	dest := filepath.Join(library, "Artist", "Album", "01 Title.wav")
+	dest := filepath.Join(library, "Artist", "Album", "Title.wav")
 	if _, err := os.Lstat(dest); err == nil {
 		t.Fatal("orphaned library file left behind", dest)
 	}
@@ -1153,8 +1153,8 @@ func TestRelocateUpdatesRecordAndRefusesChangedBytes(t *testing.T) {
 	if err != nil || !got.LibraryPublished {
 		t.Fatal(got, err)
 	}
-	published := filepath.Join(library, "Artist", "Album", "01 Title.wav")
-	moved := filepath.Join(library, "Artist", "Album", "01 Title (moved).wav")
+	published := filepath.Join(library, "Artist", "Album", "Title.wav")
+	moved := filepath.Join(library, "Artist", "Album", "Title (moved).wav")
 	if err := os.Rename(published, moved); err != nil {
 		t.Fatal(err)
 	}
@@ -1162,7 +1162,7 @@ func TestRelocateUpdatesRecordAndRefusesChangedBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries, err := List(engine)
-	if err != nil || len(entries) != 1 || entries[0].File != "Artist/Album/01 Title (moved).wav" {
+	if err != nil || len(entries) != 1 || entries[0].File != "Artist/Album/Title (moved).wav" {
 		t.Fatal(entries, err)
 	}
 	// Verify still attests the moved file.
@@ -1170,7 +1170,7 @@ func TestRelocateUpdatesRecordAndRefusesChangedBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A destination holding different bytes is refused.
-	other := filepath.Join(library, "Artist", "Album", "01 Title (other).wav")
+	other := filepath.Join(library, "Artist", "Album", "Title (other).wav")
 	if err := os.WriteFile(other, []byte("different bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1200,14 +1200,14 @@ func TestRealFLACPublishes(t *testing.T) {
 	}
 	// The same file with a rewritten tag block still publishes: the
 	// metadata chain is longer than STREAMINFO alone.
-	if _, err := os.Stat(filepath.Join(library, "Artist", "Album", "01 Title.flac")); err != nil {
+	if _, err := os.Stat(filepath.Join(library, "Artist", "Album", "Title.flac")); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestRecordPublished(t *testing.T) {
 	engine, _, library := openRelease(t)
-	placed := filepath.Join(library, "Artist", "Album", "01 Title.wav")
+	placed := filepath.Join(library, "Artist", "Album", "Title.wav")
 	if err := os.MkdirAll(filepath.Dir(placed), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1319,7 +1319,7 @@ func TestFolderArtistCanGroupCompilationTracks(t *testing.T) {
 	if _, err := Release(context.Background(), engine, request); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(library, "群星", "最新热歌慢摇", "01 Title.wav")); err != nil {
+	if _, err := os.Stat(filepath.Join(library, "群星", "最新热歌慢摇", "Title.wav")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(library, "Artist", "最新热歌慢摇")); !os.IsNotExist(err) {

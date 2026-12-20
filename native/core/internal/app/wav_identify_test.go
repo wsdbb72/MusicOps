@@ -104,7 +104,7 @@ func TestWAVTagsAreReadBeforeAndAfterImport(t *testing.T) {
 	if released.Code != http.StatusOK || !strings.Contains(released.Body.String(), `"format":"flac"`) || !strings.Contains(released.Body.String(), `"needs_review":false`) || !strings.Contains(released.Body.String(), `"identity_confirmed":false`) || !strings.Contains(released.Body.String(), `"library_published":true`) || strings.Contains(released.Body.String(), `"downloaded":true`) {
 		t.Fatal(released.Code, released.Body.String())
 	}
-	published := filepath.Join(application.libraryDir(), "Ada", "First", "01 Opening.flac")
+	published := filepath.Join(application.libraryDir(), "Ada", "First", "Opening.flac")
 	if _, err := os.Stat(published); err != nil {
 		t.Fatal(err)
 	}

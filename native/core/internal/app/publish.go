@@ -274,6 +274,9 @@ func (a *App) failPublish(execution *scheduler.Execution, receipt publishPayload
 // never fails the publish, the way Python's pipeline._notifying does it.
 func (a *App) completePublish(ctx context.Context, execution *scheduler.Execution, receipt publishPayload, message string, evidence []workflow.EvidenceInput, result []byte) error {
 	token := execution.Token()
+	// 发布收据校验通过后，把本次成功入库的歌单曲目插回原歌单记录的位置；
+	// 失败只记录日志并保留待回填账本，不阻断发布完成。
+	a.applyPlaylistPlacementsForPublish(ctx, receipt)
 	if note := a.notifyServers(ctx); note != "" {
 		message += note
 	}

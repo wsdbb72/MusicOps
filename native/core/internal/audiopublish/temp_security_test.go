@@ -219,7 +219,7 @@ func TestConcurrentPublishSameTargetDifferentRequestsOnlyOneWins(t *testing.T) {
 	if winners != 1 {
 		t.Fatalf("winners=%d errs=%v, want exactly one", winners, errs)
 	}
-	dest := filepath.Join(lib, "Artist", "Album", "01 Song.wav")
+	dest := filepath.Join(lib, "Artist", "Album", "Song.wav")
 	body, err := os.ReadFile(dest)
 	if err != nil {
 		t.Fatal(err)

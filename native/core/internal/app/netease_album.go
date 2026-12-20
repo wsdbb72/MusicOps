@@ -529,6 +529,16 @@ func (a *App) acquireNeteaseAlbum(ctx context.Context, execution *scheduler.Exec
 		if err := ctx.Err(); err != nil {
 			return scheduler.Outcome{}, err
 		}
+		directTrackIdentity := playlistTrackFromPlan(plan)
+		if song != nil {
+			directTrackIdentity = mergePlaylistTrack(playlistTrack{
+				Artist: strings.Join(song.Artists, " / "), Title: song.Name,
+				Album:         firstNonEmpty(song.Album, directTrackIdentity.Album),
+				NeteaseSongID: song.ID, NeteaseAlbumID: song.AlbumID,
+			}, directTrackIdentity)
+		}
+		// 直取失败（暂时不可取、待重试）也要保留歌单原始位置绑定。
+		a.ensurePlaylistPlacementForTrack(job, plan, directTrackIdentity)
 		if path == "" {
 			if class == downloadpolicy.ClassNoResult {
 				return scheduler.Outcome{}, &neteaseAlbumContinue{
@@ -651,6 +661,15 @@ func (a *App) acquireNeteaseAlbum(ctx context.Context, execution *scheduler.Exec
 		trackPlan := plan
 		trackPlan.PlaylistTrack = song.Name
 		trackPlan.NeteaseSongID = song.ID
+		// 每首歌在尝试取源前先绑定原歌单位置；暂时失败进入下一轮重试时
+		// 位置与任务绑定保持不变，成功入库后再由回执回调回填。
+		trackIdentity := playlistTrack{
+			Artist: strings.Join(song.Artists, " / "), Title: song.Name,
+			Album:         firstNonEmpty(song.Album, normalizePlaylistAlbumTitle(plan.ExpectedTitle)),
+			Duration:      strconv.Itoa(song.DurationMS / 1000),
+			NeteaseSongID: song.ID, NeteaseAlbumID: song.AlbumID,
+		}
+		a.ensurePlaylistPlacementForTrack(job, trackPlan, trackIdentity)
 		var path, note, class string
 		if !plan.NeteaseOnly && a.qobuzEnabledAndSaved() {
 			qPath, _, _, qHandled := a.tryQobuzStream(ctx, trackPlan)

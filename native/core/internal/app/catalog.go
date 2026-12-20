@@ -104,9 +104,19 @@ type catalogReleaseView struct {
 	// identity (release / release-group / artist MBIDs).
 	ReleaseGroupID string `json:"release_group_id,omitempty"`
 	ArtistIDs      []string
-	Tracks         []catalogReleaseTrack `json:"tracks,omitempty"`
-	TrackCount     int                   `json:"track_count"`
-	Score          int                   `json:"score"`
+	// 以下为最详尽刮削字段：发行原始日期、厂牌、目录号、条码、
+	// 封面与简介。空缺值不参与写入，绝不覆盖已有标签。
+	OriginalDate     string                `json:"original_date,omitempty"`
+	Label            string                `json:"label,omitempty"`
+	CatalogNumber    string                `json:"catalog_number,omitempty"`
+	Barcode          string                `json:"barcode,omitempty"`
+	Mood             string                `json:"mood,omitempty"`
+	Comment          string                `json:"comment,omitempty"`
+	AlbumDescription string                `json:"album_description,omitempty"`
+	ArtistBio        string                `json:"artist_bio,omitempty"`
+	Tracks           []catalogReleaseTrack `json:"tracks,omitempty"`
+	TrackCount       int                   `json:"track_count"`
+	Score            int                   `json:"score"`
 }
 
 // catalogReleaseTrack is the disc/track position and title of one catalogue
@@ -121,6 +131,7 @@ type catalogReleaseTrack struct {
 	// RecordingMBID is the MusicBrainz recording identity of this track,
 	// written into MUSICBRAINZ_TRACKID by the completion.
 	RecordingMBID string `json:"recording_mbid,omitempty"`
+	ISRC          string `json:"isrc,omitempty"`
 }
 
 type catalogTrackResult struct {
@@ -275,12 +286,14 @@ func identifyCatalogLookup(ctx context.Context, client *musicbrainz.Client, engi
 			Artists: detail.Artists, AlbumArtist: primaryAlbumArtistValue(detail.Artists...),
 			Genres: detail.Genres, TrackCount: len(detail.Tracks),
 			ReleaseGroupID: detail.ReleaseGroupID, ArtistIDs: detail.ArtistIDs,
+			OriginalDate: detail.OriginalDate, Label: detail.Label,
+			CatalogNumber: detail.CatalogNumber, Barcode: detail.Barcode,
 		}
 		for _, track := range detail.Tracks {
 			view.Tracks = append(view.Tracks, catalogReleaseTrack{
 				Disc: track.Disc, Position: track.Position, Title: track.Title,
 				Artists: track.Artists, Duration: track.DurationSec,
-				RecordingMBID: track.RecordingMBID,
+				RecordingMBID: track.RecordingMBID, ISRC: track.ISRC,
 			})
 		}
 		resp.MusicBrainz = view

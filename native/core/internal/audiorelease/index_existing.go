@@ -100,7 +100,7 @@ func IndexExisting(engine *dataengine.Engine, item Existing) (bool, error) {
 		sum = hex.EncodeToString(hash.Sum(nil))
 	}
 	rec := record{
-		RequestID: item.RequestID, RootID: item.RootID, Path: item.Path, SHA256: sum,
+		RequestID: item.RequestID, RootID: item.RootID, Track: item.Track, Path: item.Path, SHA256: sum,
 		Format: format, DecodeState: "structural", Origin: "local_import",
 		SourceName: item.SourceName, State: "published", Verified: true, LibraryPublished: true,
 		Library: item.Library, Downloaded: false, IndexedStat: snapshot,
@@ -518,7 +518,7 @@ func IndexSnapshots(engine *dataengine.Engine, items []Existing) (int, error) {
 			skippedEmpty++
 			continue
 		}
-		rec := record{RequestID: item.RequestID, RootID: item.RootID, Path: item.Path, Format: format,
+		rec := record{RequestID: item.RequestID, RootID: item.RootID, Track: item.Track, Path: item.Path, Format: format,
 			Library: item.Library, SourceName: item.SourceName, Origin: "local_import", State: "published",
 			Verified: true, LibraryPublished: true, DecodeState: "not_run",
 			IndexedStat: &indexedStat{Size: info.Size(), ModifiedNS: info.ModTime().UnixNano()}}

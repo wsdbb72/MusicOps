@@ -164,7 +164,7 @@ func TestOpenImportPublishesAnIncomingFile(t *testing.T) {
 		t.Fatal(decoded)
 	}
 	placed, _ := decoded["path"].(string)
-	if !strings.HasSuffix(placed, filepath.Join("External", "Album", "01 Song.wav")) {
+	if !strings.HasSuffix(placed, filepath.Join("External", "Album", "Song.wav")) {
 		t.Fatal(placed)
 	}
 	if _, err := os.Stat(placed); err != nil {

@@ -279,7 +279,7 @@ func TestMetadataIndexDoesNotOverwriteVerifiedRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadataPath := filepath.Join(library, "Artist", "Album", "01 Title.mp3")
+	metadataPath := filepath.Join(library, "Artist", "Album", "Title.mp3")
 	if err := os.WriteFile(metadataPath, []byte("metadata"), 0o600); err != nil {
 		t.Fatal(err)
 	}

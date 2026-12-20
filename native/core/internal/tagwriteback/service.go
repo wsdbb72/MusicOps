@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
+	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 	"github.com/wsdbb72/MusicOps/native/core/internal/media/curation/fillverify"
 )
 
@@ -67,6 +68,12 @@ func normalizeInputTags(in map[string][]string) map[string][]string {
 	for key, values := range in {
 		canonical := strings.ToUpper(strings.TrimSpace(key))
 		if canonical == "" {
+			continue
+		}
+		if canonical == "LYRICS" || canonical == "UNSYNCEDLYRICS" {
+			// 所有歌词写回路径统一追加署名；函数幂等，可安全重复调用。
+			joined := lrc.AppendMusicOpsLyricsAttribution(strings.Join(values, "\n"))
+			out[canonical] = []string{joined}
 			continue
 		}
 		out[canonical] = append([]string(nil), values...)

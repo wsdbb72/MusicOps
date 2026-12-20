@@ -37,6 +37,7 @@ func (a *App) loadQobuzSettings() (qobuzSettings, error) {
 func decodeQobuzSettings(found bool, raw []byte) (qobuzSettings, error) {
 	var out qobuzSettings
 	if !found || len(raw) == 0 {
+		out.MaxFormatID = qobuz.NormalizeMaxFormatID(out.MaxFormatID)
 		return out, nil
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {

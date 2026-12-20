@@ -127,7 +127,7 @@ func RecoverPublished(ctx context.Context, engine *dataengine.Engine, input Reco
 		sourceName = filepath.Base(path)
 	}
 	rec := record{
-		RequestID: input.RequestID, RootID: input.RootID, Path: path, SHA256: expected,
+		RequestID: input.RequestID, RootID: input.RootID, Track: input.Track, Path: path, SHA256: expected,
 		Format: actualFormat, DecodeState: decodeState, Origin: origin, SourceName: sourceName,
 		State: "published", Verified: true, LibraryPublished: true, Library: library, IndexedStat: snapshot,
 	}
@@ -378,7 +378,7 @@ func findRecoveryFile(ctx context.Context, library, digest, format string, track
 	trackPrefix := fmt.Sprintf("%02d ", track)
 	if hint != "." && hint != string(filepath.Separator) {
 		hinted, err := scanRecoveryFiles(ctx, library, digest, format, func(name string) bool {
-			return strings.EqualFold(name, hint) || strings.HasPrefix(strings.ToLower(name), strings.ToLower(trackPrefix))
+			return recoveryHintMatches(name, hint, trackPrefix)
 		}, 0)
 		if err != nil && !errors.Is(err, ErrMissing) {
 			return "", err
@@ -398,6 +398,29 @@ func findRecoveryFile(ctx context.Context, library, digest, format string, track
 	// renamed the file. Fall back to the complete library so the recovery is
 	// functional rather than dependent on a filename heuristic.
 	return scanRecoveryFiles(ctx, library, digest, format, nil, 0)
+}
+
+// recoveryHintMatches 判断库内文件名是否匹配恢复提示。既保留旧版
+// “NN 标题”前缀命名与带前缀提示，也支持新的干净标题命名：
+//   - 提示与文件名完全一致（忽略大小写）；
+//   - 文件名带当前音轨的两位序号前缀（兼容旧库）；
+//   - 提示带两位序号前缀时，去掉前缀后的干净标题与文件名一致。
+func recoveryHintMatches(name, hint, trackPrefix string) bool {
+	if strings.EqualFold(name, hint) {
+		return true
+	}
+	lowerName := strings.ToLower(name)
+	if strings.HasPrefix(lowerName, strings.ToLower(trackPrefix)) {
+		return true
+	}
+	lowerHint := strings.ToLower(hint)
+	if strings.HasPrefix(lowerHint, strings.ToLower(trackPrefix)) {
+		stripped := strings.TrimSpace(hint[len(trackPrefix):])
+		if stripped != "" && strings.EqualFold(name, stripped) {
+			return true
+		}
+	}
+	return false
 }
 
 func scanRecoveryFiles(ctx context.Context, library, digest, format string, include func(string) bool, size int64) (string, error) {

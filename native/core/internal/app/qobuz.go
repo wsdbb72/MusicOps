@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -101,11 +102,109 @@ func qobuzTrackArtistIdentity(tr qobuz.Track) string {
 	return artist + " / " + albumArtist
 }
 
+// qobuzTrackQualityRank 将 Qobuz 曲目元数据换算成统一音质排序键，
+// 高于 44.1kHz 或 24bit 的曲目严格归入 Hi-Res 档。
+func qobuzTrackQualityRank(track qobuz.Track) candidateQualityRank {
+	bits := track.MaxBitDepth
+	rate := int(math.Round(track.MaxSamplingRate * 1000))
+	rank := candidateQualityRank{Lossless: 1, BitDepth: bits, SampleRate: rate}
+	if track.HiresStreamable || bits >= 24 || rate > 44100 {
+		rank.HiRes = 1
+	}
+	if rank.BitDepth == 0 {
+		rank.BitDepth = 16
+	}
+	if rank.SampleRate == 0 {
+		rank.SampleRate = 44100
+	}
+	rank.Title = normalizeQualityTieText(track.FullTitle())
+	rank.ID = normalizeQualityTieText(track.ID)
+	rank.SourceOrder = streamSourcePriority("qobuz")
+	return rank
+}
+
+// qobuzFileQualityRank 根据 getFileUrl 返回的格式/位深/采样率得到实际音质。
+// 服务端偶尔只返回 format_id 而省略 bit_depth/sampling_rate，此时按格式回退推断。
+func qobuzFileQualityRank(res qobuz.FileURLResult) candidateQualityRank {
+	bits := res.BitDepth
+	rate := int(math.Round(res.SamplingRate * 1000))
+	switch res.FormatID {
+	case qobuz.FormatFLAC24_192:
+		if bits < 24 {
+			bits = 24
+		}
+		if rate <= 44100 {
+			rate = 192000
+		}
+	case qobuz.FormatFLAC24_96:
+		if bits < 24 {
+			bits = 24
+		}
+		if rate <= 44100 {
+			rate = 96000
+		}
+	case qobuz.FormatFLAC16:
+		if bits == 0 {
+			bits = 16
+		}
+		if rate == 0 {
+			rate = 44100
+		}
+	}
+	if bits == 0 && rate == 0 {
+		bits, rate = 16, 44100
+	}
+	rank := candidateQualityRank{Lossless: 1, BitDepth: bits, SampleRate: rate}
+	if bits >= 24 || rate > 44100 || res.FormatID == qobuz.FormatFLAC24_96 || res.FormatID == qobuz.FormatFLAC24_192 {
+		rank.HiRes = 1
+	}
+	return rank
+}
+
+// localWorkflowQualityRank 读取本地曲目真实音质；无无损来源（含 flac-lossy 标记）
+// 归为有损档，方便无损来源判断是否构成升级。
+func localWorkflowQualityRank(local localWorkflowTrack) candidateQualityRank {
+	codec := strings.ToLower(strings.TrimSpace(local.Codec))
+	if codec == "" {
+		codec = strings.ToLower(strings.TrimPrefix(filepath.Ext(local.Path), "."))
+	}
+	if codec != "flac" {
+		if isLossyUpgradeSource(codec) || codec == "m4a" || codec == "mp4" || codec == "oga" {
+			return candidateQualityRank{LossySource: 1}
+		}
+		switch codec {
+		case "alac", "wav", "aiff", "aif", "dsd", "dsf", "dff":
+			return candidateQualityRank{Lossless: 1, BitDepth: 16, SampleRate: 44100}
+		default:
+			return candidateQualityRank{LossySource: 1}
+		}
+	}
+	if local.Path != "" && localFLACMarkedLossy(local.Path) {
+		return candidateQualityRank{LossySource: 1}
+	}
+	rank := candidateQualityRank{Lossless: 1, BitDepth: 16, SampleRate: 44100}
+	if local.Path != "" {
+		if tags, err := readFLACTagsPrefix(local.Path); err == nil && tags != nil {
+			if bits := int(tags.StreamInfo.BitsPerSample); bits > 0 {
+				rank.BitDepth = bits
+			}
+			if rate := int(tags.StreamInfo.SampleRate); rate > 0 {
+				rank.SampleRate = rate
+			}
+		}
+	}
+	if rank.BitDepth >= 24 || rank.SampleRate > 44100 {
+		rank.HiRes = 1
+	}
+	return rank
+}
+
 func rankQobuzTracks(plan SearchPlan, tracks []qobuz.Track) []qobuz.Track {
 	type scored struct {
 		track qobuz.Track
 		score int64
 		order int
+		rank  candidateQualityRank
 	}
 	matches := make([]scored, 0, len(tracks))
 	for i, tr := range tracks {
@@ -124,15 +223,17 @@ func rankQobuzTracks(plan SearchPlan, tracks []qobuz.Track) []qobuz.Track {
 		if !ok {
 			continue
 		}
-		// Prefer Hi-Res 24-bit tracks among equally matched candidates.
-		if tr.HiresStreamable || tr.MaxBitDepth >= 24 {
-			score -= 5_000
-		}
-		matches = append(matches, scored{track: tr, score: score, order: i})
+		matches = append(matches, scored{track: tr, score: score, order: i, rank: qobuzTrackQualityRank(tr)})
 	}
 	sort.SliceStable(matches, func(i, j int) bool {
+		if diff := compareCandidateSoundQuality(matches[i].rank, matches[j].rank); diff != 0 {
+			return diff > 0
+		}
 		if matches[i].score != matches[j].score {
 			return matches[i].score < matches[j].score
+		}
+		if diff := compareCandidateQuality(matches[i].rank, matches[j].rank); diff != 0 {
+			return diff > 0
 		}
 		return matches[i].order < matches[j].order
 	})
@@ -160,30 +261,19 @@ func localFLACMarkedLossy(path string) bool {
 }
 
 func qobuzTrackUpgradeAdmits(local localWorkflowTrack, fileRes qobuz.FileURLResult) bool {
-	codec := strings.ToLower(strings.TrimSpace(local.Codec))
-	if codec == "" {
-		codec = strings.ToLower(strings.TrimPrefix(filepath.Ext(local.Path), "."))
-	}
-	if codec != "flac" {
-		// Any lossless FLAC from Qobuz upgrades a lossy local file (mp3/m4a/etc.).
+	localRank := localWorkflowQualityRank(local)
+	if localRank.qualityTier() == qualityTierLossy {
+		// Any lossless FLAC from Qobuz upgrades a lossy local file (mp3/m4a/etc.),
+		// including transcoded FLAC containers carrying the lossy provenance marker.
 		return true
 	}
-	// If the local file is already FLAC, upgrade only when it was transcoded
-	// from a lossy source (marked in COMMENT) or when Qobuz delivers strictly
-	// higher bit depth (e.g. 24-bit Hi-Res over a 16-bit local FLAC).
-	if local.Path != "" && localFLACMarkedLossy(local.Path) {
-		return true
+	fileRank := qobuzFileQualityRank(fileRes)
+	if fileRank.qualityTier() < qualityTierLossless {
+		return false
 	}
-	localBits := 0
-	if local.Path != "" {
-		if tags, err := readFLACTagsPrefix(local.Path); err == nil && tags != nil {
-			localBits = int(tags.StreamInfo.BitsPerSample)
-		}
-	}
-	if localBits > 0 {
-		return fileRes.BitDepth > localBits
-	}
-	return fileRes.BitDepth >= 24
+	// 已有无损本地文件只在 Qobuz 实际音质严格更高时替换（如 24-bit Hi-Res 覆盖
+	// 16-bit CD FLAC，或更高采样率），同规格/低规格一律拒绝。
+	return compareCandidateSoundQuality(fileRank, localRank) > 0
 }
 
 func qobuzUpgradeAdmits(plan SearchPlan, fileRes qobuz.FileURLResult) bool {
@@ -199,21 +289,17 @@ func qobuzUpgradeAdmits(plan SearchPlan, fileRes qobuz.FileURLResult) bool {
 	return true
 }
 
-func (a *App) qobuzUpgradeAdmitsWithSettings(plan SearchPlan, fileRes qobuz.FileURLResult) bool {
+// qobuzUpgradeAdmitsWithRule 在已取得 upgrade_hires 设置时执行纯函数判定，
+// 便于测试并保证“关闭追升 Hi-Res 时跳过 16-bit -> 24-bit，但有损转无损仍放行”。
+func qobuzUpgradeAdmitsWithRule(plan SearchPlan, fileRes qobuz.FileURLResult, hiResEnabled bool) bool {
 	if !qobuzUpgradeAdmits(plan, fileRes) {
 		return false
 	}
 	if plan.Scene != "upgrade" || len(plan.LibraryTracks) == 0 {
 		return true
 	}
-	settings, settingsErr := a.loadLibraryAutomationSettings()
-	hiResEnabled := settingsErr != nil || settings.upgradeHiResEnabled()
 	for _, local := range plan.LibraryTracks {
-		codec := strings.ToLower(strings.TrimSpace(local.Codec))
-		if codec == "" {
-			codec = strings.ToLower(strings.TrimPrefix(filepath.Ext(local.Path), "."))
-		}
-		if codec != "flac" || localFLACMarkedLossy(local.Path) {
+		if localWorkflowQualityRank(local).qualityTier() == qualityTierLossy {
 			continue
 		}
 		if !hiResEnabled {
@@ -222,6 +308,12 @@ func (a *App) qobuzUpgradeAdmitsWithSettings(plan SearchPlan, fileRes qobuz.File
 		}
 	}
 	return true
+}
+
+func (a *App) qobuzUpgradeAdmitsWithSettings(plan SearchPlan, fileRes qobuz.FileURLResult) bool {
+	settings, settingsErr := a.loadLibraryAutomationSettings()
+	hiResEnabled := settingsErr != nil || settings.upgradeHiResEnabled()
+	return qobuzUpgradeAdmitsWithRule(plan, fileRes, hiResEnabled)
 }
 
 // tryQobuzStream searches Qobuz, downloads the best lossless/Hi-Res FLAC,
@@ -267,11 +359,20 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 	if len(ranked) > 6 {
 		ranked = ranked[:6]
 	}
+	// MaxFormatID 默认由 NormalizeMaxFormatID 归一化为 27（Hi-Res FLAC），
+	// GetBestLosslessFileURL 会从最高格式逐级探测；若首候选只返回 16-bit，
+	// 下面仍会继续探测其余候选以寻找可用的 24-bit/高采样率音源。
 	maxFormat := qobuz.NormalizeMaxFormatID(creds.MaxFormatID)
 	notes := make([]string, 0, len(ranked))
 	bestClass := downloadpolicy.ClassNoResult
+	bestPath := ""
+	bestNote := ""
+	bestRank := candidateQualityRank{}
 	for _, track := range ranked {
 		if ctx.Err() != nil {
+			if bestPath != "" {
+				return bestPath, bestNote, downloadpolicy.ClassDownload, true
+			}
 			return "", "qobuz 已取消", downloadpolicy.ClassNetwork, true
 		}
 		fileRes, err := client.GetBestLosslessFileURL(ctx, token, track.ID, maxFormat)
@@ -280,6 +381,9 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 			bestClass = preferStreamFailure(bestClass, c)
 			notes = append(notes, fmt.Sprintf("候选 %s 无可用无损流（%s）", track.ID, err.Error()))
 			if streamFailureStopsCandidateWalk(c) {
+				if bestPath != "" {
+					return bestPath, bestNote, downloadpolicy.ClassDownload, true
+				}
 				return "", "qobuz 暂时不可用：" + strings.Join(notes, "；"), c, true
 			}
 			continue
@@ -298,6 +402,9 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 			bestClass = preferStreamFailure(bestClass, c)
 			notes = append(notes, fmt.Sprintf("候选 %s 下载失败（%s）", track.ID, err.Error()))
 			if streamFailureStopsCandidateWalk(c) {
+				if bestPath != "" {
+					return bestPath, bestNote, downloadpolicy.ClassDownload, true
+				}
 				return "", "qobuz 下载受阻：" + strings.Join(notes, "；"), c, true
 			}
 			continue
@@ -312,10 +419,35 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 		}
 		stagedPath, stageErr := a.stageQobuzAudio(ctx, plan, track, fileRes, body)
 		if stageErr != nil {
+			if bestPath != "" {
+				return bestPath, bestNote, downloadpolicy.ClassDownload, true
+			}
 			return "", "qobuz 音频校验通过但暂存失败：" + stageErr.Error(), downloadpolicy.ClassNetwork, true
 		}
-		note := fmt.Sprintf("qobuz 最高优先级无损 FLAC 已校验并暂存（%d-bit / %.1f kHz，候选 %s）", fileRes.BitDepth, fileRes.SamplingRate, track.ID)
-		return stagedPath, note, downloadpolicy.ClassDownload, true
+		rank := qobuzFileQualityRank(fileRes)
+		bits, rate := rank.BitDepth, rank.SampleRate
+		if bits <= 0 {
+			bits = fileRes.BitDepth
+		}
+		if rate <= 0 {
+			rate = int(math.Round(fileRes.SamplingRate * 1000))
+		}
+		note := fmt.Sprintf("qobuz 最高优先级无损 FLAC 已校验并暂存（%d-bit / %.1f kHz，候选 %s）", bits, float64(rate)/1000, track.ID)
+		if bestPath == "" {
+			bestPath, bestNote, bestRank = stagedPath, note, rank
+		} else if streamCandidateImproves(bestRank, rank) {
+			a.discardSupersededStreamStaging(bestPath)
+			bestPath, bestNote, bestRank = stagedPath, note, rank
+		} else {
+			a.discardSupersededStreamStaging(stagedPath)
+			notes = append(notes, fmt.Sprintf("候选 %s 音质不高于已取得的无损候选", track.ID))
+		}
+		if bestRank.qualityTier() >= qualityTierHiRes {
+			break
+		}
+	}
+	if bestPath != "" {
+		return bestPath, bestNote, downloadpolicy.ClassDownload, true
 	}
 	return "", "qobuz 未能取得可入库无损音频：" + strings.Join(notes, "；"), bestClass, true
 }

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -99,11 +100,26 @@ func acquireCandidateOrder(plan SearchPlan) []AcquireCandidate {
 	}
 	// The selected candidate is placed first only when it is already part of
 	// the persisted/observed candidate list; a bare external ID is never injected.
+	selectedFirst := false
 	if acquireCandidateListContains(all, selected.Site, selected.CandidateID) {
 		add(selected)
+		selectedFirst = true
 	}
 	for _, candidate := range all {
 		add(candidate)
+	}
+	// 尾部候选按音质（Hi-Res > 无损 > 有损）与确定性平局规则重排，避免旧计划或
+	// 外部注入顺序让前面的有损候选压过后面的 Hi-Res 候选；人工选中的首项保持不变。
+	tailStart := 0
+	if selectedFirst && len(out) > 0 {
+		tailStart = 1
+	}
+	if len(out)-tailStart > 1 {
+		sort.SliceStable(out[tailStart:], func(i, j int) bool {
+			left := acquireCandidateQualityRank(out[tailStart+i])
+			right := acquireCandidateQualityRank(out[tailStart+j])
+			return compareCandidateQuality(left, right) > 0
+		})
 	}
 	return out
 }

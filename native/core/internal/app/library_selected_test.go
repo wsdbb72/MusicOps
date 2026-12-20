@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -308,5 +309,104 @@ func TestLibraryWorkflowExpandAcceptsMultiArtistAlbum(t *testing.T) {
 	}
 	if plan.ExpectedArtist != "Various Artists" || plan.AlbumArtist != "Various Artists" || len(plan.LibraryTracks) != 2 || plan.LibraryTracks[0].Artist == plan.LibraryTracks[1].Artist {
 		t.Fatalf("multi-artist plan = %+v", plan)
+	}
+}
+
+// 16bit/44.1kHz 无损 FLAC 在开启 16-bit 追升 Hi-Res 时进入升级池，
+// 24bit/96kHz 已是 Hi-Res 不再重复升级；关闭开关时无损不进入升级池。
+func TestLocalTrackHiResUpgradeEligibility(t *testing.T) {
+	dir := t.TempDir()
+	cdPath := filepath.Join(dir, "cd.flac")
+	if err := os.WriteFile(cdPath, flacWithDuration(t, 60), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hiResPath := filepath.Join(dir, "hires.flac")
+	raw := flacWithDuration(t, 60)
+	// streaminfo 打包在字节 8+10..8+18；样本率 96kHz、位深 24bit。
+	if err := os.WriteFile(hiResPath, hiResFLACBytes(t, raw, 96000, 24), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cd := localWorkflowTrack{Path: cdPath, Codec: "flac"}
+	hires := localWorkflowTrack{Path: hiResPath, Codec: "flac"}
+	lossy := localWorkflowTrack{Path: cdPath, Codec: "mp3"}
+	if !localTrackNeedsHiResUpgrade(cd) || localTrackNeedsHiResUpgrade(hires) {
+		t.Fatalf("needsHiRes: cd=%v hires=%v", localTrackNeedsHiResUpgrade(cd), localTrackNeedsHiResUpgrade(hires))
+	}
+	if !localTrackUpgradeEligible(cd, true) || localTrackUpgradeEligible(cd, false) {
+		t.Fatal("hi-res toggle did not gate FLAC16 upgrade eligibility")
+	}
+	if localTrackUpgradeEligible(hires, true) || !localTrackUpgradeEligible(lossy, false) {
+		t.Fatal("already-hires or lossy eligibility wrong")
+	}
+	plan := SearchPlan{Scene: "upgrade", LibraryTracks: []localWorkflowTrack{cd}}
+	if !localUpgradeAdmits(plan, reviewmatch.Hit{Format: "FLAC"}) {
+		t.Fatal("FLAC16 track should admit FLAC upgrade when hi-res upgrade enabled")
+	}
+	disabled := false
+	plan.UpgradeHiRes = &disabled
+	if localUpgradeAdmits(plan, reviewmatch.Hit{Format: "FLAC"}) {
+		t.Fatal("FLAC16 upgrade must be refused when hi-res upgrade disabled")
+	}
+}
+
+func hiResFLACBytes(t *testing.T, raw []byte, sampleRate uint32, bits int) []byte {
+	t.Helper()
+	out := append([]byte(nil), raw...)
+	// fLaC(4) + block header(4) + info(34)；采样率/声道/位深/总样本打包在 info 第 10..18 字节。
+	start := 8 + 10
+	if len(out) < start+8 {
+		t.Fatal("fixture too short")
+	}
+	packed := binary.BigEndian.Uint64(out[start : start+8])
+	total := packed & ((1 << 36) - 1)
+	value := uint64(sampleRate)<<44 | uint64(1)<<41 | uint64(bits-1)<<36 | total
+	binary.BigEndian.PutUint64(out[start:start+8], value)
+	return out
+}
+
+func TestSelectUpgradeTracksAllowsFLAC16ToHiResOnlyWithRealHiRes(t *testing.T) {
+	dir := t.TempDir()
+	oldPath := filepath.Join(dir, "old.flac")
+	if err := os.WriteFile(oldPath, flacWithDuration(t, 60), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := localWorkflowTrack{Path: oldPath, Artist: "Artist", Album: "Album", Title: "Song", Codec: "flac"}
+	seed, err := os.MkdirTemp(dir, "seed-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := hiResFLACBytes(t, flacWithDuration(t, 60), 96000, 24)
+	candidate, err := flactags.WriteBytes(raw, flactags.Tags{Title: "Song", Artist: "Artist", Album: "Album"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "song.flac"), candidate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set := qbittorrent.Metainfo{Files: []qbittorrent.MetainfoFile{{Path: "song.flac"}}}
+	plan := downloadPlan{UpgradeTracks: []localWorkflowTrack{old}}
+	got, err := selectUpgradeTracks(plan, set, seed)
+	if err != nil || !got["song.flac"] {
+		t.Fatalf("FLAC16→Hi-Res upgrade rejected: %v %v", got, err)
+	}
+	// 16-bit 候选不构成 Hi-Res 升级。
+	cdRaw, err := flactags.WriteBytes(flacWithDuration(t, 60), flactags.Tags{Title: "Song", Artist: "Artist", Album: "Album"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seed, "song.flac"), cdRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := selectUpgradeTracks(plan, set, seed); err == nil {
+		t.Fatal("16-bit candidate accepted as Hi-Res upgrade")
+	}
+	// 关闭 upgrade_hires 后不得升级无损文件。
+	if err := os.WriteFile(filepath.Join(seed, "song.flac"), candidate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	plan.UpgradeHiRes = &disabled
+	if _, err := selectUpgradeTracks(plan, set, seed); err == nil {
+		t.Fatal("FLAC16→Hi-Res upgrade accepted with upgrade_hires disabled")
 	}
 }

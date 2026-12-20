@@ -559,6 +559,10 @@ func (a *App) writeSavedPlaylist(slug, name string, tracks []playlistTrack) erro
 	if !playlistSlugPattern.MatchString(slug) {
 		return errors.New("歌单名称无法保存")
 	}
+	// 与未入库曲目后台入库后的位置回填共用同一把歌单文件锁，
+	// 避免订阅刷新覆盖/回填同时写同一 M3U。
+	unlock := a.lockKey("playlist-file:" + slug)
+	defer unlock()
 	if len(tracks) == 0 {
 		if existing, _, readErr := a.readSavedPlaylist(slug); readErr == nil && len(existing) > 0 {
 			return errors.New("远端歌单为空，拒绝覆盖本地非空歌单")

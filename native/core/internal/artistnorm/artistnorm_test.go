@@ -24,3 +24,37 @@ func TestUnknownNamesKeepIdentityAndTraditionalDisplayFoldsOnlyForHan(t *testing
 		t.Fatal("short names or punctuation alone must not collapse unrelated artists")
 	}
 }
+
+// “HoneyWorks”与“CHiCO with HoneyWorks”是不同艺人/组合，不得被别名表或归一化规则合并；
+// 前者的作品也不能被后者的身份吸收。
+func TestHoneyWorksAndChicoWithHoneyWorksStayDistinct(t *testing.T) {
+	const honey = "HoneyWorks"
+	const chico = "CHiCO with HoneyWorks"
+	if Key(honey) == Key(chico) || Same(honey, chico) || Same(chico, honey) {
+		t.Fatalf("different acts collapsed: %q vs %q", Key(honey), Key(chico))
+	}
+	if Canonical(honey) != honey || Canonical(chico) != chico {
+		t.Fatalf("unexpected canonical rewrite: %q / %q", Canonical(honey), Canonical(chico))
+	}
+	if Key(chico) != "chicowithhoneyworks" || Key(honey) != "honeyworks" {
+		t.Fatalf("unexpected keys: %q / %q", Key(chico), Key(honey))
+	}
+}
+
+// 所有已审核别名组成员必须继续归一到同一 canonical 与同一个 Key。
+func TestReviewedAliasGroupsStillMerge(t *testing.T) {
+	for _, group := range aliasGroups {
+		canonicalKey := Key(group.canonical)
+		if canonicalKey == "" {
+			t.Fatalf("empty canonical key for %q", group.canonical)
+		}
+		for _, alias := range group.aliases {
+			if got := Canonical(alias); got != group.canonical {
+				t.Fatalf("Canonical(%q)=%q want %q", alias, got, group.canonical)
+			}
+			if !Same(alias, group.canonical) || Key(alias) != canonicalKey {
+				t.Fatalf("alias %q key %q != canonical %q key %q", alias, Key(alias), group.canonical, canonicalKey)
+			}
+		}
+	}
+}

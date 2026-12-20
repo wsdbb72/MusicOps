@@ -64,7 +64,9 @@ type SearchPlan struct {
 	QobuzStagedPath   string             `json:"qobuz_staged_path,omitempty"`
 	QobuzNote         string             `json:"qobuz_note,omitempty"`
 	QobuzTried        bool               `json:"qobuz_tried,omitempty"`
-	Identity          Identity           `json:"identity"`
+	// UpgradeHiRes 是检索时读到的 16-bit 追升 Hi-Res 开关快照；nil 表示沿用默认开启。
+	UpgradeHiRes *bool    `json:"upgrade_hires,omitempty"`
+	Identity     Identity `json:"identity"`
 }
 
 // AcquireCandidate is a secret-free tracker candidate retained beside the
@@ -487,6 +489,13 @@ func (a *App) observe(ctx context.Context, execution *scheduler.Execution, job w
 	// A re-search must never inherit a prior attempt's fallback order when
 	// this attempt produces no confirmed candidate.
 	plan.AcquireCandidates = nil
+	if plan.Scene == "upgrade" && plan.UpgradeHiRes == nil {
+		hiRes := true
+		if settings, settingsErr := a.loadLibraryAutomationSettings(); settingsErr == nil {
+			hiRes = settings.upgradeHiResEnabled()
+		}
+		plan.UpgradeHiRes = &hiRes
+	}
 	enabled := map[string]bool{}
 	if !plan.NeteaseOnly || !isNeteasePlaylistFallback(job.BatchID, *plan) {
 		for _, site := range a.effectiveEnabledSites(*plan) {
@@ -591,7 +600,7 @@ func (a *App) observe(ctx context.Context, execution *scheduler.Execution, job w
 		plan.AcquireCandidates = acquireCandidatesForSelection(*plan, allPicks, chosen, chosenID)
 		if plan.Scene == "upgrade" {
 			for _, p := range picks {
-				if p.id == chosenID && localUpgradeAdmits(*plan, p.hit) {
+				if p.id == chosenID && upgradeCandidateAdmits(*plan, p.hit, p.quality) {
 					report.QualityImproved = true
 					break
 				}
@@ -630,14 +639,17 @@ func summarizeSiteCandidates(plan SearchPlan, site string, observation trackerse
 	for _, candidate := range observation.Candidates {
 		hit := releaseHit(candidate)
 		pool = append(pool, reviewai.Candidate{ID: hit.ID, Title: hit.Title, Artists: hit.Artists, Aliases: hit.Aliases, Edition: hit.Edition, GroupID: hit.GroupID, Format: hit.Format, Year: hit.Year})
-		if !localUpgradeAdmits(plan, hit) || !reviewmatch.CompareSource(site, plan.ExpectedTitle, plan.ExpectedArtist, hit).Pass {
+		if !reviewmatch.CompareSource(site, plan.ExpectedTitle, plan.ExpectedArtist, hit).Pass {
 			continue
 		}
-		row.Exact = true
 		quality, available := candidateQuality(plan, site, candidate)
 		if !available || candidate.CandidateID == "" {
 			continue
 		}
+		if !upgradeCandidateAdmits(plan, hit, quality) {
+			continue
+		}
+		row.Exact = true
 		picks = append(picks, identityPick{site: site, id: candidate.CandidateID, hit: hit, quality: quality, qualityLabel: candidateQualityLabel(quality, candidate), seedersKnown: candidate.Seeders != nil})
 	}
 	sort.SliceStable(picks, func(i, j int) bool {
@@ -651,6 +663,43 @@ func summarizeSiteCandidates(plan SearchPlan, site string, observation trackerse
 		}
 	}
 	return row, picks, pool
+}
+
+// upgradeCandidateAdmits 是场景 upgrade 下检索候选的准入判断：
+// 本地有损/伪无损容器可升级到任意无损格式；本地无损仅在候选音质严格更高且
+// upgrade_hires 开关开启时允许（关闭时只做有损转无损，不追升 Hi-Res）。
+func upgradeCandidateAdmits(plan SearchPlan, hit reviewmatch.Hit, quality candidateQualityRank) bool {
+	if plan.Scene != "upgrade" {
+		return true
+	}
+	if len(plan.LibraryTracks) == 0 {
+		return false
+	}
+	if quality.qualityTier() < qualityTierLossless {
+		return false
+	}
+	format := strings.ToUpper(strings.TrimSpace(hit.Format))
+	switch format {
+	case "FLAC", "ALAC", "WAV", "AIFF", "DSD":
+	default:
+		if !isLosslessQualityText(format) {
+			return false
+		}
+	}
+	hiResEnabled := plan.UpgradeHiRes == nil || *plan.UpgradeHiRes
+	for _, local := range plan.LibraryTracks {
+		localRank := localWorkflowQualityRank(local)
+		if localRank.qualityTier() == qualityTierLossy {
+			continue
+		}
+		if !hiResEnabled {
+			return false
+		}
+		if compareCandidateSoundQuality(quality, localRank) <= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func acquireCandidatesForSelection(plan SearchPlan, picks []identityPick, selectedSite, selectedID string) []AcquireCandidate {

@@ -387,6 +387,8 @@ func (a *App) libraryWorkflow(w http.ResponseWriter, r *http.Request) {
 	tracks := make([]localWorkflowTrack, 0, len(chosen))
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	autoSettings, _ := a.loadLibraryAutomationSettings()
+	hiResUpgradeEnabled := autoSettings.upgradeHiResEnabled()
 	for _, path := range chosen {
 		var track localWorkflowTrack
 		var err error
@@ -408,8 +410,8 @@ func (a *App) libraryWorkflow(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if body.Scene == "upgrade" && !isLossyUpgradeSource(track.Codec) {
-			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "code": "QUALITY_NOT_PROVEN", "error": fmt.Sprintf("此入口只自动处理有损转无损；现有无损文件不以格式变化当升级: %s", path), "path": path})
+		if body.Scene == "upgrade" && !localTrackUpgradeEligible(track, hiResUpgradeEnabled) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "code": "QUALITY_NOT_PROVEN", "error": fmt.Sprintf("此入口只处理有损转无损，或在开启「16-bit 追升 Hi-Res」时升级低于 Hi-Res 的无损 FLAC；已是 Hi-Res 或无法证明音质时不动文件: %s", path), "path": path})
 			return
 		}
 		tracks = append(tracks, track)
@@ -451,6 +453,10 @@ func (a *App) libraryWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 	settings, _ := a.loadDownloadSettings()
 	plan := SearchPlan{RootJobID: id, Scene: body.Scene, Query: expectedArtist + " " + first.Album, ExpectedTitle: first.Album, ExpectedArtist: expectedArtist, AlbumArtist: albumArtist, PlaylistTrack: first.Title, ExpectedDuration: int(first.Duration + 0.5), Budget: settings.TokenBudget, StreamingEnabled: true, LibraryTracks: tracks}
+	if body.Scene == "upgrade" {
+		hiRes := hiResUpgradeEnabled
+		plan.UpgradeHiRes = &hiRes
+	}
 	raw, err := json.Marshal(plan)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
@@ -936,6 +942,38 @@ func desiredTags(view *catalogReleaseView, track catalogReleaseTrack) map[string
 	}
 	if track.Disc > 0 && (track.Disc > 1 || multiDisc(view)) {
 		desired["DISCNUMBER"] = []string{strconv.Itoa(track.Disc)}
+	}
+	// 最详尽刮削字段：只在目录真正提供值时写入，空值绝不生成标签或清空旧值。
+	if v := strings.TrimSpace(view.OriginalDate); v != "" {
+		desired["ORIGINALDATE"] = []string{v}
+	}
+	if v := strings.TrimSpace(view.Label); v != "" {
+		desired["LABEL"] = []string{v}
+	}
+	if v := strings.TrimSpace(view.CatalogNumber); v != "" {
+		desired["CATALOGNUMBER"] = []string{v}
+	}
+	if v := strings.TrimSpace(view.Barcode); v != "" {
+		desired["BARCODE"] = []string{v}
+	}
+	if v := strings.TrimSpace(track.ISRC); v != "" {
+		desired["ISRC"] = []string{v}
+	}
+	if v := strings.TrimSpace(view.Mood); v != "" {
+		desired["MOOD"] = []string{v}
+	}
+	if v := strings.TrimSpace(view.AlbumDescription); v != "" {
+		desired["DESCRIPTION"] = []string{v}
+	}
+	if v := strings.TrimSpace(view.ArtistBio); v != "" {
+		desired["ARTISTDESCRIPTION"] = []string{v}
+	}
+	if v := strings.TrimSpace(view.Comment); v != "" {
+		desired["COMMENT"] = []string{v}
+	}
+	if len(track.Artists) > 1 {
+		// 合作/多艺人信用明确写入 CREDITS 作为演职员记录。
+		desired["CREDITS"] = append([]string(nil), canonicalArtistValues(track.Artists)...)
 	}
 	return desired
 }

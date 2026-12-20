@@ -317,6 +317,108 @@ func neteaseFallbackRouting(batchID string, plan SearchPlan) (albumPath, exclusi
 func singleTrackAlbumStreamingCannotComplete(plan SearchPlan, neteaseAlbum bool) bool {
 	return !neteaseAlbum && plan.Scene == "expand" && len(plan.LibraryTracks) > 0
 }
+
+// stagedAudioQualityRank 读取已暂存 FLAC 的真实位深/采样率与 MusicOps 来源标记。
+// COMMENT 中带 -lossy 的来源（网易云/引擎有损转码）即使容器是 FLAC 也按有损处理。
+func stagedAudioQualityRank(path string) candidateQualityRank {
+	rank := candidateQualityRank{}
+	if strings.TrimSpace(path) == "" {
+		return rank
+	}
+	tags, err := readFLACTagsPrefix(path)
+	if err != nil || tags == nil {
+		return rank
+	}
+	rank.Lossless = 1
+	rank.BitDepth = int(tags.StreamInfo.BitsPerSample)
+	rank.SampleRate = int(tags.StreamInfo.SampleRate)
+	if rank.BitDepth == 0 {
+		rank.BitDepth = 16
+	}
+	if rank.SampleRate == 0 {
+		rank.SampleRate = 44100
+	}
+	if isLossyFLACProvenance(firstTagValue(tags.Raw, "COMMENT")) || localFLACMarkedLossy(path) {
+		return candidateQualityRank{LossySource: 1}
+	}
+	if rank.BitDepth >= 24 || rank.SampleRate > 44100 {
+		rank.HiRes = 1
+	}
+	return rank
+}
+
+// streamSourceHiResCapable 标记后续仍有能力提供 Hi-Res/无损音源的来源。
+// 只有这些来源值得在已取得有损/普通无损候选后继续探测。
+func streamSourceHiResCapable(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "tidal", "qobuz", "applemusic", "deezer", "qqmusic", "netease":
+		return true
+	default:
+		return false
+	}
+}
+
+// streamStepCanProbeHiRes 在当前环境里判断某个来源是否真的可以继续探测。
+func (a *App) streamStepCanProbeHiRes(name string) bool {
+	if !streamSourceHiResCapable(name) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "qobuz":
+		// Qobuz 原生直连在检索阶段最高优先级执行，回退循环里没有该引擎步骤。
+		return false
+	case "netease":
+		if a != nil && a.neteaseCookie() != "" {
+			return true
+		}
+		if a == nil {
+			return streamingEngineOverride() != ""
+		}
+	}
+	if streamingEngineOverride() != "" {
+		return true
+	}
+	if a == nil {
+		return false
+	}
+	_, ok := a.engineBinary(engineStreaming)
+	return ok
+}
+
+func (a *App) laterStreamStepMayOfferHiRes(steps []downloadpolicy.Step, from int) bool {
+	for index := from; index < len(steps); index++ {
+		if a.streamStepCanProbeHiRes(steps[index].Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// streamCandidateImproves 只接受严格更高的音质，不因后续探测丢弃已取得的有效无损回退。
+func streamCandidateImproves(current, next candidateQualityRank) bool {
+	return compareCandidateSoundQuality(next, current) > 0
+}
+
+// discardSupersededStreamStaging 仅删除本应用 incoming 目录下被更高质量候选替换的暂存文件。
+func (a *App) discardSupersededStreamStaging(path string) {
+	if a == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	incoming, err := resolveInDir(a.workDir(), "incoming")
+	if err != nil {
+		return
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return
+	}
+	rel, err := filepath.Rel(incoming, abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return
+	}
+	_ = os.Remove(abs)
+}
+
 func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Execution, held taskrepo.Token, job workflow.Job, plan SearchPlan) (scheduler.Outcome, error) {
 	checkCancel := func(phase, note string) error {
 		if execution != nil {
@@ -367,10 +469,26 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 	var imported []playlistTrack
 	var importedName string
 	validated := ""
-	for _, step := range steps {
+	validatedRank := candidateQualityRank{}
+	const maxHiResProbeSteps = 2
+	hiResProbeBudget := maxHiResProbeSteps
+	for index, step := range steps {
 		if err := checkCancel("streaming_"+step.Name, "流媒体回退："+step.Name); err != nil {
 			return scheduler.Outcome{}, err
 		}
+		// 已取得候选但还不是 Hi-Res 时：跳过不可能提升的来源（保持 outcomes 与
+		// steps 严格对齐），只对后续仍可能提供 Hi-Res/无损的来源做有限次探测。
+		if validated != "" && validatedRank.qualityTier() < qualityTierHiRes {
+			if !a.streamStepCanProbeHiRes(step.Name) {
+				outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: downloadpolicy.ClassNoResult})
+				continue
+			}
+			if hiResProbeBudget <= 0 {
+				break
+			}
+			hiResProbeBudget--
+		}
+		stepValidated := ""
 		switch step.Name {
 		case "playlist":
 			path, found := a.playlistFile(plan.RootJobID)
@@ -416,29 +534,30 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 				}
 				return outcome, nil
 			}
+			neteaseHandled := false
 			// Without a built-in NetEase session, a configured engine may still
 			// provide this source.
 			if step.Name == "netease" {
 				if path, note, class, handled := a.tryNeteaseStream(ctx, plan); handled {
+					neteaseHandled = true
 					outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: class})
 					notes = append(notes, note)
 					if path != "" {
-						validated = path
+						stepValidated = path
 					}
-					if validated != "" {
-						break
-					}
-					continue
 				}
+			}
+			if neteaseHandled {
+				break
 			}
 			if exclusiveNetease {
 				path, note, class := a.tryConfiguredStream(ctx, step.Name, plan)
 				outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: class})
 				notes = append(notes, note)
 				if path != "" {
-					validated = path
+					stepValidated = path
 				}
-				continue
+				break
 			}
 			// Without a configured engine the note stays "未接入". A saved
 			// file is a download only after the FLAC check inside
@@ -447,14 +566,29 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 			outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: class})
 			notes = append(notes, note)
 			if path != "" {
-				validated = path
+				stepValidated = path
 			}
 		}
 		if err := checkCancel("streaming_"+step.Name, "流媒体回退完成："+step.Name); err != nil {
 			return scheduler.Outcome{}, err
 		}
+		if stepValidated != "" {
+			if validated == "" {
+				validated, validatedRank = stepValidated, stagedAudioQualityRank(stepValidated)
+			} else if stepValidated != validated {
+				nextRank := stagedAudioQualityRank(stepValidated)
+				if streamCandidateImproves(validatedRank, nextRank) {
+					a.discardSupersededStreamStaging(validated)
+					validated, validatedRank = stepValidated, nextRank
+				} else {
+					a.discardSupersededStreamStaging(stepValidated)
+				}
+			}
+		}
 		if validated != "" {
-			break
+			if validatedRank.qualityTier() >= qualityTierHiRes || hiResProbeBudget <= 0 || !a.laterStreamStepMayOfferHiRes(steps, index+1) {
+				break
+			}
 		}
 	}
 	if err := checkCancel("streaming_done", "流媒体回退汇总"); err != nil {

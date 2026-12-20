@@ -36,6 +36,9 @@ type DetailTrack struct {
 	LengthMs      int64
 	DurationSec   float64
 	HasDuration   bool
+	// ISRC is the first recording ISRC the service returned (empty when the
+	// recording carries none).
+	ISRC string
 }
 
 // ReleaseDetail is a full release lookup (/ws/2/release/<mbid> with
@@ -54,6 +57,14 @@ type ReleaseDetail struct {
 	// so the two lists can differ in length.
 	ArtistIDs      []string
 	ReleaseGroupID string
+	// OriginalDate is the release group's first-release-date (the earliest
+	// release of the same work), distinct from this edition's Date.
+	OriginalDate string
+	// Label / CatalogNumber / Barcode come from the release label-info rows
+	// and barcode field; empty strings mean the service has no value.
+	Label         string
+	CatalogNumber string
+	Barcode       string
 	// Genres are the release-level genre names, most-voted first. They are
 	// only what the service returned: an empty list means "not tagged on
 	// MusicBrainz", never a guess.
@@ -149,7 +160,15 @@ type detailTrackRow struct {
 		Title        string          `json:"title"`
 		Length       *int64          `json:"length"`
 		ArtistCredit json.RawMessage `json:"artist-credit"`
+		ISRCs        []string        `json:"isrcs"`
 	} `json:"recording"`
+}
+
+type labelInfoRow struct {
+	CatalogNumber string `json:"catalog-number"`
+	Label         *struct {
+		Name string `json:"name"`
+	} `json:"label"`
 }
 
 type detailResponse struct {
@@ -158,9 +177,12 @@ type detailResponse struct {
 	Date         string          `json:"date"`
 	Country      string          `json:"country"`
 	Status       string          `json:"status"`
+	Barcode      string          `json:"barcode"`
 	ArtistCredit json.RawMessage `json:"artist-credit"`
+	LabelInfo    []labelInfoRow  `json:"label-info"`
 	ReleaseGroup *struct {
-		ID string `json:"id"`
+		ID               string `json:"id"`
+		FirstReleaseDate string `json:"first-release-date"`
 	} `json:"release-group"`
 	Genres []genreRow `json:"genres"`
 	Media  []struct {
@@ -184,7 +206,7 @@ func (c *Client) GetReleaseContext(ctx context.Context, mbid string) (ReleaseDet
 	}
 	// genres is part of the same lookup: a separate request would double the
 	// rate-limit cost of every completion for one field.
-	params := url.Values{"inc": {"artists+recordings+genres"}}
+	params := url.Values{"inc": {"artists+recordings+genres+labels+isrcs+release-groups"}}
 	body, err := c.get(ctx, "/ws/2/release/"+normalised, params)
 	if err != nil {
 		return ReleaseDetail{}, err
@@ -207,10 +229,20 @@ func (c *Client) GetReleaseContext(ctx context.Context, mbid string) (ReleaseDet
 		Status:    payload.Status,
 		Artists:   parseArtistCredit(payload.ArtistCredit),
 		ArtistIDs: artistIDsFromCredit(payload.ArtistCredit),
+		Barcode:   strings.TrimSpace(payload.Barcode),
 		Genres:    genreNames(payload.Genres),
+	}
+	for _, row := range payload.LabelInfo {
+		if detail.Label == "" && row.Label != nil {
+			detail.Label = strings.TrimSpace(row.Label.Name)
+		}
+		if detail.CatalogNumber == "" {
+			detail.CatalogNumber = strings.TrimSpace(row.CatalogNumber)
+		}
 	}
 	if payload.ReleaseGroup != nil {
 		detail.ReleaseGroupID, _ = normalizeMBID(payload.ReleaseGroup.ID)
+		detail.OriginalDate = strings.TrimSpace(payload.ReleaseGroup.FirstReleaseDate)
 	}
 	complete := true
 	for _, medium := range payload.Media {
@@ -224,6 +256,12 @@ func (c *Client) GetReleaseContext(ctx context.Context, mbid string) (ReleaseDet
 				track.RecordingMBID, _ = normalizeMBID(row.Recording.ID)
 				if track.Title == "" {
 					track.Title = row.Recording.Title
+				}
+				for _, isrc := range row.Recording.ISRCs {
+					if isrc = strings.TrimSpace(isrc); isrc != "" {
+						track.ISRC = isrc
+						break
+					}
 				}
 			}
 			artists := parseArtistCredit(row.ArtistCredit)

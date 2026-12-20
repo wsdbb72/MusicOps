@@ -175,18 +175,53 @@ func (a *App) tryConfiguredStreamSong(ctx context.Context, source string, plan S
 
 	notes := make([]string, 0, len(candidates))
 	class := downloadpolicy.ClassNoResult
+	bestPath, bestNote := "", ""
+	bestRank := candidateQualityRank{}
 	for i := range candidates {
+		if bestPath != "" {
+			// 仅在后续候选带有明确更高音质元数据时才继续探测，避免额外下载风暴；
+			// 已取得的有效无损候选始终保留为回退。
+			mayImprove := false
+			for _, next := range candidates[i:] {
+				if streamCandidateImproves(bestRank, streamSongQualityRank(next)) {
+					mayImprove = true
+					break
+				}
+			}
+			if !mayImprove {
+				break
+			}
+		}
 		path, note, stepClass := a.stageConfiguredStreamSong(ctx, base, source, plan, candidates[i], token)
 		if path != "" {
-			return path, note, stepClass
+			rank := stagedAudioQualityRank(path)
+			if bestPath == "" {
+				bestPath, bestNote = path, note
+			} else if streamCandidateImproves(bestRank, rank) {
+				a.discardSupersededStreamStaging(bestPath)
+				bestPath, bestNote = path, note
+			} else {
+				a.discardSupersededStreamStaging(path)
+			}
+			bestRank = stagedAudioQualityRank(bestPath)
+			if bestRank.qualityTier() >= qualityTierHiRes {
+				break
+			}
+			continue
 		}
 		class = preferStreamFailure(class, stepClass)
 		if note != "" && len(notes) < 6 {
 			notes = append(notes, note)
 		}
 		if streamFailureStopsCandidateWalk(stepClass) {
+			if bestPath != "" {
+				break
+			}
 			return "", source + " 候选音频暂时不可取：" + strings.Join(notes, "；"), stepClass
 		}
+	}
+	if bestPath != "" {
+		return bestPath, bestNote, downloadpolicy.ClassDownload
 	}
 	if len(notes) == 0 {
 		notes = append(notes, source+" 的候选均未通过音频校验")
@@ -399,12 +434,15 @@ func (a *App) transcodeEngineAudio(ctx context.Context, body []byte, source stri
 }
 
 type streamSong struct {
-	ID       string
-	Source   string
-	Name     string
-	Artist   string
-	Album    string
-	Duration int
+	ID         string
+	Source     string
+	Name       string
+	Artist     string
+	Album      string
+	Duration   int
+	Quality    string
+	BitDepth   int
+	SampleRate int
 }
 
 func engineIDField(raw any) string {
@@ -493,9 +531,22 @@ func parseStreamEngineSongs(body []byte) []streamSong {
 		if json.Unmarshal(trimmed, &decoded) == nil {
 			cards := make([]streamSong, 0, len(decoded.Songs))
 			for _, row := range decoded.Songs {
+				quality := textField(row["quality"])
+				if quality == "" {
+					quality = textField(row["format"])
+				}
+				bitDepth := intField(row["bit_depth"])
+				if bitDepth == 0 {
+					bitDepth = intField(row["bitDepth"])
+				}
+				sampleRate := intField(row["sample_rate"])
+				if sampleRate == 0 {
+					sampleRate = intField(row["sampleRate"])
+				}
 				cards = append(cards, streamSong{
 					ID: engineIDField(row["id"]), Source: textField(row["source"]), Name: textField(row["name"]),
 					Artist: textField(row["artist"]), Album: textField(row["album"]), Duration: intField(row["duration"]),
+					Quality: quality, BitDepth: bitDepth, SampleRate: sampleRate,
 				})
 			}
 			return cards
@@ -543,8 +594,16 @@ func rankStreamCandidates(plan SearchPlan, service string, cards []streamSong) [
 		matches = append(matches, ranked{song: card, score: score, order: len(matches)})
 	}
 	sort.SliceStable(matches, func(i, j int) bool {
+		left := streamSongQualityRank(matches[i].song)
+		right := streamSongQualityRank(matches[j].song)
+		if diff := compareCandidateSoundQuality(left, right); diff != 0 {
+			return diff > 0
+		}
 		if matches[i].score != matches[j].score {
 			return matches[i].score < matches[j].score
+		}
+		if diff := compareCandidateQuality(left, right); diff != 0 {
+			return diff > 0
 		}
 		return matches[i].order < matches[j].order
 	})

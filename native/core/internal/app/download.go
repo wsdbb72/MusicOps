@@ -100,23 +100,25 @@ var downloadArchiveSettleTimeout = 30 * time.Second
 // It is the download task's payload, so it is stored in Pebble: it must
 // never contain credentials.
 type downloadPlan struct {
-	RootJobID        string               `json:"root_job_id"`
-	JobID            string               `json:"job_id"`
-	Site             string               `json:"site"`
-	ResourceID       string               `json:"resource_id"`
-	InfoHash         string               `json:"infohash"`
-	ExpectedTitle    string               `json:"expected_title"`
-	ExpectedArtist   string               `json:"expected_artist,omitempty"`
-	FreeConfirmed    bool                 `json:"free_confirmed"`
-	UpgradeTracks    []localWorkflowTrack `json:"upgrade_tracks,omitempty"`
-	PlaylistBatch    bool                 `json:"playlist_batch,omitempty"`
-	PlaylistTrack    string               `json:"playlist_track,omitempty"`
-	ExpectedDuration int                  `json:"expected_duration,omitempty"`
-	TrackOnly        bool                 `json:"track_only,omitempty"`
-	FreeMethod       string               `json:"free_method"`
-	SavePath         string               `json:"save_path,omitempty"`
-	Category         string               `json:"category,omitempty"`
-	Tags             string               `json:"tags,omitempty"`
+	RootJobID      string               `json:"root_job_id"`
+	JobID          string               `json:"job_id"`
+	Site           string               `json:"site"`
+	ResourceID     string               `json:"resource_id"`
+	InfoHash       string               `json:"infohash"`
+	ExpectedTitle  string               `json:"expected_title"`
+	ExpectedArtist string               `json:"expected_artist,omitempty"`
+	FreeConfirmed  bool                 `json:"free_confirmed"`
+	UpgradeTracks  []localWorkflowTrack `json:"upgrade_tracks,omitempty"`
+	// UpgradeHiRes 是升级场景下「16-bit 追升 Hi-Res」开关快照；nil 沿用默认开启。
+	UpgradeHiRes     *bool  `json:"upgrade_hires,omitempty"`
+	PlaylistBatch    bool   `json:"playlist_batch,omitempty"`
+	PlaylistTrack    string `json:"playlist_track,omitempty"`
+	ExpectedDuration int    `json:"expected_duration,omitempty"`
+	TrackOnly        bool   `json:"track_only,omitempty"`
+	FreeMethod       string `json:"free_method"`
+	SavePath         string `json:"save_path,omitempty"`
+	Category         string `json:"category,omitempty"`
+	Tags             string `json:"tags,omitempty"`
 }
 
 // qbittorrentCredentials is the in-memory-only qBittorrent login for one
@@ -713,9 +715,11 @@ func (a *App) buildDownloadPlan(job workflow.Job, savePath, category, tags strin
 		normalizeKey(plan.ExpectedTitle) == normalizeKey(plan.PlaylistTrack) {
 		trackOnly = true
 	}
+	// 歌单任务在进入下载前即记录缺失曲目的原始位置，下载失败/重试不会丢失绑定。
+	a.ensurePlaylistPlacementForTrack(job, plan, playlistTrackFromPlan(plan))
 	return downloadPlan{
-		UpgradeTracks: upgrade,
-		RootJobID:     job.RootID, JobID: job.ID, Site: receipt.Site, ResourceID: receipt.ResourceID,
+		UpgradeTracks: upgrade, UpgradeHiRes: plan.UpgradeHiRes,
+		RootJobID: job.RootID, JobID: job.ID, Site: receipt.Site, ResourceID: receipt.ResourceID,
 		InfoHash: receipt.InfoHash, ExpectedTitle: plan.ExpectedTitle, ExpectedArtist: plan.ExpectedArtist,
 		PlaylistTrack: plan.PlaylistTrack, ExpectedDuration: plan.ExpectedDuration, TrackOnly: trackOnly,
 		FreeConfirmed: true, FreeMethod: freeMethod, PlaylistBatch: strings.HasPrefix(job.BatchID, "pl-") || len(plan.LibraryTracks) > 0,
@@ -1571,10 +1575,17 @@ func samePath(a, b string) bool {
 // FLAC, keep only selected recordings, and reject mixed or ambiguous matches.
 func selectUpgradeTracks(plan downloadPlan, meta qbittorrent.Metainfo, seedDir string) (map[string]bool, error) {
 	selected := map[string]bool{}
+	hiResEnabled := plan.UpgradeHiRes == nil || *plan.UpgradeHiRes
 	for _, old := range plan.UpgradeTracks {
 		matched := ""
-		if !isLossyUpgradeSource(old.Codec) {
-			return nil, downloadError("QUALITY_NOT_PROVEN", "所选原文件并非已核实的有损音频")
+		oldLossy := isLossyUpgradeSource(old.Codec)
+		oldRank := localWorkflowQualityRank(old)
+		if !oldLossy {
+			// 无损文件只有在开启「16-bit 追升 Hi-Res」且本身确为 16bit/<=44.1kHz
+			// 的 CD 级 FLAC 时才允许升级，并且候选必须严格达到 Hi-Res 档位。
+			if !hiResEnabled || !localTrackNeedsHiResUpgrade(old) {
+				return nil, downloadError("QUALITY_NOT_PROVEN", "所选原文件并非已核实的有损音频，或已是 Hi-Res/未开启 16-bit 追升")
+			}
 		}
 		for _, file := range meta.Files {
 			if file.Padding || !strings.EqualFold(filepath.Ext(file.Path), ".flac") {
@@ -1590,6 +1601,15 @@ func selectUpgradeTracks(plan downloadPlan, meta qbittorrent.Metainfo, seedDir s
 				!playlistArtistsMatch(strings.Split(old.Artist, " / "), fileArtistValues(tags)) {
 				continue
 			}
+			candidateRank := candidateQualityRank{Lossless: 1, BitDepth: int(tags.StreamInfo.BitsPerSample), SampleRate: int(tags.StreamInfo.SampleRate)}
+			if candidateRank.BitDepth <= 0 {
+				candidateRank.BitDepth = 16
+			}
+			if !oldLossy {
+				if candidateRank.qualityTier() != qualityTierHiRes || compareCandidateSoundQuality(candidateRank, oldRank) <= 0 {
+					continue
+				}
+			}
 			seconds := float64(tags.StreamInfo.TotalSamples) / float64(tags.StreamInfo.SampleRate)
 			if old.Duration > 0 && (seconds-old.Duration < -1.5 || seconds-old.Duration > 1.5) {
 				continue
@@ -1600,7 +1620,7 @@ func selectUpgradeTracks(plan downloadPlan, meta qbittorrent.Metainfo, seedDir s
 			matched = file.Path
 		}
 		if matched == "" {
-			return nil, downloadError("UPGRADE_IDENTITY_UNPROVEN", "无损文件与所选曲目的发行、标签或时长不符，原文件保留")
+			return nil, downloadError("UPGRADE_IDENTITY_UNPROVEN", "无损文件与所选曲目的发行、标签、音质或时长不符，原文件保留")
 		}
 		selected[matched] = true
 	}
@@ -1884,6 +1904,11 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 			return nil, downloadError("INGEST_FAILED", "已发布音频，但无法确认最终入库路径")
 		}
 		receipts[currentIdx].Path = publishedPath
+		// 下载入库成功即把发布回执绑定到歌单原位置账本，发布校验完成时只回填
+		// 这些真正入库的曲目。
+		a.bindPlaylistPlacementReceipt(plan.RootJobID, playlistTrack{
+			Artist: strings.TrimSpace(trackArtist), Title: title, Album: normalizePlaylistAlbumTitle(trackAlbum),
+		}, result.RequestID)
 		if scrape != nil && scrape.lyrics != "" && !hasLyricsSidecar(publishedPath) {
 			if err := writeLyricsSidecar(publishedPath, scrape.lyrics); err != nil {
 				cleanupIncoming(copiedName, convertedName, incomingName)

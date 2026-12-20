@@ -91,7 +91,7 @@ func TestPlaylistPresenceRequiresMatchingUnchangedAudio(t *testing.T) {
 		hotIndex.hasTrack("Original Artist", "最新热歌慢摇114", "Other Song") {
 		t.Fatal("unified compilation presence did not match the original row artist and album")
 	}
-	path := filepath.Join(library, "Artist A", "Album X", "01 Song One.wav")
+	path := filepath.Join(library, "Artist A", "Album X", "Song One.wav")
 	if err := os.WriteFile(path, pcmWAV(200), 0o600); err != nil {
 		t.Fatal(err)
 	}

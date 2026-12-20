@@ -69,7 +69,7 @@ func TestRollbackKeepsFileWithDifferentBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(library, "Artist", "Album", "01 Title.wav")
+	path := filepath.Join(library, "Artist", "Album", "Title.wav")
 	if err := RemoveIndexed(engine, "rel-1", "root-1", 1); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestRollbackKeepsFileWhileOwnRecordRemains(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(library, "Artist", "Album", "01 Title.wav")
+	path := filepath.Join(library, "Artist", "Album", "Title.wav")
 	if removed, err := RemoveRolledBackFile(engine, path, got.SHA256); err != nil || removed {
 		t.Fatal("file removed while its record still exists", removed, err)
 	}
@@ -101,7 +101,7 @@ func TestPreexistingUserFileAdoptionIsNotCreated(t *testing.T) {
 	engine, incoming, library := openRelease(t)
 	body := wav(48)
 	writeSource(t, incoming, "song.wav", body)
-	path := filepath.Join(library, "Artist", "Album", "01 Title.wav")
+	path := filepath.Join(library, "Artist", "Album", "Title.wav")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}

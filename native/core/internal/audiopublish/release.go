@@ -53,6 +53,7 @@ type Result struct {
 
 type record struct {
 	RequestID string `json:"request_id"`
+	Track     int    `json:"track,omitempty"`
 	Path      string `json:"path"`
 	SHA256    string `json:"sha256"`
 	Origin    string `json:"origin"`
@@ -97,22 +98,38 @@ func Publish(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		return Result{}, err
 	}
-	name := fmt.Sprintf("%02d %s.wav", input.Track, title)
-	dest := filepath.Join(folder, name)
-	// 同一目标路径串行化检查与落盘，并在支持硬链接的系统上用 link 做原子
-	// no-overwrite 占位，防止并发发布互相覆盖或覆盖已有文件（TOCTOU）。
-	unlockPath := lockPublishPath(dest)
-	defer unlockPath()
-	// 锁内重新读取发布记录：同 RequestID 并发发布时，后进入锁的一方应
-	// 按已发布摘要走 replay，而不是被目标文件占位判成 ErrConflict。
-	if existing, found, err := read(engine, input.RequestID); err != nil {
-		return Result{}, err
-	} else if found && existing.State == "published" {
-		if err := sameFile(existing.Path, existing.SHA256); err != nil {
+	// 文件名不再带音轨序号前缀；同一专辑目录内不同音轨标题重名时，按稳定
+	// 顺序追加“ (2)”“ (3)”等后缀。目标路径从首次检查到 CAS 提交全程持锁，
+	// 同 RequestID 并发发布在锁内重读记录后走 replay。
+	var dest string
+	var unlockPath func()
+	for suffix := 1; ; suffix++ {
+		dest = filepath.Join(folder, publishTrackName(title, suffix))
+		unlockPath = lockPublishPath(dest)
+		if existing, found, err := read(engine, input.RequestID); err != nil {
+			unlockPath()
 			return Result{}, err
+		} else if found && existing.State == "published" {
+			unlockPath()
+			if err := sameFile(existing.Path, existing.SHA256); err != nil {
+				return Result{}, err
+			}
+			return resultFrom(existing, true), nil
 		}
-		return resultFrom(existing, true), nil
+		occupied, occupiedErr := publishPathOwnedByOtherTrack(engine, dest, input.Track)
+		if occupiedErr != nil {
+			unlockPath()
+			return Result{}, occupiedErr
+		}
+		if !occupied {
+			break
+		}
+		unlockPath()
+		if suffix >= 9999 {
+			return Result{}, ErrConflict
+		}
 	}
+	defer unlockPath()
 	tempFile, err := os.CreateTemp(folder, ".musicops-"+input.RequestID+"-*.publish")
 	if err != nil {
 		return Result{}, err
@@ -146,7 +163,7 @@ func Publish(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 		rollbackDest()
 		return Result{}, err
 	}
-	rec := record{RequestID: input.RequestID, Path: dest, SHA256: digest, Origin: "controlled_audio", State: "published"}
+	rec := record{RequestID: input.RequestID, Track: input.Track, Path: dest, SHA256: digest, Origin: "controlled_audio", State: "published"}
 	encoded, err := json.Marshal(rec)
 	if err != nil {
 		rollbackDest()
@@ -200,6 +217,53 @@ func Publish(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 		return Result{}, ErrConflict
 	}
 	return resultFrom(rec, false), nil
+}
+
+// publishTrackName 生成受控音频的目标文件名。suffix 为 1 时使用不带音轨
+// 序号的干净标题。
+func publishTrackName(title string, suffix int) string {
+	if suffix <= 1 {
+		return title + ".wav"
+	}
+	return fmt.Sprintf("%s (%d).wav", title, suffix)
+}
+
+// publishPathOwnedByOtherTrack 查询目标路径的私有路径键及所属发布记录，
+// 已登记且音轨号不同的所有者、或没有可归属记录但已存在的同名普通文件都
+// 会让当前发布改用重名后缀；同音轨冲突仍交由既有的 ErrConflict 处理。
+func publishPathOwnedByOtherTrack(engine *dataengine.Engine, path string, track int) (bool, error) {
+	pathSum := sha256.Sum256([]byte(path))
+	pathKey := []byte("library/path/" + hex.EncodeToString(pathSum[:]))
+	ownerRaw, found, err := readRaw(engine, pathKey)
+	if err != nil {
+		return false, err
+	}
+	if found {
+		ownerID := string(ownerRaw)
+		if validID(ownerID) {
+			raw, ok, readErr := readRaw(engine, []byte("library/release/"+ownerID))
+			if readErr != nil {
+				return false, readErr
+			}
+			if ok {
+				var owner record
+				if json.Unmarshal(raw, &owner) != nil {
+					return false, ErrConflict
+				}
+				return owner.Track > 0 && owner.Track != track, nil
+			}
+		}
+	}
+	// 没有可归属的发布记录时，目标位置已有普通文件就换用重名后缀，避免
+	// 同名标题的不同音轨直接撞上 ErrConflict。
+	info, statErr := os.Lstat(path)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return false, nil
+		}
+		return false, statErr
+	}
+	return info.Mode().IsRegular(), nil
 }
 
 // RollbackUnrecorded removes a controlled-audio release file and its private

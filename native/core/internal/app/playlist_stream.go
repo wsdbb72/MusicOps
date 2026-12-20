@@ -76,6 +76,10 @@ func (a *App) publishPlaylistStream(ctx context.Context, held taskrepo.Token, jo
 var releasePathFor = audiorelease.PathFor
 
 func (a *App) ingestPlaylistStream(ctx context.Context, job workflow.Job, plan SearchPlan, path string, position int) (publishReceipt, error) {
+	// 在真正入库前先记录歌单原始位置；即使本次抓取/发布失败，账本也能让后续
+	// 重试仍插回原位置。非歌单任务不会匹配到保存歌单，直接返回。
+	placementTrack := playlistTrackFromPlan(plan)
+	a.ensurePlaylistPlacementForTrack(job, plan, placementTrack)
 	root := a.workPath("incoming")
 	name, title, scrape, err := a.scrapePlaylistIncoming(ctx, root, filepath.Base(path), plan.ExpectedArtist, plan.AlbumArtist, plan.ExpectedTitle, plan.PlaylistTrack, position)
 	if err != nil {
@@ -144,6 +148,9 @@ func (a *App) ingestPlaylistStream(ctx context.Context, job workflow.Job, plan S
 	}
 	a.ensureCompilationCoverForPath(placed)
 	removePublishedStreamStaging(root, path, name)
+	// 只有成功入库并拿到发布回执的曲目才绑定到待回填条目；发布校验完成时
+	// 仅按回执 request_id 回填，部分入库时未取得的曲目不会被误移除或插入。
+	a.bindPlaylistPlacementRequest(job, plan, placementTrack, id)
 	return publishReceipt{TrackID: strconv.Itoa(position), RequestID: id, Path: placed, SHA256: result.SHA256, Format: result.Format, Origin: result.Origin, SourceName: result.SourceName, DecodeState: result.DecodeState, Scrape: scrape}, nil
 }
 

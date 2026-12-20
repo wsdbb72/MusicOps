@@ -41,7 +41,7 @@ func TestPublishControlledAudio(t *testing.T) {
 		t.Fatal(posted.Code, posted.Body.String())
 	}
 	waitJob(t, application, "pub-ctl", "completed")
-	published, err := os.ReadFile(filepath.Join(application.Dir, "library-audio", "Artist", "Album", "01 Title.wav"))
+	published, err := os.ReadFile(filepath.Join(application.Dir, "library-audio", "Artist", "Album", "Title.wav"))
 	if err != nil || !bytes.Equal(wav, published) {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestPublishControlledAudio(t *testing.T) {
 	// controlled publish that only lands on disk is invisible to the
 	// library view, dedup scan and artist-folder planning.
 	library := getAuth(t, application, "/v1/library")
-	if !strings.Contains(library.Body.String(), `"file":"Artist/Album/01 Title.wav"`) ||
+	if !strings.Contains(library.Body.String(), `"file":"Artist/Album/Title.wav"`) ||
 		!strings.Contains(library.Body.String(), `"origin":"controlled_audio"`) {
 		t.Fatal(library.Body.String())
 	}
@@ -113,7 +113,7 @@ func TestPublishMultiReceipt(t *testing.T) {
 		t.Fatal(posted.Code, posted.Body.String())
 	}
 	waitJob(t, application, "pub-multi", "completed")
-	for _, name := range []string{"01 Title 1.wav", "02 Title 2.wav"} {
+	for _, name := range []string{"Title 1.wav", "Title 2.wav"} {
 		if _, err := os.Stat(filepath.Join(application.Dir, "library-audio", "Artist", "Album", name)); err != nil {
 			t.Fatal(name, err)
 		}
@@ -180,7 +180,7 @@ func TestPublishMissingTracksQueuesIncompleteAlbumExpansion(t *testing.T) {
 		}
 		albumDir := filepath.Join(application.Dir, "library-audio", "Artist", "Album")
 		paths := got.dirs[albumDir]
-		if len(paths) != 1 || filepath.Base(paths[0]) != "01 Title 1.wav" {
+		if len(paths) != 1 || filepath.Base(paths[0]) != "Title 1.wav" {
 			t.Fatalf("follow-up paths = %#v", got.dirs)
 		}
 	case <-time.After(10 * time.Second):

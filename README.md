@@ -113,6 +113,7 @@ docker run -d --name musicops -p 8080:8080 \
 3. **配置网易云 Cookie**：粘贴 Cookie-Editor 导出的 `music.163.com` JSON，用于读取完整网易云歌单/歌手及无损兜底。
 4. **（桌面端按需）配置四站 PT 与 qBittorrent**：在站点页导入各站 Cookie 并测试登录；填写 qBittorrent 地址、分类与标签；需要令牌下载时在「下载默认」设置每批 FL 令牌预算。
 5. **配置 LrcApi / Discogs / Roon / 出站代理**：按需在设置页填入并测试连接；配置出站代理（如 `192.168.31.11:7890`）后，所有外部请求自动走代理，本机回环地址始终直连。
+6. **Apple Music 说明**：美区/日区 Top Albums 每周/每月排行榜订阅无需任何 Apple 凭据；Apple Music 歌单官方接口可选在 Vault 保存 Developer Token（`vault://playlist/apple`，`Authorization: Bearer`）；实际音频下载目前由内置 go-music-dl 引擎完成，需在引擎自己的 `services/go-music-dl/cookies.json`（或外部 `MUSICOPS_ENGINE_URL` 引擎）配置可用的 Apple 会话，MusicOps 尚不管理 `media-user-token` 或解密。
 
 ---
 
@@ -210,7 +211,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 - **原子发布与回滚**：媒体/音频发布按名称加锁、原子链接或临时文件提交并校验摘要；失败回滚保留旧版本并在必要时清理孤儿文件，避免索引与文件不一致。 路径组件在全部平台统一拒绝反斜杠与 ASCII 控制字符，兼容 Windows/SMB 导出；歌词服务鉴权按 `host:port` 绑定，修改地址或同主机换端口需重新填写鉴权值。
 - **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器、macOS arm64 与 amd64 原生三件套与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
 
-当前版本：**1.0.106** · 详细变更记录见 [发布说明](docs/发布说明.md)。
+当前版本：**1.1.0** · 详细变更记录见 [发布说明](docs/发布说明.md)。
 
 
 ## 配套 Telegram Bot 联动
@@ -219,6 +220,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 
 ## 更新日志
 
+- 1.1.0：最详尽刮削（原始日期/厂牌/目录号/条码/ISRC/演职员/MOOD/简介 AI 中文翻译）；歌手搜索三源确定性合并排序与高确信度摘要、HoneyWorks 精确身份去重、网易云大陆音乐人与订阅分页补全；Apple Music 美区/日区每周/每月 Top Albums 排行榜自动订阅；流媒体选源与回退严格 Hi-Res > 无损 > 有损优先，库内 16-bit FLAC 可自动追升 Hi-Res；未入库曲目入库后按账本插回歌单原始位置并同步 Navidrome/Plex；入库文件名去掉专辑序号前缀；新增版本号逢 100 进位脚本并升至 1.1.0。
 - 1.0.106：歌词统一署名——所有 MusicOps 写出的非空歌词（侧车 .lrc、内嵌 LYRICS、AI 双语翻译、刮削补全、写回提案）末尾都追加 `来自:MusicOps`，带时间轴时追加在最后一条时间戳 +1 秒处并保持幂等；刮削数据增强——目录确认后补写 MusicBrainz 发行/版本组/录音/艺人 MBID、次级分类 STYLE 与专辑/歌手简介（DESCRIPTION / ARTISTDESCRIPTION，AI 自动译为简体中文），后台自动维护同样补齐缺失字段。
 - 1.0.105：修复选源加固误伤的合法恢复路径：网易云内置目录按目录信用匹配（歌单省略的合作艺人不再误杀，带翻唱/致敬/DJ 限定词的额外信用仍拒绝）；备用流媒体恢复携带网易云锚点时长作为门禁证据；已知候选不再误比不同发行名。
 - 1.0.104：选源加固艺人信用全集匹配、翻唱/致敬/魔改版本与时长门禁；高翻唱风险源缺少时长证据不自动入库，已知候选也不绕过校验；同步保留 Apple Music 下载优先级、标签写回校验与 Web UI 面板。

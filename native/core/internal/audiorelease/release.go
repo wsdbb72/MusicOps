@@ -125,6 +125,7 @@ type Result struct {
 type record struct {
 	RequestID        string `json:"request_id"`
 	RootID           string `json:"root_id"`
+	Track            int    `json:"track,omitempty"`
 	Path             string `json:"path"`
 	SHA256           string `json:"sha256"`
 	Format           string `json:"format"`
@@ -203,6 +204,7 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 		republishRaw      []byte
 		republishExisting record
 	)
+	pinnedPath := ""
 	if existingRaw, found, err := readRaw(engine, releaseKey(input.RequestID)); err != nil {
 		return empty, err
 	} else if found {
@@ -226,6 +228,7 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 				republishMissing = true
 				republishRaw = existingRaw
 				republishExisting = existing
+				pinnedPath = existing.Path
 			} else {
 				return empty, fmt.Errorf("%w: committed release target no longer matches its record", ErrConflict)
 			}
@@ -282,7 +285,9 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 	}
 	name := trackName(input.Track, title, format)
 	dest := filepath.Join(folder, name)
+	explicitTarget := false
 	if target := strings.TrimSpace(input.TargetPath); target != "" {
+		explicitTarget = true
 		dest, err = filepath.Abs(filepath.Clean(target))
 		if err != nil || !inside(library, dest) || inside(incoming, dest) || !strings.EqualFold(filepath.Ext(dest), "."+format) {
 			return empty, dataengine.ErrInvalidRequest
@@ -292,13 +297,49 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 		}
 		folder = filepath.Dir(dest)
 		name = filepath.Base(dest)
+	} else if pinnedPath != "" {
+		// 同一请求已提交的库内文件被外部删除后重发时，固定回到原记录路径，
+		// 保证重复执行不会因重名后缀规则漂移到另一个文件名。
+		if absPin, pinErr := filepath.Abs(filepath.Clean(pinnedPath)); pinErr == nil &&
+			inside(library, absPin) && inside(library, filepath.Dir(absPin)) &&
+			strings.EqualFold(filepath.Ext(absPin), "."+format) && validRelativeComponents(library, absPin) {
+			dest = absPin
+			folder = filepath.Dir(dest)
+			name = filepath.Base(dest)
+		}
 	}
 	if !inside(library, dest) || inside(incoming, dest) {
 		return empty, dataengine.ErrInvalidRequest
 	}
 	// Different roots can still resolve to the same artist/album/track path.
 	// Lock from the first filesystem check through CAS, rollback and cleanup.
-	unlockPath := lockReleasePath(dest)
+	// 文件名不再带音轨序号前缀；同目录内不同音轨标题重名时，按稳定顺序追加
+	// “ (2)”“ (3)”等后缀，避免覆盖或误报路径冲突。相同音轨的冲突语义保持不变。
+	var unlockPath func()
+	if explicitTarget || pinnedPath != "" {
+		unlockPath = lockReleasePath(dest)
+	} else {
+		for suffix := 1; ; suffix++ {
+			if suffix > 1 {
+				name = duplicateTrackName(title, format, suffix)
+				dest = filepath.Join(folder, name)
+			}
+			unlockPath = lockReleasePath(dest)
+			canReplace := input.ReplacePath != "" && replacementPathMatches(input.ReplacePath, dest)
+			occupied, occupiedErr := releasePathOwnedByOtherTrack(engine, dest, input.Track, digest, canReplace)
+			if occupiedErr != nil {
+				unlockPath()
+				return empty, occupiedErr
+			}
+			if !occupied {
+				break
+			}
+			unlockPath()
+			if suffix >= 9999 {
+				return empty, ErrConflict
+			}
+		}
+	}
 	defer unlockPath()
 	if err = os.MkdirAll(folder, 0o700); err != nil {
 		return empty, err
@@ -445,7 +486,7 @@ func Release(ctx context.Context, engine *dataengine.Engine, input Request) (Res
 		return empty, statErr
 	}
 	rec := record{
-		RequestID: input.RequestID, RootID: input.RootID, Path: dest, SHA256: digest, Format: format,
+		RequestID: input.RequestID, RootID: input.RootID, Track: input.Track, Path: dest, SHA256: digest, Format: format,
 		DecodeState: decodeState, Origin: origin, SourceName: input.SourceName, TorrentManaged: input.TorrentManaged,
 		State: "published", Verified: true, LibraryPublished: true, Library: library, IndexedStat: snapshot,
 		// Downloaded stays false: a verified local import is not a download.
@@ -603,8 +644,10 @@ func RecordPublished(ctx context.Context, engine *dataengine.Engine, input Publi
 		return empty, ErrRejected
 	}
 	// The record must name the organised library file for this track:
-	// anything else would let a caller claim an unrelated file.
-	if path != filepath.Join(library, artist, album, trackName(input.Track, title, format)) {
+	// anything else would let a caller claim an unrelated file. 同名标题的
+	// 不同音轨允许带“ (2)”“ (3)”等去重后缀。
+	folderPath := filepath.Join(library, artist, album)
+	if filepath.Dir(path) != folderPath || !validOrganizedTrackName(filepath.Base(path), title, format) {
 		return empty, dataengine.ErrInvalidRequest
 	}
 	decodeState := "structural"
@@ -623,7 +666,7 @@ func RecordPublished(ctx context.Context, engine *dataengine.Engine, input Publi
 		return empty, statErr
 	}
 	rec := record{
-		RequestID: input.RequestID, RootID: input.RootID, Path: path, SHA256: digest, Format: format,
+		RequestID: input.RequestID, RootID: input.RootID, Track: input.Track, Path: path, SHA256: digest, Format: format,
 		DecodeState: decodeState, Origin: "controlled_audio", SourceName: filepath.Base(path),
 		State: "published", Verified: true, LibraryPublished: true, Library: library, IndexedStat: snapshot,
 	}
@@ -1815,8 +1858,251 @@ func validRelativeComponents(root, target string) bool {
 	return true
 }
 
+// trackName 生成入库文件名。自 1.0.107 起文件名不再带专辑音轨序号前缀，
+// 只保留清理后的标题与扩展名；track 参数保留以兼容既有调用点。
 func trackName(track int, title, format string) string {
-	return fmt.Sprintf("%02d %s.%s", track, title, format)
+	_ = track
+	return title + "." + format
+}
+
+// duplicateTrackName 为同目录内标题重名的不同音轨追加稳定序号后缀。
+// suffix 为 1 时返回不带后缀的干净文件名。
+func duplicateTrackName(title, format string, suffix int) string {
+	if suffix <= 1 {
+		return title + "." + format
+	}
+	return fmt.Sprintf("%s (%d).%s", title, suffix, format)
+}
+
+// validOrganizedTrackName 校验 RecordPublished 收到的文件名确实是该标题的
+// 干净命名或带合法重名序号后缀的命名，防止伪造其他文件名。
+func validOrganizedTrackName(name, title, format string) bool {
+	if name == title+"."+format {
+		return true
+	}
+	prefix := title + " ("
+	rest, ok := strings.CutPrefix(name, prefix)
+	if !ok {
+		return false
+	}
+	suffix := ")." + format
+	if !strings.HasSuffix(rest, suffix) {
+		return false
+	}
+	number := strings.TrimSuffix(rest, suffix)
+	n, err := strconv.Atoi(number)
+	return err == nil && n >= 2 && n <= 9999 && strconv.Itoa(n) == number
+}
+
+// releasePathOwnedByOtherTrack 判断目标路径是否已被同一专辑目录下另一音轨
+// 或无法归属的同名文件占用。同音轨（包括不同 Root 的同音轨冲突）仍返回
+// false，交由既有的 ErrConflict 逻辑处理；其余占用改用重名后缀。
+func releasePathOwnedByOtherTrack(engine *dataengine.Engine, path string, track int, digest string, allowReplace bool) (bool, error) {
+	if allowReplace {
+		return false, nil
+	}
+	tracks, err := releasePathClaimedTracks(engine, path)
+	if err != nil {
+		return false, err
+	}
+	other := false
+	for _, claimed := range tracks {
+		if claimed == track {
+			return false, nil
+		}
+		if claimed > 0 {
+			other = true
+		}
+	}
+	if other {
+		return true, nil
+	}
+	if len(tracks) > 0 {
+		return false, nil
+	}
+	// 路径索引未命中时再按完整记录核对一次，兼容尚未回填路径索引的旧库。
+	// 只有目标路径已存在时才需要承担这次全表扫描。
+	info, statErr := os.Lstat(path)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return false, nil
+		}
+		return false, statErr
+	}
+	matched, err := releasePathClaimedTracksScanAll(engine, path)
+	if err != nil {
+		return false, err
+	}
+	for _, claimed := range matched {
+		if claimed == track {
+			return false, nil
+		}
+		if claimed > 0 {
+			other = true
+		}
+	}
+	if other {
+		return true, nil
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	// 无法从记录确认音轨归属时，相同字节仍按既有逻辑采纳；不同字节视为
+	// 已被其他同名文件占用，改用重名后缀而不是直接冲突。
+	return sameFile(path, digest) != nil, nil
+}
+
+func releasePathClaimedTracks(engine *dataengine.Engine, path string) ([]int, error) {
+	var tracks []int
+	err := engine.View(func(view *dataengine.View) error {
+		seen := map[string]bool{}
+		consider := func(raw []byte, fallbackTrack int) error {
+			var rec record
+			if json.Unmarshal(raw, &rec) != nil {
+				return nil
+			}
+			if strings.TrimSpace(rec.Path) == "" || !sameReleasePath(rec.Path, path) {
+				return nil
+			}
+			if seen[rec.RequestID] {
+				return nil
+			}
+			seen[rec.RequestID] = true
+			t := rec.Track
+			if t == 0 {
+				t = fallbackTrack
+			}
+			if t == 0 {
+				t = albumTrackOfRequest(view, rec.RootID, rec.RequestID)
+			}
+			tracks = append(tracks, t)
+			return nil
+		}
+		scanPrefix := func(prefix []byte, visit func(key, value []byte) error) error {
+			var after []byte
+			for {
+				page, err := view.Scan(prefix, after, 200)
+				if err != nil {
+					return err
+				}
+				for _, item := range page.Items {
+					if err := visit(item.Key, item.Value); err != nil {
+						return err
+					}
+				}
+				if len(page.Next) == 0 {
+					return nil
+				}
+				after = append([]byte(nil), page.Next...)
+			}
+		}
+		releasePrefix := pathReleaseIndexPrefix(path)
+		if err := scanPrefix(releasePrefix, func(key, _ []byte) error {
+			id := strings.TrimPrefix(string(key), string(releasePrefix))
+			if !validID(id) {
+				return nil
+			}
+			raw, found, err := view.Get(releaseKey(id))
+			if err != nil || !found {
+				return err
+			}
+			return consider(raw, 0)
+		}); err != nil {
+			return err
+		}
+		albumPrefix := pathAlbumIndexPrefix(path)
+		return scanPrefix(albumPrefix, func(_ []byte, albumKey []byte) error {
+			if len(albumKey) == 0 {
+				return nil
+			}
+			raw, found, err := view.Get(albumKey)
+			if err != nil || !found {
+				return err
+			}
+			return consider(raw, trackFromAlbumKey(string(albumKey)))
+		})
+	})
+	return tracks, err
+}
+
+func releasePathClaimedTracksScanAll(engine *dataengine.Engine, path string) ([]int, error) {
+	var tracks []int
+	err := engine.View(func(view *dataengine.View) error {
+		prefix := []byte("library/audio/")
+		var after []byte
+		seen := map[string]bool{}
+		for {
+			page, err := view.Scan(prefix, after, 200)
+			if err != nil {
+				return err
+			}
+			for _, item := range page.Items {
+				var rec record
+				if json.Unmarshal(item.Value, &rec) != nil || rec.Path == "" || !sameReleasePath(rec.Path, path) {
+					continue
+				}
+				if seen[rec.RequestID] {
+					continue
+				}
+				seen[rec.RequestID] = true
+				t := rec.Track
+				if t == 0 {
+					t = albumTrackOfRequest(view, rec.RootID, rec.RequestID)
+				}
+				tracks = append(tracks, t)
+			}
+			if len(page.Next) == 0 {
+				break
+			}
+			after = append([]byte(nil), page.Next...)
+		}
+		return nil
+	})
+	return tracks, err
+}
+
+func albumTrackOfRequest(view *dataengine.View, rootID, requestID string) int {
+	if !validID(rootID) || !validID(requestID) {
+		return 0
+	}
+	prefix := []byte("library/album-audio/" + rootID + "/")
+	var after []byte
+	for {
+		page, err := view.Scan(prefix, after, 200)
+		if err != nil {
+			return 0
+		}
+		for _, item := range page.Items {
+			var rec record
+			if json.Unmarshal(item.Value, &rec) == nil && rec.RequestID == requestID {
+				if t := trackFromAlbumKey(string(item.Key)); t > 0 {
+					return t
+				}
+			}
+		}
+		if len(page.Next) == 0 {
+			return 0
+		}
+		after = append([]byte(nil), page.Next...)
+	}
+}
+
+func trackFromAlbumKey(key string) int {
+	const prefix = "library/album-audio/"
+	if !strings.HasPrefix(key, prefix) {
+		return 0
+	}
+	rest := strings.TrimPrefix(key, prefix)
+	i := strings.LastIndex(rest, "/")
+	if i < 0 {
+		return 0
+	}
+	number, _, _ := strings.Cut(rest[i+1:], ":")
+	track, err := strconv.Atoi(number)
+	if err != nil || track < 1 || track > 999 {
+		return 0
+	}
+	return track
 }
 
 func validID(id string) bool {

@@ -26,6 +26,24 @@ var (
 
 // platformProtect encrypts/decrypts with the macOS Keychain master key.
 func platformProtect(data []byte, decrypt bool) ([]byte, error) {
+	if os.Getenv("MUSICOPS_VAULT_KEY_FILE") != "" {
+		raw, err := os.ReadFile(os.Getenv("MUSICOPS_VAULT_KEY_FILE"))
+		if err != nil {
+			if !decrypt {
+				key := make([]byte, 32)
+				_, _ = rand.Read(key)
+				_ = os.MkdirAll(filepath.Dir(os.Getenv("MUSICOPS_VAULT_KEY_FILE")), 0o700)
+				_ = os.WriteFile(os.Getenv("MUSICOPS_VAULT_KEY_FILE"), key, 0o600)
+				raw, err = key, nil
+			} else {
+				return nil, err
+			}
+		}
+		if decrypt {
+			return open(macMagic, raw[:32], data)
+		}
+		return seal(macMagic, raw[:32], data)
+	}
 	key, err := macMasterKey(!decrypt)
 	if err != nil {
 		return nil, err

@@ -64,6 +64,9 @@ type SearchPlan struct {
 	QobuzStagedPath   string             `json:"qobuz_staged_path,omitempty"`
 	QobuzNote         string             `json:"qobuz_note,omitempty"`
 	QobuzTried        bool               `json:"qobuz_tried,omitempty"`
+	GamdlStagedPath   string             `json:"gamdl_staged_path,omitempty"`
+	GamdlNote         string             `json:"gamdl_note,omitempty"`
+	GamdlTried        bool               `json:"gamdl_tried,omitempty"`
 	// UpgradeHiRes 是检索时读到的 16-bit 追升 Hi-Res 开关快照；nil 表示沿用默认开启。
 	UpgradeHiRes *bool    `json:"upgrade_hires,omitempty"`
 	Identity     Identity `json:"identity"`
@@ -331,6 +334,7 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 	var evidence []workflow.EvidenceInput
 	adviseClass := ""
 	qobuzHit := false
+	gamdlHit := false
 	if a.shouldTryQobuzPriority(*job, plan) {
 		if err := execution.Checkpoint(ctx, "search_qobuz", 0, "Qobuz 最高优先级检索"); err != nil {
 			if errors.Is(err, scheduler.ErrCancelled) {
@@ -375,7 +379,51 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 			}
 		}
 	}
-	if !qobuzHit {
+	if !qobuzHit && a.shouldTryGamdlPriority(*job, plan) {
+		if err := execution.Checkpoint(ctx, "search_applemusic", 0, "Apple Music gamdl 优先检索"); err != nil {
+			if errors.Is(err, scheduler.ErrCancelled) {
+				return scheduler.Outcome{}, a.stop(execution)
+			}
+			return scheduler.Outcome{}, fmt.Errorf("checkpoint search_applemusic: %w", err)
+		}
+		gPath, gNote, gClass, handled := a.tryGamdlStream(ctx, plan)
+		if handled {
+			plan.GamdlTried = true
+			plan.GamdlNote = gNote
+			gPayload, _ := json.Marshal(map[string]any{
+				"source": "applemusic", "class": gClass, "matched": gPath != "", "note": gNote,
+			})
+			gEv := workflow.EvidenceInput{
+				ID: evidenceID(token.ID, token.Fence, "applemusic"), Kind: "api", Source: "applemusic",
+				SubjectID: plan.RootJobID, Payload: gPayload,
+			}
+			if gPath != "" {
+				gamdlHit = true
+				plan.GamdlStagedPath = gPath
+				sites := make([]searchdecision.SiteReport, 0, len(searchdecision.TrackerSites))
+				for _, site := range searchdecision.TrackerSites {
+					sites = append(sites, searchdecision.SiteReport{
+						Site: site, Status: "DISABLED", ExpectedTitle: plan.ExpectedTitle,
+					})
+				}
+				report = searchdecision.Report{
+					Scene:               job.Scene,
+					IdentityConfirmed:   plan.Identity.IdentityConfirmed,
+					StreamingEnabled:    true,
+					GamdlPriorityHit:    true,
+					RetryCount:          job.SearchRetryCount,
+					RateLimitRetryCount: job.RateLimitRetryCount,
+					AIResearchCount:     job.AIResearchCount,
+					Query:               plan.Query,
+					Sites:               sites,
+				}
+				evidence = append(evidence, gEv)
+			} else {
+				evidence = append(evidence, gEv)
+			}
+		}
+	}
+	if !qobuzHit && !gamdlHit {
 		var obsEvidence []workflow.EvidenceInput
 		report, obsEvidence, adviseClass, err = a.observe(ctx, execution, *job, &plan, token)
 		if errors.Is(err, scheduler.ErrCancelled) {
@@ -437,6 +485,9 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 	}
 	if qobuzHit {
 		complete.Message = "Qobuz 最高优先级已命中并校验无损 FLAC，等待刮削与入库"
+	}
+	if gamdlHit {
+		complete.Message = "Apple Music gamdl 最高优先级已命中并校验无损 FLAC，等待刮削与入库"
 	}
 	if decision.Action == searchdecision.ActionResearch && job.AIResearchCount == 0 && strings.TrimSpace(plan.Query) != "" {
 		complete.Message = "AI 找到别名，只用于重新检索；尚未下载，也不能据此通过核对"

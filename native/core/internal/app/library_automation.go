@@ -3363,6 +3363,7 @@ func (a *App) enqueueMaintenanceWorkflowKey(ctx context.Context, scene string, t
 		}
 	}
 	paths := make([]string, 0, len(tracks))
+	scannedCodec := make(map[string]string, len(tracks))
 	for _, track := range tracks {
 		resolved, err := resolveInDir(a.libraryDir(), track.Path)
 		if err != nil {
@@ -3376,6 +3377,7 @@ func (a *App) enqueueMaintenanceWorkflowKey(ctx context.Context, scene string, t
 			return false
 		}
 		paths = append(paths, resolved)
+		scannedCodec[resolved] = track.Codec
 	}
 	sort.Strings(paths)
 	if scene == "upgrade" {
@@ -3383,10 +3385,20 @@ func (a *App) enqueueMaintenanceWorkflowKey(ctx context.Context, scene string, t
 		// replaced or corrupted afterwards. Validate the exact paths before
 		// crossing the workflow API so a stale row cannot become a recurring
 		// HTTP 422 LOCAL_IDENTITY_UNAVAILABLE failure every maintenance pass.
+		// A scanned lossy row whose file is already lossless proves an earlier
+		// upgrade completed; do not enqueue a duplicate upgrade task.
+		allStaleUpgraded := true
 		for _, path := range paths {
-			if _, probeErr := probeLocalWorkflowTrackForRepair(ctx, path); probeErr != nil {
+			current, probeErr := probeLocalWorkflowTrackForRepair(ctx, path)
+			if probeErr != nil {
 				return false
 			}
+			if !isLossyUpgradeSource(scannedCodec[path]) || isLossyUpgradeSource(current.Codec) {
+				allStaleUpgraded = false
+			}
+		}
+		if allStaleUpgraded {
+			return false
 		}
 	}
 	key := scene + "|" + filepath.Clean(dir) + "|" + strings.Join(paths, "|")

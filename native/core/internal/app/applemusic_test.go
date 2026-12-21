@@ -1,0 +1,291 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/gamdl"
+)
+
+const appleMusicTestCookie = `[
+ {"name":"media-user-token","value":"apple-secret-token","domain":"music.apple.com","path":"/","secure":true,"httpOnly":true,"expirationDate":2000000000},
+ {"name":"dsid","value":"123456","domain":"music.apple.com","path":"/","secure":true,"expirationDate":2000000000}
+]`
+
+// setAppleMusicTestCookieFile uses MUSICOPS_GAMDL_COOKIES_PATH so the feature
+// tests do not depend on the macOS Keychain used by the Vault.
+func setAppleMusicTestCookieFile(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "cookies.json")
+	if err := os.WriteFile(path, []byte(appleMusicTestCookie), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MUSICOPS_GAMDL_COOKIES_PATH", path)
+}
+
+func enableAppleMusicTestSource(t *testing.T, application *App) {
+	t.Helper()
+	recorder := postCode(t, application, "/v1/settings/streaming/applemusic", map[string]any{"enabled": true})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("enable status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func appleMusicProbeServer(t *testing.T, authorized *atomic.Bool) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v1/me/account"):
+			if !authorized.Load() {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if r.Header.Get("Media-User-Token") != "apple-secret-token" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		default:
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = fmt.Fprintf(w, `<html><script>window.__data={"token":"%s"}</script></html>`, strings.Repeat("a", 80))
+		}
+	}))
+}
+
+func TestAppleMusicCookieStatusAlertsOnceAndRecovers(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	setAppleMusicTestCookieFile(t)
+	authorized := &atomic.Bool{}
+	authorized.Store(true)
+	server := appleMusicProbeServer(t, authorized)
+	defer server.Close()
+	application.appleMusicBases = map[string]string{"amp": server.URL, "web": server.URL}
+
+	recorder := getAuth(t, application, "/v1/settings/streaming/applemusic/status")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	body := decodeBody(t, recorder)
+	if body["saved"] != true || body["logged_in"] != true || body["verified"] != true || body["expired"] != false {
+		t.Fatalf("valid status=%v", body)
+	}
+	if strings.Contains(recorder.Body.String(), "apple-secret-token") {
+		t.Fatal("cookie value leaked in status response")
+	}
+
+	authorized.Store(false)
+	body = decodeBody(t, getAuth(t, application, "/v1/settings/streaming/applemusic/status"))
+	if body["expired"] != true || body["alert"] != true || body["alert_emitted"] != true {
+		t.Fatalf("expired status=%v", body)
+	}
+	events := decodeBody(t, getAuth(t, application, "/v1/events"))
+	if events["count"] != float64(1) {
+		t.Fatalf("events after first failure=%v", events)
+	}
+	first := events["events"].([]any)[0].(map[string]any)
+	if first["name"] != gamdl.EventCookieInvalid || first["code"] != gamdl.CodeCookieExpired {
+		t.Fatalf("event=%v", first)
+	}
+
+	// A second poll inside the cooldown must not produce another event.
+	body = decodeBody(t, getAuth(t, application, "/v1/settings/streaming/applemusic/status"))
+	if body["alert_emitted"] != false {
+		t.Fatalf("cooldown did not suppress: %v", body)
+	}
+	events = decodeBody(t, getAuth(t, application, "/v1/events"))
+	if events["count"] != float64(1) {
+		t.Fatalf("cooldown produced a duplicate: %v", events)
+	}
+
+	authorized.Store(true)
+	body = decodeBody(t, getAuth(t, application, "/v1/settings/streaming/applemusic/status"))
+	if body["logged_in"] != true || body["alert"] != false {
+		t.Fatalf("recovered status=%v", body)
+	}
+	events = decodeBody(t, getAuth(t, application, "/v1/events"))
+	if events["count"] != float64(2) {
+		t.Fatalf("recovery event missing: %v", events)
+	}
+	last := events["events"].([]any)[1].(map[string]any)
+	if last["name"] != gamdl.EventCookieRecovered || last["level"] != "info" {
+		t.Fatalf("recovery event=%v", last)
+	}
+}
+
+func TestAppleMusicCookieWithoutMediaUserTokenIsExpired(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	path := filepath.Join(t.TempDir(), "cookies.json")
+	export := `[{"name":"dsid","value":"1","domain":"music.apple.com","path":"/","secure":true}]`
+	if err := os.WriteFile(path, []byte(export), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MUSICOPS_GAMDL_COOKIES_PATH", path)
+	body := decodeBody(t, getAuth(t, application, "/v1/settings/streaming/applemusic/status"))
+	if body["saved"] != true || body["expired"] != true || body["has_media_user_token"] != false {
+		t.Fatalf("status=%v", body)
+	}
+	if body["code"] != gamdl.CodeCookieExpired {
+		t.Fatalf("code=%v", body["code"])
+	}
+}
+
+func TestAppleMusicMissingCookieReportsMissing(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	body := decodeBody(t, getAuth(t, application, "/v1/settings/streaming/applemusic/status"))
+	if body["saved"] != false || body["logged_in"] != false || body["code"] != gamdl.CodeCookieMissing {
+		t.Fatalf("status=%v", body)
+	}
+	events := decodeBody(t, getAuth(t, application, "/v1/events"))
+	if events["count"] != float64(0) {
+		t.Fatalf("missing cookie must not alert: %v", events)
+	}
+}
+
+func TestGamdlStreamStagesHiResFLAC(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	setAppleMusicTestCookieFile(t)
+	enableAppleMusicTestSource(t, application)
+
+	fixture := filepath.Join(t.TempDir(), "fixture.flac")
+	if err := os.WriteFile(fixture, append(syntheticFLACAtRate(t, 96000, 24, 96000*5), make([]byte, 4096)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "gamdl")
+	body := "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in --output-path) out=\"$2\"; shift 2;; *) shift;; esac; done\nmkdir -p \"$out/Artist/Album\"\ncp \"" + fixture + "\" \"$out/Artist/Album/01 Track.flac\"\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MUSICOPS_GAMDL_BIN", script)
+
+	itunes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/search" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"trackId":42,"trackName":"Test Track","artistName":"Test Artist","collectionName":"Test Album","trackTimeMillis":200000,"trackViewUrl":"https://music.apple.com/cn/album/test/1?i=42","artworkUrl100":"https://is1.mzstatic.com/image/thumb/x.jpg"}]}`))
+	}))
+	defer itunes.Close()
+	application.appleMusicBases = map[string]string{"itunes": itunes.URL}
+
+	previousDecoder := streamAudioDecoder
+	streamAudioDecoder = func([]byte) error { return nil }
+	t.Cleanup(func() { streamAudioDecoder = previousDecoder })
+
+	path, note, class, handled := application.tryGamdlStream(context.Background(), SearchPlan{
+		RootJobID: "root-gamdl", Query: "Test Artist Test Track",
+		ExpectedTitle: "Test Track", ExpectedArtist: "Test Artist",
+	})
+	if !handled || path == "" {
+		t.Fatalf("handled=%v path=%q note=%q class=%q", handled, path, note, class)
+	}
+	if class != "download" {
+		t.Fatalf("class=%q note=%q", class, note)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Size() == 0 {
+		t.Fatalf("staged file missing: %v", err)
+	}
+	tags, err := readFLACTagsPrefix(path)
+	if err != nil || tags == nil {
+		t.Fatalf("read staged tags: %v", err)
+	}
+	if tags.StreamInfo.BitsPerSample != 24 || tags.StreamInfo.SampleRate != 96000 {
+		t.Fatalf("staged quality=%d/%d", tags.StreamInfo.BitsPerSample, tags.StreamInfo.SampleRate)
+	}
+	if !strings.Contains(firstTagValue(tags.Raw, "COMMENT"), "source=applemusic") {
+		t.Fatalf("source comment missing: %v", tags.Raw)
+	}
+}
+
+func TestGamdlAuthFailureMarksCookieInvalid(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	setAppleMusicTestCookieFile(t)
+	enableAppleMusicTestSource(t, application)
+
+	script := filepath.Join(t.TempDir(), "gamdl")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'cookies expired: 401'\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MUSICOPS_GAMDL_BIN", script)
+
+	itunes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"trackId":42,"trackName":"Test Track","artistName":"Test Artist","collectionName":"Test Album","trackTimeMillis":200000,"trackViewUrl":"https://music.apple.com/cn/album/test/1?i=42"}]}`))
+	}))
+	defer itunes.Close()
+	application.appleMusicBases = map[string]string{"itunes": itunes.URL}
+
+	path, note, class, handled := application.tryGamdlStream(context.Background(), SearchPlan{
+		RootJobID: "root-auth", Query: "Test Artist Test Track",
+		ExpectedTitle: "Test Track", ExpectedArtist: "Test Artist",
+	})
+	if !handled || path != "" || class != "auth" {
+		t.Fatalf("handled=%v path=%q class=%q note=%q", handled, path, class, note)
+	}
+	if strings.Contains(note, "apple-secret-token") {
+		t.Fatalf("cookie value leaked in note: %q", note)
+	}
+	events := decodeBody(t, getAuth(t, application, "/v1/events"))
+	if events["count"] != float64(1) {
+		t.Fatalf("gamdl auth failure did not emit alert: %v", events)
+	}
+	event := events["events"].([]any)[0].(map[string]any)
+	if event["name"] != gamdl.EventCookieInvalid || event["code"] != gamdl.CodeCookieExpired {
+		t.Fatalf("event=%v", event)
+	}
+	health, _ := application.appleMusicHealthSnapshot()
+	if !health.State.Invalid {
+		t.Fatalf("health state=%+v", health.State)
+	}
+}
+
+func TestGamdlStreamSkipsSilentlyWhenNotConfigured(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	t.Setenv("MUSICOPS_GAMDL_BIN", "")
+	if _, _, _, handled := application.tryGamdlStream(context.Background(), SearchPlan{RootJobID: "root"}); handled {
+		t.Fatal("unconfigured gamdl must be skipped")
+	}
+	status := decodeBody(t, getAuth(t, application, "/v1/settings/streaming/applemusic"))
+	if status["ready"] != false || status["saved"] != false {
+		t.Fatalf("view=%v", status)
+	}
+}
+
+func TestAppleMusicSaveEndpointStoresEncryptedCookie(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	recorder := postCode(t, application, "/v1/settings/streaming/applemusic", map[string]any{"cookie_json": appleMusicTestCookie})
+	if recorder.Code == http.StatusServiceUnavailable {
+		t.Skip("vault keychain is unavailable in this environment")
+	}
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("save status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if strings.Contains(recorder.Body.String(), "apple-secret-token") {
+		t.Fatal("cookie value echoed")
+	}
+	view := decodeBody(t, getAuth(t, application, "/v1/settings/streaming/applemusic"))
+	if view["saved"] != true || view["enabled"] != true {
+		t.Fatalf("view=%v", view)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+}

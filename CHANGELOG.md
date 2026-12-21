@@ -1,3 +1,10 @@
+MusicOps 1.1.1
+
+- **Apple Music gamdl 高音质下载接入**：新增 `internal/gamdl` 包装 gamdl CLI（`--song-codec-priority alac` 优先 Hi-Res 无损 ALAC），支持 `MUSICOPS_GAMDL_BIN`、`MUSICOPS_GAMDL_COOKIES_PATH`、`MUSICOPS_APPLE_STOREFRONT`；Cookie-Editor JSON / Netscape Cookie 自动转换为 0600 临时 Netscape `cookies.txt`，子进程输出全量脱敏，绝不输出 cookie/token。ALAC 输出经 ffmpeg 转为无损 FLAC 并校验，统一走刮削、去序号命名与歌词 `来自:MusicOps` 署名；已接入 Qobuz 之后、四站之前的高音质优先检索、流媒体回退 Hi-Res 探测与全库音质升级链路，未配置时静默跳过。
+- **Apple Music Cookie 登录态检测与管理员告警事件**：新增 `GET/POST /v1/settings/streaming/applemusic`、`GET /v1/settings/streaming/applemusic/status`、`POST /v1/settings/streaming/applemusic/test` 与持久化管理员事件 `GET /v1/events`（支持 `since`）。探活检查 `media-user-token` 存在性并通过受保护账号接口验证有效性；gamdl 返回登录失效/401/403/cookies expired 时立即标记失效，发出 `streaming.applemusic.cookie_invalid`（error，code `APPLEMUSIC_COOKIE_EXPIRED`）事件，6 小时冷却防刷屏；Cookie 恢复有效或更新后自动清除告警并发出 `streaming.applemusic.cookie_recovered`（info）事件。
+- **CI 回归修复**：修复网易云 Hi-Res 优先探测导致的高音质层级回归、exclusive 网易云歌单回退越界探测 tidal/applemusic、库维护扫描缓存中已转为无损的过期有损候选重复建升级任务、以及标签路径去序号命名清理 `- ` / `. ` / 空白与索引测试预期。
+- **回归与验证**：新增 `internal/gamdl` 与 `internal/app/applemusic_test.go` 覆盖 JSON→Netscape 转换、gamdl 命令构建/失败识别、Cookie 健康状态机与告警冷却/恢复；`go test ./...` 与重点包 `-race` 通过。
+
 MusicOps 1.1.0
 
 - **最详尽刮削与双语简介**：MusicBrainz 发行详情补齐原始发行日期、厂牌、目录号、条码、录音 ISRC 与多艺人演职员 CREDITS；与标题/艺人/专辑/曲目/碟号/日期/流派 STYLE/分类/MOOD/封面/双语歌词一并传递写入，专辑简介与歌手简介经现有 AI 接口译为简体中文后持久化；`tagwriteback` 写回路径内嵌统一歌词署名。

@@ -163,7 +163,9 @@ func TestNeteaseAlbumCompletesOnlyMissingTracks(t *testing.T) {
 			count++
 		}
 	}
-	if count != 2 || hits.Load() != 1 || trackerHits.Load() != 0 {
+	// Hi-Res 优先探测会先请求 hires 层，再回退 lossless 层，因此同一首歌曲的
+	// 音源地址接口会被请求两次。
+	if count != 2 || hits.Load() != 2 || trackerHits.Load() != 0 {
 		t.Fatal(files, hits.Load(), root.Job.Message)
 	}
 	if _, err := os.Stat(existing); err != nil {

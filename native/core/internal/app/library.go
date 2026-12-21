@@ -956,12 +956,21 @@ func splitLibraryTail(tail string) (artist, album string) {
 	return parts[len(parts)-3], parts[len(parts)-2]
 }
 
-// trackTitle returns the file stem without the "NN " track prefix.
+// trackTitle returns the file stem without a leading track number prefix.
+// A prefix like "01 ", "1.", "01 - " and any following separator are removed.
 func trackTitle(tail string) string {
 	base := filepath.Base(tail)
 	stem := strings.TrimSuffix(base, filepath.Ext(base))
-	if len(stem) > 3 && stem[0] >= '0' && stem[0] <= '9' && stem[1] >= '0' && stem[1] <= '9' && stem[2] == ' ' {
-		return stem[3:]
+	digits := 0
+	for digits < len(stem) && digits < 3 && stem[digits] >= '0' && stem[digits] <= '9' {
+		digits++
+	}
+	if digits > 0 && digits < len(stem) {
+		rest := stem[digits:]
+		trimmed := strings.TrimLeft(rest, " .-_")
+		if len(trimmed) < len(rest) && trimmed != "" {
+			return trimmed
+		}
 	}
 	return stem
 }

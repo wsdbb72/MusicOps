@@ -257,6 +257,11 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/settings/streaming/qobuz", a.qobuzSettingsView)
 	mux.HandleFunc("POST /v1/settings/streaming/qobuz", a.saveQobuzSettings)
 	mux.HandleFunc("POST /v1/settings/streaming/qobuz/test", a.testQobuzSettings)
+	mux.HandleFunc("GET /v1/settings/streaming/applemusic", a.appleMusicSettingsView)
+	mux.HandleFunc("POST /v1/settings/streaming/applemusic", a.saveAppleMusicSettings)
+	mux.HandleFunc("GET /v1/settings/streaming/applemusic/status", a.appleMusicCookieStatusView)
+	mux.HandleFunc("POST /v1/settings/streaming/applemusic/test", a.appleMusicCheckView)
+	mux.HandleFunc("GET /v1/events", a.adminEventsView)
 	mux.HandleFunc("GET /v1/settings/lyrics", a.lyricsSettingsHandler)
 	mux.HandleFunc("POST /v1/settings/lyrics", a.saveLyrics)
 	mux.HandleFunc("POST /v1/settings/lyrics/test", a.testLyrics)
@@ -327,6 +332,7 @@ func isSideEffectGET(r *http.Request) bool {
 		"/v1/library/files",
 		"/v1/settings/cookies/check",
 		"/v1/settings/streaming/netease/status",
+		"/v1/settings/streaming/applemusic/status",
 		"/v1/qobuz/search",
 		"/v1/qobuz/direct-download":
 		return true

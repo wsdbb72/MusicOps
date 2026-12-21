@@ -193,7 +193,39 @@ func (a *App) streamingSourceStatus() []streamSourceStatus {
 			} else {
 				status.Reason = "内置网易云需要账号 Cookie（尚未保存）"
 			}
-		case "tidal", "applemusic", "qqmusic", "migu", "qianqian", "joox":
+		case "applemusic":
+			if a.appleMusicGamdlReady() {
+				status.Enabled = true
+				status.Configured = true
+				status.Reason = "gamdl 已接入：优先 ALAC 无损/Hi-Res，输出 FLAC 并统一刮削入库"
+				break
+			}
+			if settings, err := a.loadDownloadSettings(); err == nil {
+				if _, ok := allowedEngineURL(settings.EngineURL); ok {
+					status.Configured = true
+					status.Reason = "已配置本机流媒体引擎。音频须通过校验才算下载。"
+					break
+				}
+			}
+			if streamingEngineOverride() != "" {
+				status.Configured = true
+				status.Reason = "已配置外部流媒体引擎。音频须通过校验才算下载。"
+				break
+			}
+			if _, bundled := a.engineBinary(engineStreaming); bundled {
+				status.Configured = true
+				status.Reason = "安装包内置 go-music-dl；轮到该源时自动启动。"
+				break
+			}
+			if a.appleMusicCookieSource() != "" && a.appleMusicGamdlBin() != "" {
+				status.Configured = true
+				status.Reason = "已配置 gamdl 与 Cookie，当前未启用"
+			} else if a.appleMusicGamdlBin() == "" {
+				status.Reason = "未找到 gamdl（设置 MUSICOPS_GAMDL_BIN 或安装到 PATH 后自动启用）"
+			} else {
+				status.Reason = "未保存 Apple Music Cookie（保存后自动启用 gamdl 高音质下载）"
+			}
+		case "tidal", "qqmusic", "migu", "qianqian", "joox":
 			if settings, err := a.loadDownloadSettings(); err == nil {
 				if _, ok := allowedEngineURL(settings.EngineURL); ok {
 					status.Configured = true
@@ -367,6 +399,11 @@ func (a *App) streamStepCanProbeHiRes(name string) bool {
 	case "qobuz":
 		// Qobuz 原生直连在检索阶段最高优先级执行，回退循环里没有该引擎步骤。
 		return false
+	case "applemusic":
+		// gamdl 直接请求 ALAC，值得在已有普通无损后继续探测 Hi-Res。
+		if a != nil && a.appleMusicGamdlReady() {
+			return true
+		}
 	case "netease":
 		if a != nil && a.neteaseCookie() != "" {
 			return true
@@ -386,8 +423,14 @@ func (a *App) streamStepCanProbeHiRes(name string) bool {
 }
 
 func (a *App) laterStreamStepMayOfferHiRes(steps []downloadpolicy.Step, from int) bool {
+	return a.laterStreamStepMayOfferHiResAllowed(steps, from, a.streamStepCanProbeHiRes)
+}
+
+// laterStreamStepMayOfferHiResAllowed 在允许的 Hi-Res 探测来源范围内检查后续步骤。
+// 网易云歌单回退在已取得网易云候选后不再越界探测其他平台，避免破坏来源约束。
+func (a *App) laterStreamStepMayOfferHiResAllowed(steps []downloadpolicy.Step, from int, allowed func(string) bool) bool {
 	for index := from; index < len(steps); index++ {
-		if a.streamStepCanProbeHiRes(steps[index].Name) {
+		if allowed(steps[index].Name) {
 			return true
 		}
 	}
@@ -440,6 +483,17 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 			return a.publishPlaylistStream(ctx, held, job, plan, staged)
 		}
 	}
+	if staged := strings.TrimSpace(plan.GamdlStagedPath); staged != "" {
+		if info, statErr := os.Stat(staged); statErr == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			if strings.TrimSpace(plan.PlaylistTrack) == "" {
+				plan.PlaylistTrack = strings.TrimSpace(plan.ExpectedTitle)
+			}
+			if err := checkCancel("streaming_publish", "准备入库暂存流媒体"); err != nil {
+				return scheduler.Outcome{}, err
+			}
+			return a.publishPlaylistStream(ctx, held, job, plan, staged)
+		}
+	}
 	neteaseAlbum, exclusiveNetease := neteaseFallbackRouting(job.BatchID, plan)
 	if singleTrackAlbumStreamingCannotComplete(plan, neteaseAlbum) {
 		message := "四站没有取得可发布的完整发行；单曲流媒体回退不能补全专辑，未替换本地曲目。已自动结束，下一轮库维护会重新尝试整专检索。"
@@ -472,6 +526,14 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 	validatedRank := candidateQualityRank{}
 	const maxHiResProbeSteps = 2
 	hiResProbeBudget := maxHiResProbeSteps
+	// 网易云歌单回退保持来源约束：一旦由网易云路径取得候选，Hi-Res 探测也
+	// 只能在允许的来源范围内继续，绝不查询 tidal/applemusic 等其他平台。
+	allowedHiResProbe := func(name string) bool {
+		if neteaseAlbum && !strings.EqualFold(strings.TrimSpace(name), "netease") {
+			return false
+		}
+		return a.streamStepCanProbeHiRes(name)
+	}
 	for index, step := range steps {
 		if err := checkCancel("streaming_"+step.Name, "流媒体回退："+step.Name); err != nil {
 			return scheduler.Outcome{}, err
@@ -479,7 +541,7 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 		// 已取得候选但还不是 Hi-Res 时：跳过不可能提升的来源（保持 outcomes 与
 		// steps 严格对齐），只对后续仍可能提供 Hi-Res/无损的来源做有限次探测。
 		if validated != "" && validatedRank.qualityTier() < qualityTierHiRes {
-			if !a.streamStepCanProbeHiRes(step.Name) {
+			if !allowedHiResProbe(step.Name) {
 				outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: downloadpolicy.ClassNoResult})
 				continue
 			}
@@ -550,6 +612,20 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 			if neteaseHandled {
 				break
 			}
+			applemusicHandled := false
+			if step.Name == "applemusic" {
+				if path, note, class, handled := a.tryGamdlStream(ctx, plan); handled {
+					applemusicHandled = true
+					outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: class})
+					notes = append(notes, note)
+					if path != "" {
+						stepValidated = path
+					}
+				}
+			}
+			if applemusicHandled {
+				break
+			}
 			if exclusiveNetease {
 				path, note, class := a.tryConfiguredStream(ctx, step.Name, plan)
 				outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: class})
@@ -586,7 +662,7 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 			}
 		}
 		if validated != "" {
-			if validatedRank.qualityTier() >= qualityTierHiRes || hiResProbeBudget <= 0 || !a.laterStreamStepMayOfferHiRes(steps, index+1) {
+			if validatedRank.qualityTier() >= qualityTierHiRes || hiResProbeBudget <= 0 || !a.laterStreamStepMayOfferHiResAllowed(steps, index+1, allowedHiResProbe) {
 				break
 			}
 		}

@@ -36,7 +36,7 @@ func TestReindexRepairsReceiptsAfterAnUnrecordedMetadataEdit(t *testing.T) {
 			t.Fatalf("release %s: %v", item.requestID, err)
 		}
 	}
-	path := filepath.Join(library, "Artist", "Album", "01 Shared.flac")
+	path := filepath.Join(library, "Artist", "Album", "Shared.flac")
 	// Simulate the pre-fix write path: the audio changes, but the publication
 	// receipts keep their old digest and size/time snapshot.
 	if err := flactags.Write(path, flactags.Tags{Raw: map[string][]string{

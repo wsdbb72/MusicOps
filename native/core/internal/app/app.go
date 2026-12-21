@@ -74,9 +74,12 @@ type App struct {
 	playlistIndexCached   bool
 	// neteaseBases replaces the NetEase API origin in tests, the same seam as
 	// playlistBases. Production leaves it nil.
-	neteaseBases  map[string]string
-	qobuzClientMu sync.Mutex
-	qobuzClient   *qobuz.Client
+	neteaseBases map[string]string
+	// appleMusicBases replaces the iTunes search, Apple Music web and amp-api
+	// origins in tests. Production leaves it nil.
+	appleMusicBases map[string]string
+	qobuzClientMu   sync.Mutex
+	qobuzClient     *qobuz.Client
 	// JOOX's public track endpoint is the engine fallback when its rendered
 	// card exists but the bundled bridge returns no URL. The two fields are
 	// test seams; production leaves them empty and uses jooxTrackAPIBase.

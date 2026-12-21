@@ -1367,3 +1367,27 @@ func TestScrapeCanonicalizesKnownArtistAliases(t *testing.T) {
 		t.Fatal("unrelated artist names were collapsed")
 	}
 }
+
+func TestTrackTitleStripsTrackNumberPrefixAndSeparator(t *testing.T) {
+	cases := map[string]string{
+		"01 Two.flac":        "Two",
+		"01 - Two.flac":      "Two",
+		"2. Two.flac":        "Two",
+		"03 Two.flac":        "Two",
+		"Two.flac":           "Two",
+		"24K Magic.flac":     "24K Magic",
+		"01 - 01 - Two.flac": "01 - Two",
+	}
+	for input, want := range cases {
+		if got := trackTitle(input); got != want {
+			t.Fatalf("trackTitle(%q)=%q, want %q", input, got, want)
+		}
+	}
+	artist, album, title := scrapeIdentityFromPath(filepath.Join("root", "Artist", "Album", "01 - Two.flac"))
+	if artist != "Artist" || album != "Album" || title != "Two" {
+		t.Fatalf("scrapeIdentityFromPath=%q/%q/%q", artist, album, title)
+	}
+	if got := localWorkflowTitleFromPath(filepath.Join("root", "Artist", "Album", "01 - Two.flac")); got != "Two" {
+		t.Fatalf("localWorkflowTitleFromPath=%q", got)
+	}
+}

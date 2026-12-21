@@ -41,6 +41,9 @@ func (a *App) scrapePlaylistIncoming(ctx context.Context, incoming, name, artist
 		// Filenames are bounded later by publishComponent, but FLAC tags must keep the full catalogue title. Truncating here made a successfully downloaded long title fail every playlist presence check.
 		title := strings.TrimSpace(firstNonEmpty(tags.Title, fallbackTitle))
 		lyrics := firstValue(tags.Raw["LYRICS"])
+		if lyrics != "" {
+			lyrics = lrc.AppendMusicOpsLyricsAttribution(lyrics)
+		}
 		cover := flactags.FrontCover(body)
 		if !imageBytes(cover) {
 			cover = nil
@@ -48,6 +51,9 @@ func (a *App) scrapePlaylistIncoming(ctx context.Context, incoming, name, artist
 		result := &playlistScrapeResult{Artwork: "retained"}
 		if candidate == src {
 			updates := tags.Raw
+			if lyrics != "" {
+				updates["LYRICS"] = []string{lyrics}
+			}
 			plannedArtists := normalizedArtistValues([]string{artist})
 			// 源 FLAC 已有有效 ARTIST 时保留曲目自身的多歌手信息（只做规范化拆分），
 			// 仅在缺失时用计划级艺人补齐；避免整专/多歌手文件被统一改写成同一艺人。

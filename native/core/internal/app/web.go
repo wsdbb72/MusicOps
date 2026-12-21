@@ -31,6 +31,7 @@ const appJS = `(function () {
   var solverRuntime = null;
   var neteaseStatus = null;
   var qobuzStatus = null;
+  var appleMusicStatus = null;
   var lyricsSettings = null;
   var discogsSettings = null;
   var librarySettings = null;
@@ -722,7 +723,7 @@ const appJS = `(function () {
         '<p><button type="button" id="run-preflight" class="primary">检查登录</button></p><p id="preflight-result" class="meta"></p></article>';
       bodyHtml = allowCard + cookieCard() + preflightCard;
     } else {
-      bodyHtml = neteaseCard() + downloadCard();
+      bodyHtml = neteaseCard() + appleMusicCard() + downloadCard();
     }
     var qOn = !!(qobuzStatus && qobuzStatus.enabled && qobuzStatus.saved);
     var ptCount = siteRows.filter(function (s) { return s.enabled; }).length;
@@ -755,6 +756,23 @@ const appJS = `(function () {
     });
     var saveNeteaseButton = document.getElementById("save-netease");
     if (saveNeteaseButton) saveNeteaseButton.addEventListener("click", saveNetease);
+    var saveAppleMusicButton = document.getElementById("save-applemusic");
+    if (saveAppleMusicButton) saveAppleMusicButton.addEventListener("click", saveAppleMusic);
+    var testAppleMusicButton = document.getElementById("test-applemusic");
+    if (testAppleMusicButton) testAppleMusicButton.addEventListener("click", testAppleMusic);
+    var clearAppleMusicButton = document.getElementById("clear-applemusic");
+    if (clearAppleMusicButton) clearAppleMusicButton.addEventListener("click", async function () {
+      if (!window.confirm("确定清除已保存的 Apple Music Cookie 并停用 gamdl 下载吗？")) return;
+      var result = document.getElementById("applemusic-result");
+      try {
+        var resp = await fetch("/v1/settings/streaming/applemusic", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({clear: true})});
+        var body = await resp.json();
+        if (result) result.textContent = (resp.ok && body && body.ok) ? "已清除 Apple Music Cookie。" : "清除失败。";
+        load(true);
+      } catch (err) {
+        if (result) result.textContent = "清除中断：" + err.message;
+      }
+    });
     var saveDownloadButton = document.getElementById("save-download");
     if (saveDownloadButton) saveDownloadButton.addEventListener("click", saveDownload);
     document.querySelectorAll("[data-order-move]").forEach(function (button) {
@@ -1171,6 +1189,68 @@ const appJS = `(function () {
       '<label>密码（可选，留空保留）<input type="password" id="qobuz-password" autocomplete="off"></label>' +
       '<p class="action-row"><button type="button" id="save-qobuz" class="primary">保存 Qobuz</button> <button type="button" id="test-qobuz">测试连接</button>' + (st.saved ? ' <button type="button" id="clear-qobuz" class="danger">清除凭据</button>' : '') + '</p><p id="qobuz-result" class="meta"></p></article>';
   }
+  function appleMusicCard() {
+    var st = appleMusicStatus || {};
+    var summary = st.ready ? "已就绪（gamdl 与 Cookie 已配置并启用）" : (st.saved ? (st.gamdl_available ? "已保存 Cookie · gamdl 已发现" + (st.enabled ? "" : "（未启用）") : "已保存 Cookie，但未找到 gamdl（设置 MUSICOPS_GAMDL_BIN 或安装到 PATH）") : "未保存 Cookie（保存后自动启用 gamdl）");
+    var codec = String(st.codec_priority || "alac");
+    var health = st.health || {};
+    var healthText = health.invalid ? ("登录态失效" + (health.reason ? "（" + health.reason + "）" : "") + "，请更新 Cookie") : "登录态正常";
+    return '<article><h2>Apple Music gamdl（无损 / Hi-Res 优先）</h2>' +
+      '<p class="meta">配置 gamdl 与 Apple Music Cookie 后，Apple Music 会作为流媒体选源与全库音质升级的优先来源：优先请求 ALAC（最高 24-bit/192kHz），输出无损 FLAC 并走统一刮削、去序号命名与歌词署名（来自:MusicOps）。未配置时静默跳过，不影响其他来源。</p>' +
+      '<p class="meta">当前：' + escapeText(summary) + ' · ' + escapeText(healthText) + '</p>' +
+      '<label><input type="checkbox" id="applemusic-enabled"' + (st.enabled ? " checked" : "") + '> 启用 Apple Music gamdl 优先下载</label>' +
+      '<label>编码优先级<select id="applemusic-codec">' +
+      '<option value="alac"' + (codec === "alac" ? " selected" : "") + '>ALAC 无损优先（推荐）</option>' +
+      '<option value="alac,aac-web"' + (codec === "alac,aac-web" ? " selected" : "") + '>ALAC 优先，回退 AAC</option>' +
+      '</select></label>' +
+      '<label>Storefront（默认 cn）<input type="text" id="applemusic-storefront" value="' + escapeText(st.storefront || "cn") + '" autocomplete="off"></label>' +
+      '<label>Cookie（Cookie-Editor 导出的 JSON 或 Netscape cookies.txt，只保存在本机加密库）<textarea id="applemusic-cookie" rows="3" placeholder="粘贴 Cookie-Editor 导出的 JSON"></textarea></label>' +
+      '<p class="action-row"><button type="button" id="save-applemusic" class="primary">保存 Apple Music</button> <button type="button" id="test-applemusic">检查 Cookie 登录态</button>' + (st.saved ? ' <button type="button" id="clear-applemusic" class="danger">清除 Cookie</button>' : '') + '</p><p id="applemusic-result" class="meta"></p></article>';
+  }
+  async function saveAppleMusic() {
+    var btn = document.getElementById("save-applemusic");
+    var result = document.getElementById("applemusic-result");
+    if (btn) btn.disabled = true;
+    if (result) result.textContent = "正在保存 Apple Music 设置…";
+    var payload = {
+      enabled: !!(document.getElementById("applemusic-enabled") && document.getElementById("applemusic-enabled").checked),
+      codec_priority: (document.getElementById("applemusic-codec") && document.getElementById("applemusic-codec").value) || "alac",
+      storefront: (document.getElementById("applemusic-storefront") && document.getElementById("applemusic-storefront").value.trim()) || "cn"
+    };
+    var cookie = (document.getElementById("applemusic-cookie") && document.getElementById("applemusic-cookie").value.trim()) || "";
+    if (cookie) payload.cookie_json = cookie;
+    try {
+      var response = await fetch("/v1/settings/streaming/applemusic", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
+      var body = await response.json();
+      if (!response.ok || !body || !body.ok) {
+        if (result) result.textContent = (body && (body.error || body.code)) || "保存失败。";
+        return;
+      }
+      if (document.getElementById("applemusic-cookie")) document.getElementById("applemusic-cookie").value = "";
+      if (result) result.textContent = body.ready ? "已保存，Apple Music gamdl 已就绪。" : "已保存。";
+      load(true);
+    } catch (err) {
+      if (result) result.textContent = "保存中断：" + err.message;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  async function testAppleMusic() {
+    var btn = document.getElementById("test-applemusic");
+    var result = document.getElementById("applemusic-result");
+    if (btn) btn.disabled = true;
+    if (result) result.textContent = "正在检查 Apple Music Cookie 登录态…";
+    try {
+      var response = await fetch("/v1/settings/streaming/applemusic/status");
+      var body = await response.json();
+      if (result) result.textContent = body && body.ok ? ((body.logged_in ? "登录态有效" : "登录态失效") + (body.message ? "：" + body.message : "") + (body.alert ? "（已发出管理员告警）" : "")) : ((body && (body.error || body.code)) || "检查失败。");
+      load(true);
+    } catch (err) {
+      if (result) result.textContent = "检查中断：" + err.message;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
   function userEditingForm() {
     var el = document.activeElement;
     if (el) {
@@ -1369,7 +1449,7 @@ const appJS = `(function () {
       '<label>站点<select id="preflight-site">' + siteRows.map(function (site) { return '<option value="' + escapeText(site.name) + '">' + escapeText(site.name) + "</option>"; }).join("") + '</select></label>' +
       '<label>临时 Cookie（留空用已保存值）<input type="password" id="preflight-cookie" autocomplete="off"></label>' +
       '<div class="action-row compact"><button type="button" id="run-preflight" class="primary">检查登录</button></div><p id="preflight-result" class="meta"></p></article>';
-    return ribbon + qobuzCard() + allowCard + cookieCard() + preflightCard + neteaseCard() + downloadCard();
+    return ribbon + qobuzCard() + allowCard + cookieCard() + preflightCard + neteaseCard() + appleMusicCard() + downloadCard();
   }
   function bindDownloadSources() {
     var save = document.getElementById("save-sites");
@@ -1394,6 +1474,23 @@ const appJS = `(function () {
     });
     var saveNeteaseButton = document.getElementById("save-netease");
     if (saveNeteaseButton) saveNeteaseButton.addEventListener("click", saveNetease);
+    var saveAppleMusicButton = document.getElementById("save-applemusic");
+    if (saveAppleMusicButton) saveAppleMusicButton.addEventListener("click", saveAppleMusic);
+    var testAppleMusicButton = document.getElementById("test-applemusic");
+    if (testAppleMusicButton) testAppleMusicButton.addEventListener("click", testAppleMusic);
+    var clearAppleMusicButton = document.getElementById("clear-applemusic");
+    if (clearAppleMusicButton) clearAppleMusicButton.addEventListener("click", async function () {
+      if (!window.confirm("确定清除已保存的 Apple Music Cookie 并停用 gamdl 下载吗？")) return;
+      var result = document.getElementById("applemusic-result");
+      try {
+        var resp = await fetch("/v1/settings/streaming/applemusic", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({clear: true})});
+        var body = await resp.json();
+        if (result) result.textContent = (resp.ok && body && body.ok) ? "已清除 Apple Music Cookie。" : "清除失败。";
+        load(true);
+      } catch (err) {
+        if (result) result.textContent = "清除中断：" + err.message;
+      }
+    });
     var saveDownloadButton = document.getElementById("save-download");
     if (saveDownloadButton) saveDownloadButton.addEventListener("click", saveDownload);
     document.querySelectorAll("[data-order-move]").forEach(function (button) {
@@ -3829,7 +3926,8 @@ const appJS = `(function () {
           fetchJSON("/v1/settings/download"),
           fetchJSON("/v1/settings/cookies"),
           fetchJSON("/v1/settings/streaming/netease"),
-          fetchJSON("/v1/settings/streaming/qobuz")
+          fetchJSON("/v1/settings/streaming/qobuz"),
+          fetchJSON("/v1/settings/streaming/applemusic")
         ];
         if (settingsTab === "logs") setCalls.push(fetchJSON("/v1/logs"));
         var setRes = await Promise.all(setCalls);
@@ -3851,9 +3949,10 @@ const appJS = `(function () {
         if (setRes[11] && Array.isArray(setRes[11].sites)) cookieSettings = setRes[11].sites;
         if (setRes[12] && setRes[12].ok) neteaseStatus = setRes[12];
         if (setRes[13] && setRes[13].ok) qobuzStatus = setRes[13];
-        if (setRes[14]) {
-          logRows = Array.isArray(setRes[14].tasks) ? setRes[14].tasks : [];
-          logEvents = Array.isArray(setRes[14].events) ? setRes[14].events : [];
+        if (setRes[14] && setRes[14].ok) appleMusicStatus = setRes[14];
+        if (setRes[15]) {
+          logRows = Array.isArray(setRes[15].tasks) ? setRes[15].tasks : [];
+          logEvents = Array.isArray(setRes[15].events) ? setRes[15].events : [];
         }
       } else if (reqView === "library") {
         var dupPath = "/v1/library/duplicates/status" + (duplicateRows.length ? "" : "?include=result");

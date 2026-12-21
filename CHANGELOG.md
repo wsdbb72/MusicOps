@@ -1,8 +1,13 @@
+MusicOps 1.1.3
+
+- **下载控制删除竞态修复**：修复 `POST /v1/jobs/{id}/download/control` 的 `delete` 与下载执行器加种/取消并发时重复调用 qBittorrent 删除接口（CI `race` job 中删除计数为 2）的问题；控制端删除与执行器 `ensureTorrent` 加种/启动决策改为共用同一任务级互斥锁，删除要么命中执行器已添加的种子，要么执行器在加种前观察到取消，并移除执行器取消路径中的二次清理删除，只由控制端或 `cancelDownload` 执行一次删除。
+- **回归与验证**：`go test -race -count=10 ./internal/app -run TestDownloadControlPausesResumesAndDeletes` 全部通过；`go vet ./...` 与 `go test ./internal/app ./internal/qbittorrent ./internal/gamdl` 通过；版本升至 `1.1.3`。
+
 MusicOps 1.1.2
 
 - **Apple Music `wrapper` 打包集成**：新增可审计的 Go wrapper 服务（`native/core/cmd/apple-music-wrapper`、`native/core/internal/applemusicwrapper`）与 `services/apple-music-wrapper/`（Dockerfile、entrypoint、中文 README）；主镜像内置 wrapper 二进制，默认关闭，仅在 `MUSICOPS_WRAPPER_ENABLED=1` 或配置上游账号/解密地址时于容器回环 `127.0.0.1:8090` 启动；`docker/compose.yaml` 提供可选 `apple-music-wrapper` profile sidecar，仅内网 `expose: 8090`、不发布宿主机端口；Docker 发布工作流增加 wrapper 镜像构建与健康检查。
 - **Wrapper 探活、状态字段与降级**：新增 `MUSICOPS_GAMDL_WRAPPER_URL`、`MUSICOPS_GAMDL_CODEC_PRIORITY`、`MUSICOPS_WRAPPER_ACCOUNT_URL`（及可选 `MUSICOPS_WRAPPER_DECRYPT_URL`、`MUSICOPS_WRAPPER_ACCOUNT_TOKEN`）；核心仅接受回环/私有/内网 Docker 服务名 wrapper 地址，子进程环境变量白名单透传并剥离其他 `MUSICOPS_` 凭据；日志与接口不回显账号密码/token/cookie；设置页、状态与 `/v1/events` 返回 `wrapper_configured`、`wrapper_healthy`、`alac_ready`；wrapper 不可用或账号认证失效时发出 `streaming.applemusic.wrapper_unavailable`（6 小时冷却防刷屏），恢复后自动清除并发出 `streaming.applemusic.wrapper_recovered`，同时自动降级直连 gamdl，不阻塞主流程。
-- **CI 跨平台回归修复**：Windows 测试改用与 Unix 一致的 Go 探测 helper 进程（经测试二进制自执行模拟 gamdl），不再依赖 `#!/bin/sh` 脚本与 POSIX 权限位断言；修复下载控制测试中 qBittorrent 加种与暂停/恢复/删除并发时 `ReconcileAdd` 误报归属失败（`ADD_FAILED`）的竞态，取消请求优先于步骤失败并清理取消竞态下残留的新增种子；Docker 发布工作流的 wrapper 构建步骤改经环境变量传递版本号。
+- **CI 跨平台回归修复**：Windows 测试改用与 Unix 一致的 Go 探测 helper 进程（经测试二进制自执行模拟 gamdl），不再依赖 `#!/bin/sh` 脚本与 POSIX 权限位断言；修复下载控制测试中 qBittorrent 加种与暂停/恢复/删除并发时 `ReconcileAdd` 误报归属失败（`ADD_FAILED`）的竞态，取消请求优先于步骤失败；Docker 发布工作流的 wrapper 构建步骤改经环境变量传递版本号。
 - **回归与验证**：新增 wrapper 配置/监听地址校验、账号与解密代理脱敏、健康检查、gamdl 子进程环境变量透传与密钥剥离、wrapper 告警冷却/恢复、Apple Music 状态字段与不可用自动降级测试；补充并发恢复后加种归属回归测试；`go vet ./...`、`go test ./...`、Windows 交叉编译测试与重点包 `-race` 通过；版本升至 `1.1.2`。
 
 MusicOps 1.1.1

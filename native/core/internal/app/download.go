@@ -362,6 +362,15 @@ func (a *App) controlDownload(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 	applied := map[string]any{"ok": true, "job_id": id, "action": body.Action}
+	if body.Action == "delete" {
+		// Serialize with ensureTorrent: the control either deletes a torrent
+		// the executor already added, or the executor observes the cancel
+		// before adding. Without this, an add landing after the control's
+		// Delete left a torrent behind, while a cleanup Delete raced the
+		// control's Delete and removed twice.
+		unlock := a.lockKey("download-torrent-" + downloadRecordID(id))
+		defer unlock()
+	}
 	switch body.Action {
 	case "pause":
 		// Pause the job before the torrent: after this returns, the executor
@@ -1103,6 +1112,12 @@ func (a *App) cancelDownload(execution *scheduler.Execution) (scheduler.Outcome,
 // a retry never adds the same torrent twice. It returns done=true with a
 // failDownload outcome when the step cannot proceed.
 func (a *App) ensureTorrent(ctx context.Context, execution *scheduler.Execution, client *qbittorrent.Client, rec *qbittorrent.Record, torrent []byte, requiredBytes int64, evidence qbittorrent.FreeEvidence) (scheduler.Outcome, bool, error) {
+	// Serialize the add/start decision with controlDownload's delete, which
+	// takes the same per-job lock. A delete can therefore never miss a
+	// torrent the executor is about to add, and the executor's cancelled
+	// unwind must not delete a second time.
+	unlock := a.lockKey("download-torrent-" + rec.TaskID)
+	defer unlock()
 	if a.downloadCancelRequested(execution) {
 		return scheduler.Outcome{}, true, scheduler.ErrCancelled
 	}
@@ -1140,14 +1155,6 @@ func (a *App) ensureTorrent(ctx context.Context, execution *scheduler.Execution,
 			} else {
 				return a.failDownloadStep(execution, "ADD_FAILED", "qBittorrent 加种失败")
 			}
-		}
-		// A cancel that removed the torrent before our Add landed must not
-		// leave a fresh torrent behind in the client.
-		if a.downloadCancelRequested(execution) {
-			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = client.Delete(cleanupCtx, rec.ClientID, false)
-			cancel()
-			return scheduler.Outcome{}, true, scheduler.ErrCancelled
 		}
 		// AddStopped already reconciled the add; re-read the live row so
 		// the start decision below is made on fresh client state.

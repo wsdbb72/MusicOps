@@ -1,3 +1,8 @@
+MusicOps 1.1.9
+
+- **CI 发布门禁修复**：Windows 桌面发布作业的 `go test ./...` 原先使用 `-timeout=8m`，完整测试套件（尤其 `internal/app`）在该 runner 上刚好超过 8 分钟而被 `panic: test timed out` 中断，导致 `v1.1.8` 未进入 macOS/Docker 构建与 Release 发布。现将该步骤超时与 `native-core.yml` 对齐为 `-timeout=15m`，测试范围与其余流程不变；功能、接口、配置与 `1.1.8` 完全一致。
+- **回归与验证**：本机 `go test ./...` 通过；版本升至 `1.1.9`。
+
 MusicOps 1.1.8
 
 - **真实 Apple Music Wrapper v2 直接打包进镜像**：`docker/Dockerfile` 多阶段构建固定版本 `glomatico/wrapper-v2 1.0.1`（提交 `c87379dc611e48d92d7dbd55d70ec337b0b12dab`，Unlicense）的 `wrapperd`、`worker-launch` 与 `apple-music-worker`（Linux amd64 / x86_64），连同公开 Android 系统文件与 profile 一起放入 `/opt/musicops/wrapper-v2`；不使用独立容器、不发布公网端口。未设置外部 wrapper 时，内置启动器仅在回环 `127.0.0.1:18080` 启动真实 wrapper-v2。商业 APK 不进入 Git 或镜像：管理员仍通过 `POST /api/applemusic/wrapper/apk` 上传自有授权 Apple Music 3.6.0-beta build 1109 x86_64 APK/APKM，启动器按上游 profile 校验 manifest 与每个 Apple 原生库 SHA-256/ELF 架构后暂存私有 rootfs 并保留会话/设备身份数据。

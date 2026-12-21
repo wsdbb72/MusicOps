@@ -223,7 +223,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 - **原子发布与回滚**：媒体/音频发布按名称加锁、原子链接或临时文件提交并校验摘要；失败回滚保留旧版本并在必要时清理孤儿文件，避免索引与文件不一致。 路径组件在全部平台统一拒绝反斜杠与 ASCII 控制字符，兼容 Windows/SMB 导出；歌词服务鉴权按 `host:port` 绑定，修改地址或同主机换端口需重新填写鉴权值。
 - **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器、macOS arm64 与 amd64 原生三件套与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
 
-当前版本：**1.1.5** · 详细变更记录见 [发布说明](docs/发布说明.md)。
+当前版本：**1.1.6** · 详细变更记录见 [发布说明](docs/发布说明.md)。
 
 
 ## 配套 Telegram Bot 联动
@@ -232,6 +232,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 
 ## 更新日志
 
+- 1.1.6：修复 Linux amd64 Docker 镜像预建状态目录子项导致首次启动被数据引擎拒绝为外来目录、容器不健康的问题；数据目录门禁保持不变并新增回归测试。
 - 1.1.5：修复桌面发布工作流中 native-core `race` 任务因 15 分钟作业超时被取消的问题（提高至 30 分钟），其余功能、接口与 1.1.4 一致。
 - 1.1.4：Apple Music wrapper 打包进镜像与桌面运行时，核心默认在 `127.0.0.1:18080` 自动拉起并提供 `apple-music-wrapperctl.sh` 控制脚本；支持 APK 上传（`POST /api/applemusic/wrapper/apk`，缺 APK 时 `apk_ready=false`、`alac_ready=false` 优雅降级不影响 AAC 下载）；新增管理员登录状态机 API（`/api/applemusic/wrapper/status`、`/login/start|select-phone|verify|cancel`，10 分钟 TTL、内存态密码/验证码、短信 2FA 单号/多号、并发取消、日志脱敏）与 Cookie 刷新 API（`POST /api/applemusic/cookies/refresh`，JSON/Netscape 双格式，Vault + `0600` 文件原子写入并立即探测区服/订阅，有效自动恢复冷却）；新增告警事件 `streaming.applemusic.wrapper_auth_invalid`；更新中文文档与全平台打包构建。
 - 1.1.3：修复下载控制删除与加种并发时的重复删除竞态，只由控制端或执行器删除一次种子并保留任务级互斥。

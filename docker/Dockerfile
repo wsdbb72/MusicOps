@@ -102,8 +102,12 @@ COPY docker/entrypoint.sh /opt/musicops/entrypoint.sh
 COPY docker/apple-music-wrapperctl.sh /opt/musicops/apple-music-wrapperctl.sh
 RUN chmod 0755 /opt/musicops/entrypoint.sh /opt/musicops/apple-music-wrapperctl.sh /opt/musicops/musicops /opt/musicops/releasegate /opt/musicops/docker-smoke /opt/musicops/apple-music-wrapper \
  && useradd --create-home --uid 1000 musicops \
- && mkdir -p /config /media/music /media/MusicOps /config/profile/state/native/applemusic-wrapper \
+ && mkdir -p /config /media/music /media/MusicOps \
  && chown -R 1000:1000 /config /media /opt/musicops
+# Do not pre-create anything inside /config/profile/state/native: the data
+# engine initializes that directory itself and rejects a non-empty directory
+# without its owner marker as foreign. The wrapper APK subdirectory is created
+# at runtime by the core after the store is open.
 # PATH carries /opt/musicops so the HEALTHCHECK below resolves the
 # `musicops` binary without the entrypoint, and /opt/musicops/tools so
 # the core finds bundled tools via exec.LookPath.

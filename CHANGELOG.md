@@ -1,3 +1,8 @@
+MusicOps 1.1.6
+
+- **Linux 容器首次启动修复**：`docker/Dockerfile` 在镜像构建阶段预建了 `/config/profile/state/native/applemusic-wrapper`，导致首次启动时数据目录非空且没有 owner 标记，Go 核心的数据引擎按外来目录拒绝打开（`refuse non-MusicOps data directory`），容器不健康并使 `v1.1.5` 发布链路在 Linux amd64 job 中断。现移除该预建目录，改由核心在数据存储打开后按需创建 APK 子目录，保留原有的数据目录所有权校验与拒绝外来目录门禁不变；同时新增 Dockerfile 回归测试防止再次预建状态目录子项。
+- **回归与验证**：`go test ./...` 与 `go vet ./...` 通过；重新发布完整工作流验证 Linux amd64 Docker 镜像健康检查、重启持久化与 Release 发布；版本升至 `1.1.6`。
+
 MusicOps 1.1.5
 
 - **CI 发布门禁修复**：桌面发布工作流复用 `native-core.yml` 的 `race` 任务，在 Ubuntu 上安装 ffmpeg 后执行 `go test -race ./...`（`internal/app` 约 6.5 分钟），合计耗时达到原 `timeout-minutes: 15` 被取消，导致 `v1.1.4` 发布运行无法进入 Release 与 Docker `latest` 发布阶段。现将 `race` 作业超时提升至 30 分钟，保留原有测试范围与 `go test -race ./... -count=1 -timeout=15m` 命令不变。

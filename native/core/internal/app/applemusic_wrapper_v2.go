@@ -1,0 +1,215 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/applemusicwrapper"
+)
+
+const (
+	appleMusicWrapperProtocolBuiltin = "builtin"
+	appleMusicWrapperProtocolV2      = "v2"
+)
+
+// appleMusicWrapperV2Request issues one bounded JSON request to the upstream
+// wrapper-v2 HTTP API. Request and response bodies are never logged.
+func appleMusicWrapperV2Request(ctx context.Context, base, method, path string, payload any, timeout time.Duration) (int, []byte, error) {
+	var body io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return 0, nil, err
+		}
+		body = bytes.NewReader(raw)
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(requestCtx, method, strings.TrimRight(strings.TrimSpace(base), "/")+path, body)
+	if err != nil {
+		return 0, nil, err
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", "MusicOps/applemusic-wrapper-login")
+	if payload != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := (&http.Client{Timeout: timeout}).Do(request)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer response.Body.Close()
+	raw, readErr := io.ReadAll(io.LimitReader(response.Body, appleMusicWrapperMaxLogin))
+	if readErr != nil {
+		return response.StatusCode, nil, readErr
+	}
+	return response.StatusCode, raw, nil
+}
+
+// detectAppleMusicWrapperProtocol distinguishes the bundled lightweight
+// wrapper (/healthz, /v1/login/*) from upstream wrapper-v2 (/health,
+// /info, /session, /session/login, /session/challenge).
+func detectAppleMusicWrapperProtocol(ctx context.Context, base string) (string, error) {
+	status, _, err := appleMusicWrapperV2Request(ctx, base, http.MethodGet, "/healthz", nil, 4*time.Second)
+	if err != nil {
+		return "", errors.New("Apple Music wrapper 请求失败")
+	}
+	if status == http.StatusOK {
+		return appleMusicWrapperProtocolBuiltin, nil
+	}
+	if status != http.StatusNotFound && status != http.StatusMethodNotAllowed && status != http.StatusBadRequest {
+		return "", fmt.Errorf("Apple Music wrapper 响应异常（HTTP %d）", status)
+	}
+	healthStatus, healthBody, err := appleMusicWrapperV2Request(ctx, base, http.MethodGet, "/health", nil, 4*time.Second)
+	if err != nil {
+		return "", errors.New("Apple Music wrapper 请求失败")
+	}
+	if healthStatus != http.StatusOK {
+		return "", fmt.Errorf("Apple Music wrapper 响应异常（HTTP %d）", healthStatus)
+	}
+	var health struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(healthBody, &health); err != nil || health.Status != "ok" {
+		return "", errors.New("Apple Music wrapper 响应异常")
+	}
+	return appleMusicWrapperProtocolV2, nil
+}
+
+func appleMusicWrapperV2ErrorCode(raw []byte) string {
+	var document struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &document); err != nil {
+		return ""
+	}
+	code := strings.TrimSpace(document.Error.Code)
+	if code == "" || len(code) > 64 {
+		return ""
+	}
+	for _, r := range code {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' && r != '-' {
+			return ""
+		}
+	}
+	return code
+}
+
+func appleMusicWrapperV2HTTPError(status int, raw []byte) error {
+	code := appleMusicWrapperV2ErrorCode(raw)
+	switch code {
+	case "authentication_failed":
+		return errors.New("Apple ID 认证失败，请检查账号密码或验证码")
+	case "invalid_auth_code":
+		return errors.New("验证码格式或内容无效")
+	case "invalid_auth_continuation":
+		return errors.New("验证码会话已失效，请重新开始登录")
+	case "already_authenticated":
+		return errors.New("wrapper 已处于登录状态")
+	case "authentication_required", "session_expired":
+		return errors.New("登录会话已过期，请重新开始登录")
+	case "worker_busy":
+		return errors.New("wrapper 正忙，请稍后重试")
+	case "worker_unavailable", "worker_timeout":
+		return errors.New("wrapper 服务暂时不可用，请稍后重试")
+	case "invalid_params", "invalid_json", "invalid_request":
+		return errors.New("登录请求参数无效")
+	}
+	if code != "" {
+		return fmt.Errorf("wrapper 登录请求失败（%s）", code)
+	}
+	return fmt.Errorf("wrapper 返回 HTTP %d", status)
+}
+
+func callAppleMusicWrapperV2LoginStart(ctx context.Context, base, email, password string, preferSMS bool) (appleMusicWrapperLoginReply, error) {
+	status, raw, err := appleMusicWrapperV2Request(ctx, base, http.MethodPost, "/session/login", map[string]any{
+		"username": email,
+		"password": password,
+	}, 45*time.Second)
+	if err != nil {
+		return appleMusicWrapperLoginReply{}, errors.New("Apple Music wrapper 请求失败")
+	}
+	switch status {
+	case http.StatusOK:
+		var session struct {
+			State string `json:"state"`
+		}
+		if err := json.Unmarshal(raw, &session); err != nil || session.State != "authenticated" {
+			return appleMusicWrapperLoginReply{}, errors.New("Apple Music 登录未完成，请重试")
+		}
+		ok := true
+		return appleMusicWrapperLoginReply{
+			State:   applemusicwrapper.LoginStateAuthenticated,
+			Message: "Apple Music 登录成功",
+			OK:      &ok,
+		}, nil
+	case http.StatusAccepted:
+		var challenge struct {
+			Status      string `json:"status"`
+			Kind        string `json:"kind"`
+			ChallengeID string `json:"challenge_id"`
+		}
+		if err := json.Unmarshal(raw, &challenge); err != nil ||
+			challenge.Status != "challenge" ||
+			challenge.Kind != "two_factor" ||
+			strings.TrimSpace(challenge.ChallengeID) == "" {
+			return appleMusicWrapperLoginReply{}, errors.New("wrapper 返回了不支持的认证方式")
+		}
+		state := applemusicwrapper.LoginStateAwaitingCode
+		if preferSMS {
+			state = applemusicwrapper.LoginStateAwaitingSMSCode
+		}
+		return appleMusicWrapperLoginReply{
+			SessionID: strings.TrimSpace(challenge.ChallengeID),
+			State:     state,
+			Message:   "已发送双重认证验证码，请提交 6 位验证码",
+		}, nil
+	default:
+		return appleMusicWrapperLoginReply{}, appleMusicWrapperV2HTTPError(status, raw)
+	}
+}
+
+func callAppleMusicWrapperV2LoginVerify(ctx context.Context, base, challengeID, code string) (appleMusicWrapperLoginReply, error) {
+	status, raw, err := appleMusicWrapperV2Request(ctx, base, http.MethodPost, "/session/challenge", map[string]any{
+		"challenge_id": challengeID,
+		"code":         code,
+	}, 45*time.Second)
+	if err != nil {
+		return appleMusicWrapperLoginReply{}, errors.New("Apple Music wrapper 请求失败")
+	}
+	if status != http.StatusOK {
+		return appleMusicWrapperLoginReply{}, appleMusicWrapperV2HTTPError(status, raw)
+	}
+	var session struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(raw, &session); err != nil || session.State != "authenticated" {
+		return appleMusicWrapperLoginReply{}, errors.New("Apple Music 登录未完成，请重试")
+	}
+	ok := true
+	return appleMusicWrapperLoginReply{
+		State:   applemusicwrapper.LoginStateAuthenticated,
+		Message: "Apple Music 登录成功",
+		OK:      &ok,
+	}, nil
+}
+
+func callAppleMusicWrapperV2Cancel(ctx context.Context, base, challengeID string) {
+	challengeID = strings.TrimSpace(challengeID)
+	if challengeID == "" {
+		return
+	}
+	_, _, _ = appleMusicWrapperV2Request(ctx, base, http.MethodPost, "/session/challenge", map[string]any{
+		"challenge_id": challengeID,
+		"code":         "",
+	}, 3*time.Second)
+}

@@ -55,4 +55,4 @@ sidecar 只通过 Docker 内网 `expose: 18080` 暴露，**不要**加 `ports:` 
 
 ## 核心探测与告警
 
-核心通过 `internal/gamdl.ProbeWrapper` 探测上述接口，在设置页与 `/v1/settings/streaming/applemusic/status` 返回 `wrapper_configured`、`wrapper_healthy`、`apk_ready`、`alac_ready` 等字段。Cookie 失效发出 `streaming.applemusic.cookie_invalid`（恢复 `cookie_recovered`）；wrapper 不可用发出 `streaming.applemusic.wrapper_unavailable`，wrapper 登录失效发出 `streaming.applemusic.wrapper_auth_invalid`（恢复 `wrapper_recovered`），均带 6 小时冷却防刷屏。缺少 APK、未配置 wrapper 或登录失效时自动降级直连 gamdl / AAC，不阻塞主流程。
+核心通过 `internal/gamdl.ProbeWrapper` 探测上述接口，并兼容外部真实 Apple Music Wrapper v2（`/health`、`/info`、`/session` 与 `/session/login`、`/session/challenge` 登录协议），在设置页与 `/v1/settings/streaming/applemusic/status` 返回 `wrapper_configured`、`wrapper_healthy`、`apk_ready`、`alac_ready` 等字段。Cookie 失效发出 `streaming.applemusic.cookie_invalid`（恢复 `cookie_recovered`）；wrapper 不可用发出 `streaming.applemusic.wrapper_unavailable`，wrapper 登录失效发出 `streaming.applemusic.wrapper_auth_invalid`（恢复 `wrapper_recovered`），均带 6 小时冷却防刷屏。缺少 APK、未配置 wrapper 或登录失效时自动降级直连 gamdl / AAC，不阻塞主流程。

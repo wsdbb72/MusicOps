@@ -1,3 +1,8 @@
+MusicOps 1.1.7
+
+- **Apple Music 真实 wrapper-v2 协议兼容**：外部 `MUSICOPS_GAMDL_WRAPPER_URL` 指向 wrapper-v2 时，状态探测自动从 `/healthz` 回退到 `/health`、`/info`、`/session`，校验 `protocol_version=1` 与运行时 profile 后报告 `apk_ready`、`logged_in`、`alac_ready`；登录状态机按真实协议调用 `POST /session/login`（`username`/`password`）与 `POST /session/challenge`（`challenge_id`/`code`，空验证码取消），支持直接登录成功与二步 2FA 挑战，错误仅返回脱敏后的稳定中文提示，不回显密码、验证码或原始响应。保留内置 wrapper 的 `/healthz` 与 `/v1/login/*` 兼容，不改变缺 APK 优雅降级与回环/内网地址限制。
+- **回归与验证**：新增 wrapper-v2 探活/协议不兼容、二步 2FA、直接登录、取消挑战与错误脱敏回归测试；`go test ./...`、`go test -race ./...` 与 `go vet ./...` 通过；版本升至 `1.1.7`。
+
 MusicOps 1.1.6
 
 - **Linux 容器首次启动修复**：`docker/Dockerfile` 在镜像构建阶段预建了 `/config/profile/state/native/applemusic-wrapper`，导致首次启动时数据目录非空且没有 owner 标记，Go 核心的数据引擎按外来目录拒绝打开（`refuse non-MusicOps data directory`），容器不健康并使 `v1.1.5` 发布链路在 Linux amd64 job 中断。现移除该预建目录，改由核心在数据存储打开后按需创建 APK 子目录，保留原有的数据目录所有权校验与拒绝外来目录门禁不变；同时新增 Dockerfile 回归测试防止再次预建状态目录子项。

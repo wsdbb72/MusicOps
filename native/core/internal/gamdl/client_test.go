@@ -255,3 +255,55 @@ func TestSanitizeEnvRemovesMusicOpsSecrets(t *testing.T) {
 		t.Fatalf("safe env removed: %v", clean)
 	}
 }
+
+func TestProbeWrapperV2HealthInfoSession(t *testing.T) {
+	var authenticated atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"status":"ok","version":"1.0.1"}`))
+		case "/info":
+			_, _ = w.Write([]byte(`{"version":"1.0.1","protocol_version":1,"profile":"apple-music-1109-x86_64","architecture":"x86_64","decryption":"client_side","context_supported":true}`))
+		case "/session":
+			if authenticated.Load() {
+				_, _ = w.Write([]byte(`{"state":"authenticated","storefront":"143441"}`))
+			} else {
+				_, _ = w.Write([]byte(`{"state":"logged_out","storefront":"143441"}`))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	status, err := ProbeWrapper(context.Background(), server.URL, server.Client())
+	if err != nil || !status.Configured || !status.Healthy || !status.APKReady || status.LoggedIn || status.ALACReady || status.Code != "APPLEMUSIC_WRAPPER_AUTH_FAILED" {
+		t.Fatalf("logged-out v2 status=%+v err=%v", status, err)
+	}
+	authenticated.Store(true)
+	status, err = ProbeWrapper(context.Background(), server.URL, server.Client())
+	if err != nil || !status.Healthy || !status.APKReady || !status.LoggedIn || !status.ALACReady || status.Code != "WRAPPER_READY" {
+		t.Fatalf("authenticated v2 status=%+v err=%v", status, err)
+	}
+}
+
+func TestProbeWrapperV2RejectsIncompatibleInfo(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"status":"ok","version":"0.9.0"}`))
+		case "/info":
+			_, _ = w.Write([]byte(`{"version":"0.9.0","protocol_version":99,"profile":"","decryption":"server_side"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	status, err := ProbeWrapper(context.Background(), server.URL, server.Client())
+	if err != nil || !status.Healthy || status.ALACReady || status.APKReady || status.Code != "APPLEMUSIC_WRAPPER_PROTOCOL_INCOMPATIBLE" {
+		t.Fatalf("incompatible v2 status=%+v err=%v", status, err)
+	}
+}

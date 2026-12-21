@@ -131,6 +131,10 @@ func ProbeWrapper(ctx context.Context, baseURL string, client *http.Client) (Wra
 		Message           string `json:"message"`
 	}
 	if err := wrapperGetJSON(ctx, client, baseURL+"/healthz", &health); err != nil {
+		var httpErr *wrapperHTTPError
+		if errors.As(err, &httpErr) && (httpErr.Status == http.StatusNotFound || httpErr.Status == http.StatusMethodNotAllowed || httpErr.Status == http.StatusBadRequest) {
+			return probeWrapperV2(ctx, client, baseURL)
+		}
 		status.Code = "APPLEMUSIC_WRAPPER_UNAVAILABLE"
 		status.Message = "wrapper 健康检查失败：" + firstLine(err.Error())
 		return status, err
@@ -187,6 +191,76 @@ func ProbeWrapper(ctx context.Context, baseURL string, client *http.Client) (Wra
 	return status, nil
 }
 
+type wrapperHTTPError struct {
+	Status int
+}
+
+func (e *wrapperHTTPError) Error() string {
+	return fmt.Sprintf("HTTP %d", e.Status)
+}
+
+// probeWrapperV2 supports the upstream Apple Music Wrapper v2 HTTP API
+// (/health, /info, /session). It is detected when /healthz is absent so the
+// built-in wrapper contract remains unchanged.
+func probeWrapperV2(ctx context.Context, client *http.Client, baseURL string) (WrapperStatus, error) {
+	status := WrapperStatus{Configured: true, AccountConfigured: true}
+	var health struct {
+		Status  string `json:"status"`
+		Version string `json:"version"`
+	}
+	if err := wrapperGetJSON(ctx, client, baseURL+"/health", &health); err != nil {
+		status.Code = "APPLEMUSIC_WRAPPER_UNAVAILABLE"
+		status.Message = "wrapper 健康检查失败：" + firstLine(err.Error())
+		return status, err
+	}
+	if health.Status != "ok" {
+		status.Code = "APPLEMUSIC_WRAPPER_UNAVAILABLE"
+		status.Message = "wrapper /health 未返回 ok"
+		return status, errors.New("wrapper /health 未返回 ok")
+	}
+	status.Healthy = true
+	var info struct {
+		Version         string `json:"version"`
+		ProtocolVersion int    `json:"protocol_version"`
+		Architecture    string `json:"architecture"`
+		Profile         string `json:"profile"`
+		Decryption      string `json:"decryption"`
+	}
+	if err := wrapperGetJSON(ctx, client, baseURL+"/info", &info); err != nil {
+		status.Code = "APPLEMUSIC_WRAPPER_PROTOCOL_INCOMPATIBLE"
+		status.Message = "wrapper /info 探测失败：" + firstLine(err.Error())
+		return status, nil
+	}
+	compatible := info.ProtocolVersion == 1 && strings.TrimSpace(info.Profile) != "" &&
+		(info.Decryption == "" || info.Decryption == "client_side")
+	if !compatible {
+		status.Code = "APPLEMUSIC_WRAPPER_PROTOCOL_INCOMPATIBLE"
+		status.Message = "wrapper 协议不兼容或缺少 Apple Music 运行时"
+		return status, nil
+	}
+	// A validated wrapper-v2 image embeds the pinned Apple Music runtime.
+	status.APKReady = true
+	var session struct {
+		State      string `json:"state"`
+		Storefront string `json:"storefront"`
+	}
+	if err := wrapperGetJSON(ctx, client, baseURL+"/session", &session); err != nil {
+		status.Code = "APPLEMUSIC_WRAPPER_AUTH_UNVERIFIED"
+		status.Message = "wrapper 会话状态读取失败：" + firstLine(err.Error())
+		return status, nil
+	}
+	status.LoggedIn = session.State == "authenticated"
+	status.ALACReady = status.LoggedIn
+	if status.LoggedIn {
+		status.Code = "WRAPPER_READY"
+		status.Message = "wrapper 已登录，ALAC/Hi-Res 解密就绪"
+	} else {
+		status.Code = "APPLEMUSIC_WRAPPER_AUTH_FAILED"
+		status.Message = "wrapper 账号未登录"
+	}
+	return status, nil
+}
+
 func wrapperGetJSON(ctx context.Context, client *http.Client, endpoint string, out any) error {
 	requestCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -206,7 +280,7 @@ func wrapperGetJSON(ctx context.Context, client *http.Client, endpoint string, o
 		return err
 	}
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", response.StatusCode)
+		return &wrapperHTTPError{Status: response.StatusCode}
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return errors.New("wrapper 返回了无效 JSON")

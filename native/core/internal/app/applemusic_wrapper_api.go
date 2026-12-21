@@ -222,6 +222,56 @@ func (a *App) callAppleMusicWrapperLogin(ctx context.Context, path string, paylo
 	if err := gamdl.ValidateWrapperURL(base); err != nil {
 		return appleMusicWrapperLoginReply{}, errors.New("Apple Music wrapper 地址无效")
 	}
+	protocol, protocolErr := detectAppleMusicWrapperProtocol(ctx, base)
+	if protocolErr != nil {
+		return appleMusicWrapperLoginReply{}, errors.New(sanitizeAppleMusicMessage(protocolErr.Error(), secrets...))
+	}
+	if protocol == appleMusicWrapperProtocolV2 {
+		rawPayload, marshalErr := json.Marshal(payload)
+		if marshalErr != nil {
+			return appleMusicWrapperLoginReply{}, errors.New("登录请求构造失败")
+		}
+		switch path {
+		case "/v1/login/start":
+			var body struct {
+				Email     string `json:"email"`
+				Password  string `json:"password"`
+				PreferSMS bool   `json:"prefer_sms"`
+			}
+			if err := json.Unmarshal(rawPayload, &body); err != nil {
+				return appleMusicWrapperLoginReply{}, errors.New("登录请求构造失败")
+			}
+			reply, err := callAppleMusicWrapperV2LoginStart(ctx, base, body.Email, body.Password, body.PreferSMS)
+			if err != nil {
+				return reply, errors.New(sanitizeAppleMusicMessage(err.Error(), secrets...))
+			}
+			return reply, nil
+		case "/v1/login/verify":
+			var body struct {
+				SessionID string `json:"session_id"`
+				Code      string `json:"code"`
+			}
+			if err := json.Unmarshal(rawPayload, &body); err != nil {
+				return appleMusicWrapperLoginReply{}, errors.New("登录请求构造失败")
+			}
+			reply, err := callAppleMusicWrapperV2LoginVerify(ctx, base, body.SessionID, body.Code)
+			if err != nil {
+				return reply, errors.New(sanitizeAppleMusicMessage(err.Error(), secrets...))
+			}
+			return reply, nil
+		case "/v1/login/select-phone":
+			return appleMusicWrapperLoginReply{}, errors.New("当前 Apple Music wrapper 不支持选择手机号，请直接提交验证码")
+		case "/v1/login/cancel":
+			var body struct {
+				SessionID string `json:"session_id"`
+			}
+			_ = json.Unmarshal(rawPayload, &body)
+			callAppleMusicWrapperV2Cancel(ctx, base, body.SessionID)
+			return appleMusicWrapperLoginReply{}, nil
+		default:
+			return appleMusicWrapperLoginReply{}, errors.New("当前 Apple Music wrapper 不支持该登录操作")
+		}
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return appleMusicWrapperLoginReply{}, errors.New("登录请求构造失败")
@@ -390,6 +440,18 @@ func (a *App) appleMusicWrapperLoginStart(w http.ResponseWriter, r *http.Request
 		if session.Message == "" && session.State != applemusicwrapper.LoginStateFailed {
 			session.Message = appleMusicLoginStateMessage(session.State)
 		}
+	}
+	if session.State == applemusicwrapper.LoginStateAuthenticated {
+		session.clearSecrets()
+		_ = a.recordAppleMusicAccountMasked(applemusicwrapper.MaskEmail(email))
+		_ = a.observeAppleMusicWrapper(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"session_id":    session.ID,
+			"state":         session.State,
+			"phone_options": []applemusicwrapper.PhoneOption{},
+			"message":       session.Message,
+		})
+		return
 	}
 	a.appleMusicLoginMu.Lock()
 	if a.appleMusicLoginSessions == nil {
@@ -665,6 +727,17 @@ func (a *App) appleMusicWrapperLoginCancel(w http.ResponseWriter, r *http.Reques
 
 func (a *App) callAppleMusicWrapperLoginAt(ctx context.Context, base, path string, payload any) (appleMusicWrapperLoginReply, error) {
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if protocol, err := detectAppleMusicWrapperProtocol(ctx, base); err == nil && protocol == appleMusicWrapperProtocolV2 {
+		if path == "/v1/login/cancel" {
+			rawPayload, _ := json.Marshal(payload)
+			var body struct {
+				SessionID string `json:"session_id"`
+			}
+			_ = json.Unmarshal(rawPayload, &body)
+			callAppleMusicWrapperV2Cancel(ctx, base, body.SessionID)
+		}
+		return appleMusicWrapperLoginReply{}, nil
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return appleMusicWrapperLoginReply{}, err

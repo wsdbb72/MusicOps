@@ -118,6 +118,8 @@ try {
     $env:GOOS='windows'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'
     & $Go build -trimpath -ldflags $ldflags -o (Join-Path $bundleRoot 'musicops-core.exe') ./cmd/musicops
     if ($LASTEXITCODE -ne 0) { throw 'Go core build failed' }
+    & $Go build -trimpath -ldflags '-s -w' -o (Join-Path $bundleRoot 'apple-music-wrapper.exe') ./cmd/apple-music-wrapper
+    if ($LASTEXITCODE -ne 0) { throw 'Go Apple Music wrapper build failed' }
     # Wails v2 only compiles the real desktop shell with the production tag;
     # without it the binary embeds a stub that shows "Wails applications will
     # not build without the correct build tags" at launch (0.4.33 shipped

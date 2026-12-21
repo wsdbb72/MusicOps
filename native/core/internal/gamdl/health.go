@@ -35,6 +35,7 @@ const (
 	EventCookieInvalid      = "streaming.applemusic.cookie_invalid"
 	EventCookieRecovered    = "streaming.applemusic.cookie_recovered"
 	EventWrapperUnavailable = "streaming.applemusic.wrapper_unavailable"
+	EventWrapperAuthInvalid = "streaming.applemusic.wrapper_auth_invalid"
 	EventWrapperRecovered   = "streaming.applemusic.wrapper_recovered"
 
 	CodeCookieExpired      = "APPLEMUSIC_COOKIE_EXPIRED"
@@ -89,6 +90,17 @@ var wrapperHealthPolicy = healthPolicy{
 	recoveredMessage: "Apple Music wrapper 已恢复，管理员告警已自动清除。",
 }
 
+var wrapperAuthHealthPolicy = healthPolicy{
+	source:           "applemusic-wrapper",
+	eventPrefix:      "applemusic-wrapper-auth",
+	invalidEvent:     EventWrapperAuthInvalid,
+	recoveredEvent:   EventWrapperRecovered,
+	invalidCode:      CodeWrapperAuthFailed,
+	recoveredCode:    CodeWrapperRecovered,
+	invalidMessage:   "Apple Music wrapper 登录态已失效",
+	recoveredMessage: "Apple Music wrapper 登录态已恢复，管理员告警已自动清除。",
+}
+
 // Observe advances the cookie state machine. valid clears an active alert
 // and emits one recovery event; invalid emits at most one alert per cooldown.
 func (s *HealthState) Observe(valid bool, code, reason string, now time.Time, cooldown time.Duration) HealthDecision {
@@ -98,7 +110,11 @@ func (s *HealthState) Observe(valid bool, code, reason string, now time.Time, co
 // ObserveWrapper advances the wrapper state machine with the same cooldown
 // and recovery rules but distinct event names and codes.
 func (s *HealthState) ObserveWrapper(valid bool, code, reason string, now time.Time, cooldown time.Duration) HealthDecision {
-	return s.observe(wrapperHealthPolicy, valid, code, reason, now, cooldown)
+	policy := wrapperHealthPolicy
+	if code == CodeWrapperAuthFailed {
+		policy = wrapperAuthHealthPolicy
+	}
+	return s.observe(policy, valid, code, reason, now, cooldown)
 }
 
 func (s *HealthState) observe(policy healthPolicy, valid bool, code, reason string, now time.Time, cooldown time.Duration) HealthDecision {
@@ -147,9 +163,12 @@ func (s *HealthState) observe(policy healthPolicy, valid bool, code, reason stri
 	if reason != "" {
 		message += "（" + reason + "）"
 	}
-	if policy.invalidEvent == EventCookieInvalid {
+	switch policy.invalidEvent {
+	case EventCookieInvalid:
 		message += "，请更新 Cookie。"
-	} else {
+	case EventWrapperAuthInvalid:
+		message += "，请重新登录或刷新 Cookie。"
+	default:
 		message += "，请检查 wrapper 服务或账号配置。"
 	}
 	alertCode := code

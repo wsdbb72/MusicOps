@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -59,6 +61,10 @@ func TestValidateListenRejectsPublicHosts(t *testing.T) {
 }
 
 func TestHealthAndAccountProbeWithoutLeakingToken(t *testing.T) {
+	apk := filepath.Join(t.TempDir(), "apple-music.apk")
+	if err := os.WriteFile(apk, []byte("fake-apk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	authorized := atomic.Bool{}
 	authorized.Store(true)
 	var sawAuth atomic.Bool
@@ -76,7 +82,7 @@ func TestHealthAndAccountProbeWithoutLeakingToken(t *testing.T) {
 	defer upstream.Close()
 
 	var logs bytes.Buffer
-	cfg := Config{Listen: "127.0.0.1:0", AccountURL: upstream.URL, AccountToken: "wrapper-account-secret"}
+	cfg := Config{Listen: "127.0.0.1:0", AccountURL: upstream.URL, AccountToken: "wrapper-account-secret", APKPath: apk}
 	server := New(cfg, upstream.Client(), log.New(&logs, "", 0))
 	handler := server.Handler()
 

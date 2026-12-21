@@ -170,7 +170,7 @@ func (a *App) tryGamdlStream(ctx context.Context, plan SearchPlan) (path, note, 
 	wrapper := a.observeAppleMusicWrapper(ctx)
 	wrapperURL, wrapperAccountURL, wrapperNote := "", "", ""
 	if wrapper.Configured {
-		wrapperReady := wrapper.Healthy && (!wrapper.AccountConfigured || (wrapper.LoggedIn && wrapper.ALACReady))
+		wrapperReady := wrapper.Healthy && wrapper.ALACReady && (!wrapper.AccountConfigured || wrapper.LoggedIn)
 		if wrapperReady {
 			wrapperURL = a.appleMusicWrapperURL()
 			wrapperAccountURL = a.appleMusicWrapperAccountURL()

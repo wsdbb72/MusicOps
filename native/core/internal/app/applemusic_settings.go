@@ -38,6 +38,7 @@ type appleMusicSettings struct {
 	EnabledSet    bool   `json:"enabled_set,omitempty"`
 	CodecPriority string `json:"codec_priority,omitempty"`
 	Storefront    string `json:"storefront,omitempty"`
+	AccountMasked string `json:"account_masked,omitempty"`
 	UpdatedNS     int64  `json:"updated_ns"`
 }
 
@@ -115,7 +116,7 @@ func (a *App) appleMusicCodecPriority() string {
 // from the environment only so the address and any account token stay out
 // of the settings documents and the WebUI response.
 func (a *App) appleMusicWrapperURL() string {
-	return strings.TrimSpace(os.Getenv("MUSICOPS_GAMDL_WRAPPER_URL"))
+	return a.ensureAppleMusicWrapperBaseURL()
 }
 
 // appleMusicWrapperAccountURL is the upstream account URL passed to the
@@ -156,7 +157,12 @@ func (a *App) observeAppleMusicWrapper(ctx context.Context) gamdl.WrapperStatus 
 	if !status.Configured {
 		return status
 	}
-	ready := status.Healthy && (!status.AccountConfigured || (status.LoggedIn && status.ALACReady))
+	if status.Healthy && status.APKMissing {
+		// Missing APK degrades gracefully to direct gamdl/AAC without
+		// emitting repeated wrapper alerts.
+		return status
+	}
+	ready := status.Healthy && status.ALACReady && (!status.AccountConfigured || status.LoggedIn)
 	if ready {
 		a.recordAppleMusicWrapperValid()
 		return status
@@ -164,12 +170,12 @@ func (a *App) observeAppleMusicWrapper(ctx context.Context) gamdl.WrapperStatus 
 	code := status.Code
 	reason := status.Message
 	switch {
-	case status.Healthy && status.AccountConfigured && !status.LoggedIn:
+	case status.Healthy && !status.LoggedIn:
 		code = gamdl.CodeWrapperAuthFailed
 		if reason == "" {
 			reason = "wrapper 账号登录态失效"
 		}
-	case status.Healthy && status.AccountConfigured && !status.ALACReady:
+	case status.Healthy && !status.ALACReady:
 		code = gamdl.CodeWrapperUnavailable
 		if reason == "" {
 			reason = "wrapper 未报告 ALAC 就绪"
@@ -446,6 +452,7 @@ func (a *App) saveAppleMusicSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.resetAppleMusicCookieAlert(false)
+		a.clearAppleMusicCookieStatusCache()
 		writeJSON(w, http.StatusOK, a.appleMusicViewPayload())
 		return
 	}
@@ -506,19 +513,23 @@ func (a *App) saveAppleMusicSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if cookieUpdated {
 		a.resetAppleMusicCookieAlert(true)
+		a.clearAppleMusicCookieStatusCache()
 	}
 	writeJSON(w, http.StatusOK, a.appleMusicViewPayload())
 }
 
 // appleMusicProbeResult is the secret-free outcome of one login probe.
 type appleMusicProbeResult struct {
-	Saved         bool
-	LoggedIn      bool
-	Verified      bool
-	Expired       bool
-	Code          string
-	HasMediaToken bool
-	Message       string
+	Saved              bool
+	LoggedIn           bool
+	Verified           bool
+	Expired            bool
+	Code               string
+	HasMediaToken      bool
+	Message            string
+	Storefront         string
+	SubscriptionActive bool
+	SubscriptionKnown  bool
 }
 
 var errAppleMusicProbeUnavailable = errors.New("Apple Music 账号接口暂时不可用")
@@ -542,10 +553,11 @@ func (a *App) appleMusicProbe(ctx context.Context) (appleMusicProbeResult, error
 	if token == "" {
 		return appleMusicProbeResult{
 			Saved: true, Expired: true, Code: gamdl.CodeCookieExpired,
-			Message: "Cookie 中缺少 media-user-token，登录态已失效",
+			Message:    "Cookie 中缺少 media-user-token，登录态已失效",
+			Storefront: a.appleMusicStorefront(),
 		}, nil
 	}
-	result := appleMusicProbeResult{Saved: true, LoggedIn: true, HasMediaToken: true}
+	result := appleMusicProbeResult{Saved: true, LoggedIn: true, HasMediaToken: true, Storefront: a.appleMusicStorefront()}
 	devToken := strings.TrimSpace(os.Getenv("MUSICOPS_APPLE_DEVELOPER_TOKEN"))
 	if devToken == "" {
 		devToken = a.appleMusicDeveloperToken(ctx)
@@ -574,12 +586,13 @@ func (a *App) appleMusicProbe(ctx context.Context) (appleMusicProbeResult, error
 		return appleMusicProbeResult{}, fmt.Errorf("%w: %v", errAppleMusicProbeUnavailable, err)
 	}
 	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	switch {
 	case response.StatusCode == http.StatusOK:
 		result.Verified = true
 		result.Code = "APPLEMUSIC_COOKIE_VALID"
 		result.Message = "Apple Music 登录态有效"
+		result.Storefront, result.SubscriptionActive, result.SubscriptionKnown = parseAppleMusicAccountMeta(body, result.Storefront)
 		return result, nil
 	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
 		result.LoggedIn = false
@@ -592,6 +605,75 @@ func (a *App) appleMusicProbe(ctx context.Context) (appleMusicProbeResult, error
 	default:
 		return appleMusicProbeResult{}, fmt.Errorf("%w: HTTP %d", errAppleMusicProbeUnavailable, response.StatusCode)
 	}
+}
+
+// parseAppleMusicAccountMeta extracts a storefront code and subscription
+// flag from flexible account response shapes. It only returns bounded scalar
+// values and never echoes cookie or token material.
+func parseAppleMusicAccountMeta(body []byte, fallbackStorefront string) (storefront string, subscriptionActive bool, known bool) {
+	storefront = normalizeAppleMusicStorefront(fallbackStorefront)
+	var decoded any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return storefront, false, false
+	}
+	var walk func(any)
+	walk = func(value any) {
+		switch typed := value.(type) {
+		case map[string]any:
+			for key, item := range typed {
+				switch strings.ToLower(key) {
+				case "storefront", "storefrontid", "storefront_id":
+					if text, ok := item.(string); ok && text != "" {
+						storefront = normalizeAppleMusicStorefront(text)
+					}
+				case "subscription_active", "subscriptionactive":
+					if flag, ok := item.(bool); ok {
+						subscriptionActive = flag
+						known = true
+					}
+				case "issubscribed", "is_subscribed":
+					if flag, ok := item.(bool); ok {
+						subscriptionActive = flag
+						known = true
+					}
+				case "subscription":
+					if nested, ok := item.(map[string]any); ok {
+						for _, nestedKey := range []string{"active", "isActive", "is_active", "enabled"} {
+							if flag, ok := nested[nestedKey].(bool); ok {
+								subscriptionActive = flag
+								known = true
+							}
+						}
+						for _, nestedKey := range []string{"status", "state"} {
+							if text, ok := nested[nestedKey].(string); ok {
+								switch strings.ToLower(strings.TrimSpace(text)) {
+								case "active", "subscribed", "enabled", "ok":
+									subscriptionActive = true
+									known = true
+								case "inactive", "expired", "none", "disabled", "not_subscribed", "canceled", "cancelled":
+									subscriptionActive = false
+									known = true
+								}
+							}
+						}
+					}
+				}
+				walk(item)
+			}
+		case []any:
+			for _, item := range typed {
+				walk(item)
+			}
+		}
+	}
+	walk(decoded)
+	if !known {
+		// A successful authenticated account response implies an active
+		// subscription unless the payload explicitly says otherwise.
+		subscriptionActive = true
+		known = true
+	}
+	return storefront, subscriptionActive, known
 }
 
 // appleMusicDeveloperToken scrapes the public web player token. It is a
@@ -650,26 +732,32 @@ func (a *App) appleMusicCookieStatusView(w http.ResponseWriter, r *http.Request)
 	} else if result.LoggedIn && result.Verified {
 		decision = a.recordAppleMusicCookieValid()
 	}
+	a.recordAppleMusicCookieStatusFromProbe(result)
 	wrapper := a.observeAppleMusicWrapper(r.Context())
 	health, _ := a.appleMusicHealthSnapshot()
+	storefront := result.Storefront
+	if storefront == "" {
+		storefront = a.appleMusicStorefront()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "saved": result.Saved, "logged_in": result.LoggedIn,
 		"expired": result.Expired, "verified": result.Verified,
 		"has_media_user_token": result.HasMediaToken,
 		"code":                 result.Code, "message": result.Message,
-		"storefront":         a.appleMusicStorefront(),
-		"gamdl_ready":        a.appleMusicGamdlReady(),
-		"health":             health.State,
-		"alert":              health.State.Invalid,
-		"alert_emitted":      decision.Alert != nil,
-		"wrapper_configured": wrapper.Configured,
-		"wrapper_healthy":    wrapper.Healthy,
-		"wrapper_account":    wrapper.AccountConfigured,
-		"wrapper_logged_in":  wrapper.LoggedIn,
-		"alac_ready":         wrapper.ALACReady,
-		"wrapper_code":       wrapper.Code,
-		"wrapper_message":    wrapper.Message,
-		"wrapper_health":     health.Wrapper,
+		"storefront":          storefront,
+		"subscription_active": result.SubscriptionActive,
+		"gamdl_ready":         a.appleMusicGamdlReady(),
+		"health":              health.State,
+		"alert":               health.State.Invalid,
+		"alert_emitted":       decision.Alert != nil,
+		"wrapper_configured":  wrapper.Configured,
+		"wrapper_healthy":     wrapper.Healthy,
+		"wrapper_account":     wrapper.AccountConfigured,
+		"wrapper_logged_in":   wrapper.LoggedIn,
+		"alac_ready":          wrapper.ALACReady,
+		"wrapper_code":        wrapper.Code,
+		"wrapper_message":     wrapper.Message,
+		"wrapper_health":      health.Wrapper,
 	})
 }
 

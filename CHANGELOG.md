@@ -1,3 +1,10 @@
+MusicOps 1.1.4
+
+- **Apple Music wrapper 内置运行时与 APK 管理**：主 Docker 镜像与 Windows/macOS 桌面打包内置 `apple-music-wrapper` 二进制与 `apple-music-wrapperctl.sh` 控制脚本；Go 核心在未设置外部 `MUSICOPS_GAMDL_WRAPPER_URL` 时默认于回环 `127.0.0.1:18080` 拉起内置 wrapper（`MUSICOPS_WRAPPER_ENABLED=0` 可关闭），保留外部 wrapper/sidecar 兼容。缺少 Apple Music APK 时优雅降级为 `apk_ready=false`、`alac_ready=false`，不影响核心功能与 AAC 下载；新增管理员接口 `POST /api/applemusic/wrapper/apk`（multipart 上传，校验 `.apk` 后缀、非空与体积上限，存入受控数据目录并触发内置 wrapper 初始化/重启）。
+- **登录状态机与 Cookie 刷新 API**：新增 `GET /api/applemusic/wrapper/status`、`POST /api/applemusic/wrapper/login/start|select-phone|verify|cancel`（与现有管理 API 相同的管理员鉴权），状态枚举 `idle/starting/awaiting_phone_selection/awaiting_sms_code/awaiting_code/authenticated/failed`，默认 TTL 10 分钟，密码与 2FA 验证码仅内存态、注销/过期/完成即清零且日志与响应脱敏；短信 2FA 单手机号直接进入 `awaiting_sms_code`，多手机号返回 `phone_options` 与 `awaiting_phone_selection`，支持并发取消。新增 `POST /api/applemusic/cookies/refresh` 支持 JSON 导出与 Netscape `cookies.txt`（`format=auto`），校验后安全写入 Vault 与配置 Cookie 路径（`0600`），立即探测有效性、区服与订阅状态并在有效时恢复告警冷却。
+- **告警事件与文档**：wrapper 登录失效新增明确事件类型 `streaming.applemusic.wrapper_auth_invalid`（与 Cookie 失效 `streaming.applemusic.cookie_invalid` 一并供 tgbot 识别与一键刷新），恢复仍为 `wrapper_recovered` / `cookie_recovered`；更新中文 README、Docker 部署、用户操作说明、发布说明与 wrapper 文档。
+- **回归与验证**：新增登录状态机（单号/多号短信 2FA、超时清理、并发取消、日志脱敏、密码不落盘）、Cookie 刷新（JSON/Netscape、`0600`、告警恢复、错误校验）、APK 上传（后缀/空文件/超大/路径/权限）、状态接口鉴权与字段、内置回环监听校验与降级测试；`go vet ./...`、`go test ./...`、`go test -race ./...` 通过；版本升至 `1.1.4`。
+
 MusicOps 1.1.3
 
 - **下载控制删除竞态修复**：修复 `POST /v1/jobs/{id}/download/control` 的 `delete` 与下载执行器加种/取消并发时重复调用 qBittorrent 删除接口（CI `race` job 中删除计数为 2）的问题；控制端删除与执行器 `ensureTorrent` 加种/启动决策改为共用同一任务级互斥锁，删除要么命中执行器已添加的种子，要么执行器在加种前观察到取消，并移除执行器取消路径中的二次清理删除，只由控制端或 `cancelDownload` 执行一次删除。

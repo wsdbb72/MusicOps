@@ -83,6 +83,7 @@ Name: "{app}\profile"; Flags: uninsneveruninstall
 Source: "stop-musicops-helpers.ps1"; DestDir: "{tmp}"; Flags: dontcopy
 Source: "{#BundleDir}\MusicOps.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BundleDir}\musicops-core.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BundleDir}\apple-music-wrapper.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#BundleDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#BundleDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BundleDir}\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion

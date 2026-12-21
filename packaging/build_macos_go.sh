@@ -109,6 +109,7 @@ for attempt in 1 2 3; do
   sleep $((attempt * 5))
 done
 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o "$CORE" ./cmd/musicops
+CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o "$APP/Contents/MacOS/apple-music-wrapper" ./cmd/apple-music-wrapper
 # Wails v2 only compiles the real desktop shell with the production tag;
 # without it the binary embeds a stub that fails at launch ("Wails
 # applications will not build without the correct build tags", as shipped
@@ -122,9 +123,10 @@ CGO_ENABLED=1 CGO_LDFLAGS="-framework UniformTypeIdentifiers" go build -tags des
 # Regression guard for the 0.4.33 break: the stub string must not be present.
 if grep -q 'will not build without the correct build tags' "$DESKTOP"; then die "desktop shell was built without the Wails production tag"; fi
 cd "$ROOT"
-[ -x "$CORE" ] && [ -x "$DESKTOP" ] || die "packaged executables missing or not executable"
+[ -x "$CORE" ] && [ -x "$DESKTOP" ] && [ -x "$APP/Contents/MacOS/apple-music-wrapper" ] || die "packaged executables missing or not executable"
 /usr/bin/lipo "$CORE" -verify_arch "$LIPO_ARCH"
 /usr/bin/lipo "$DESKTOP" -verify_arch "$LIPO_ARCH"
+/usr/bin/lipo "$APP/Contents/MacOS/apple-music-wrapper" -verify_arch "$LIPO_ARCH"
 # Both binaries report their version by executing them (this runs on the
 # macOS runner, where darwin/arm64 binaries execute natively).
 CORE_VERSION="$(python3 -c 'import json,subprocess,sys; print(json.loads(subprocess.check_output([sys.argv[1], "version"], text=True))["version"])' "$CORE")"

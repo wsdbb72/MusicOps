@@ -21,8 +21,11 @@ type WrapperStatus struct {
 	Configured        bool   `json:"configured"`
 	Healthy           bool   `json:"healthy"`
 	AccountConfigured bool   `json:"account_configured,omitempty"`
+	APKReady          bool   `json:"apk_ready"`
 	LoggedIn          bool   `json:"logged_in,omitempty"`
 	ALACReady         bool   `json:"alac_ready"`
+	AccountMasked     string `json:"account_masked,omitempty"`
+	APKMissing        bool   `json:"-"`
 	Code              string `json:"code,omitempty"`
 	Message           string `json:"message,omitempty"`
 }
@@ -116,11 +119,16 @@ func ProbeWrapper(ctx context.Context, baseURL string, client *http.Client) (Wra
 	}
 	status := WrapperStatus{Configured: true}
 	var health struct {
-		OK                bool `json:"ok"`
-		Configured        bool `json:"configured"`
-		AccountConfigured bool `json:"account_configured"`
-		DecryptConfigured bool `json:"decrypt_configured"`
-		ALACReady         bool `json:"alac_ready"`
+		OK                bool   `json:"ok"`
+		Configured        bool   `json:"configured"`
+		AccountConfigured bool   `json:"account_configured"`
+		DecryptConfigured bool   `json:"decrypt_configured"`
+		APKReady          bool   `json:"apk_ready"`
+		LoggedIn          bool   `json:"logged_in"`
+		ALACReady         bool   `json:"alac_ready"`
+		AccountMasked     string `json:"account_masked"`
+		Code              string `json:"code"`
+		Message           string `json:"message"`
 	}
 	if err := wrapperGetJSON(ctx, client, baseURL+"/healthz", &health); err != nil {
 		status.Code = "APPLEMUSIC_WRAPPER_UNAVAILABLE"
@@ -134,10 +142,22 @@ func ProbeWrapper(ctx context.Context, baseURL string, client *http.Client) (Wra
 	}
 	status.Healthy = true
 	status.AccountConfigured = health.AccountConfigured
+	status.APKReady = health.APKReady
+	status.APKMissing = health.Code == "APPLEMUSIC_WRAPPER_APK_MISSING"
+	status.LoggedIn = health.LoggedIn
 	status.ALACReady = health.ALACReady
+	status.AccountMasked = health.AccountMasked
 	status.Code = "APPLEMUSIC_WRAPPER_HEALTHY"
+	if health.Code != "" && health.Code != "WRAPPER_READY" {
+		status.Code = health.Code
+	}
+	if health.Message != "" {
+		status.Message = health.Message
+	}
 	if !health.AccountConfigured {
-		status.Message = "wrapper 已运行，但未配置账号接口；ALAC 解密未就绪"
+		if status.Message == "" {
+			status.Message = "wrapper 已运行，但未配置账号接口；ALAC 解密未就绪"
+		}
 		return status, nil
 	}
 	var account struct {
@@ -158,7 +178,9 @@ func ProbeWrapper(ctx context.Context, baseURL string, client *http.Client) (Wra
 	if account.Code != "" {
 		status.Code = account.Code
 	}
-	status.Message = account.Message
+	if account.Message != "" || status.Message == "" {
+		status.Message = account.Message
+	}
 	if !status.LoggedIn {
 		status.ALACReady = false
 	}

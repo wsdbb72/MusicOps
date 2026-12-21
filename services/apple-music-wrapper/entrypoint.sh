@@ -10,7 +10,7 @@ if [ ! -x /opt/musicops/apple-music-wrapper ]; then
 fi
 
 if [ -z "${MUSICOPS_WRAPPER_LISTEN:-}" ]; then
-  export MUSICOPS_WRAPPER_LISTEN=0.0.0.0:8090
+  export MUSICOPS_WRAPPER_LISTEN=0.0.0.0:18080
 fi
 
 # Refuse to start on a public bind address configured by mistake.

@@ -58,7 +58,7 @@ func TestHealthStateWrapperAlertsOnceAndRecovers(t *testing.T) {
 	start := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
 	state := HealthState{}
 	first := state.ObserveWrapper(false, CodeWrapperAuthFailed, "HTTP 401", start, 6*time.Hour)
-	if first.Alert == nil || first.Alert.Name != EventWrapperUnavailable || first.Alert.Code != CodeWrapperAuthFailed {
+	if first.Alert == nil || first.Alert.Name != EventWrapperAuthInvalid || first.Alert.Code != CodeWrapperAuthFailed {
 		t.Fatalf("wrapper alert=%+v", first.Alert)
 	}
 	if first.Alert.Source != "applemusic-wrapper" || first.Alert.Level != "error" {

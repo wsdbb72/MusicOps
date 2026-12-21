@@ -342,7 +342,7 @@ func TestAppleMusicWrapperStatusFieldsAlertsAndRecovers(t *testing.T) {
 		t.Fatalf("wrapper alert events=%v", events)
 	}
 	first := events["events"].([]any)[0].(map[string]any)
-	if first["name"] != gamdl.EventWrapperUnavailable || first["code"] != gamdl.CodeWrapperAuthFailed {
+	if first["name"] != gamdl.EventWrapperAuthInvalid || first["code"] != gamdl.CodeWrapperAuthFailed {
 		t.Fatalf("wrapper alert=%v", first)
 	}
 	// Cooldown suppresses duplicate alerts.

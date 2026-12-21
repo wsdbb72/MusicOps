@@ -220,6 +220,20 @@ type App struct {
 	// startup. It is set once, before the scheduler serves, and reported by
 	// GET /v1/migration. An empty value means nothing failed.
 	migrationFailure string
+	// Apple Music wrapper runtime and admin login state. The wrapper process
+	// is loopback-only; login passwords and 2FA codes only live in memory.
+	appleMusicWrapperMu          sync.Mutex
+	appleMusicWrapperProc        *appleMusicWrapperProcess
+	appleMusicWrapperBase        string
+	appleMusicWrapperLastAttempt time.Time
+	appleMusicWrapperLastErr     string
+	appleMusicLoginMu            sync.Mutex
+	appleMusicLoginSessions      map[string]*appleMusicLoginSession
+	appleMusicLoginLatest        string
+	appleMusicLoginTTLOverride   time.Duration
+	appleMusicAccountMaskedValue string
+	appleMusicCookieStatusMu     sync.RWMutex
+	appleMusicCookieStatus       *appleMusicCookieStatusCache
 }
 
 // Open creates the native store and starts the scheduler. Torrent bytes are
@@ -410,6 +424,9 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 	// or leaks a child process started during shutdown.
 	app.engineStopCh = make(chan struct{})
 	app.startBackground("auto-start-solver", func() { app.autoStartSolver() })
+	if app.appleMusicWrapperBuiltinEnabled() && app.appleMusicWrapperBinary() != "" {
+		app.startBackground("apple-music-wrapper", func() { _ = app.ensureAppleMusicWrapperBaseURL() })
+	}
 	// MusicOps is a Roon extension: with a stored token it rejoins on its own,
 	// which is also what keeps it visible in Roon's Extensions list.
 	app.startRoonSupervisor()
@@ -549,6 +566,7 @@ func (a *App) Close() error {
 	// dead engine while its task was still writing durable progress.
 	a.stopManagedSolver()
 	a.stopEngines()
+	a.stopAppleMusicWrapper()
 	a.closeRoon()
 	if !runnerStopped || backgroundTimedOut {
 		// A timed-out executor or background task still owns the Pebble store.

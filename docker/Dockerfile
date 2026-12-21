@@ -99,9 +99,10 @@ COPY --from=build /engines/licenses /opt/musicops/licenses
 COPY LICENSE /opt/musicops/LICENSE
 COPY packaging/THIRD-PARTY-NOTICES.md /opt/musicops/THIRD-PARTY-NOTICES.md
 COPY docker/entrypoint.sh /opt/musicops/entrypoint.sh
-RUN chmod 0755 /opt/musicops/entrypoint.sh /opt/musicops/musicops /opt/musicops/releasegate /opt/musicops/docker-smoke /opt/musicops/apple-music-wrapper \
+COPY docker/apple-music-wrapperctl.sh /opt/musicops/apple-music-wrapperctl.sh
+RUN chmod 0755 /opt/musicops/entrypoint.sh /opt/musicops/apple-music-wrapperctl.sh /opt/musicops/musicops /opt/musicops/releasegate /opt/musicops/docker-smoke /opt/musicops/apple-music-wrapper \
  && useradd --create-home --uid 1000 musicops \
- && mkdir -p /config /media/music /media/MusicOps \
+ && mkdir -p /config /media/music /media/MusicOps /config/profile/state/native/applemusic-wrapper \
  && chown -R 1000:1000 /config /media /opt/musicops
 # PATH carries /opt/musicops so the HEALTHCHECK below resolves the
 # `musicops` binary without the entrypoint, and /opt/musicops/tools so
@@ -109,6 +110,8 @@ RUN chmod 0755 /opt/musicops/entrypoint.sh /opt/musicops/musicops /opt/musicops/
 ENV MUSICOPS_VAULT_KEY_FILE=/config/keys/vault.key \
     HOME=/config/home \
     XDG_DATA_HOME=/config/home/.local/share \
+    MUSICOPS_WRAPPER_APK_PATH=/config/profile/state/native/applemusic-wrapper/apple-music.apk \
+    MUSICOPS_WRAPPER_LISTEN=127.0.0.1:18080 \
     PATH="/opt/musicops:/opt/musicops/tools:${PATH}"
 USER 1000:1000
 WORKDIR /config

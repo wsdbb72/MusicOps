@@ -21,11 +21,13 @@ import (
 )
 
 const (
-	// DefaultListen is loopback-only. Container images override it with
-	// 0.0.0.0 inside the container network; compose never publishes it.
-	DefaultListen = "127.0.0.1:8090"
+	// DefaultListen is loopback-only on the managed built-in port. Container
+	// sidecar images override it with 0.0.0.0 inside the private container
+	// network; compose never publishes it.
+	DefaultListen = "127.0.0.1:18080"
 	ServiceName   = "apple-music-wrapper"
 	maxBodyBytes  = 32 << 20
+	maxLoginBody  = 64 << 10
 )
 
 // Config is the wrapper runtime configuration. Secrets come from the
@@ -35,6 +37,9 @@ type Config struct {
 	AccountURL   string
 	AccountToken string
 	DecryptURL   string
+	APKPath      string
+	LoginPhones  []string
+	LoginTTL     time.Duration
 }
 
 // ConfigFromEnv reads MUSICOPS_WRAPPER_* variables and validates every URL
@@ -48,6 +53,20 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		AccountURL:   strings.TrimSpace(getenv("MUSICOPS_WRAPPER_ACCOUNT_URL")),
 		AccountToken: strings.TrimSpace(getenv("MUSICOPS_WRAPPER_ACCOUNT_TOKEN")),
 		DecryptURL:   strings.TrimSpace(getenv("MUSICOPS_WRAPPER_DECRYPT_URL")),
+		APKPath:      strings.TrimSpace(getenv("MUSICOPS_WRAPPER_APK_PATH")),
+		LoginTTL:     DefaultLoginTTL,
+	}
+	if raw := strings.TrimSpace(getenv("MUSICOPS_WRAPPER_LOGIN_PHONES")); raw != "" {
+		for _, phone := range strings.Split(raw, ",") {
+			if phone = strings.TrimSpace(phone); phone != "" {
+				cfg.LoginPhones = append(cfg.LoginPhones, phone)
+			}
+		}
+	}
+	if raw := strings.TrimSpace(getenv("MUSICOPS_WRAPPER_LOGIN_TTL")); raw != "" {
+		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
+			cfg.LoginTTL = parsed
+		}
 	}
 	if cfg.Listen == "" {
 		cfg.Listen = DefaultListen
@@ -126,8 +145,10 @@ type Status struct {
 	Configured        bool   `json:"configured"`
 	AccountConfigured bool   `json:"account_configured,omitempty"`
 	DecryptConfigured bool   `json:"decrypt_configured,omitempty"`
+	APKReady          bool   `json:"apk_ready"`
 	LoggedIn          bool   `json:"logged_in,omitempty"`
 	ALACReady         bool   `json:"alac_ready"`
+	AccountMasked     string `json:"account_masked,omitempty"`
 	Code              string `json:"code,omitempty"`
 	Message           string `json:"message,omitempty"`
 }
@@ -137,6 +158,7 @@ type Server struct {
 	cfg    Config
 	client *http.Client
 	logger *log.Logger
+	login  *LoginManager
 }
 
 // New builds a server. A nil client uses a bounded default timeout; a nil
@@ -148,7 +170,8 @@ func New(cfg Config, client *http.Client, logger *log.Logger) *Server {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
-	return &Server{cfg: cfg, client: client, logger: logger}
+	login := NewLoginManager(cfg.LoginTTL, cfg.LoginPhones)
+	return &Server{cfg: cfg, client: client, logger: logger, login: login}
 }
 
 // Handler returns the complete wrapper HTTP surface.
@@ -157,19 +180,62 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/healthz", s.health)
 	mux.HandleFunc("/v1/account", s.account)
 	mux.HandleFunc("/v1/decrypt", s.decrypt)
+	mux.HandleFunc("/v1/login/start", s.loginStart)
+	mux.HandleFunc("/v1/login/select-phone", s.loginSelectPhone)
+	mux.HandleFunc("/v1/login/verify", s.loginVerify)
+	mux.HandleFunc("/v1/login/cancel", s.loginCancel)
+	mux.HandleFunc("/v1/login/status", s.loginStatus)
 	return s.logRequests(mux)
 }
 
+func (s *Server) apkReady() bool {
+	path := strings.TrimSpace(s.cfg.APKPath)
+	if path == "" {
+		return false
+	}
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+func (s *Server) loggedIn() bool {
+	if s.login != nil && s.login.LoggedIn() {
+		return true
+	}
+	return false
+}
+
+func (s *Server) accountMasked() string {
+	if s.login != nil {
+		if masked := s.login.AccountMasked(); masked != "" {
+			return masked
+		}
+	}
+	return ""
+}
+
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
+	apkReady := s.apkReady()
+	configured := s.cfg.AccountURL != "" || s.cfg.DecryptURL != "" || strings.TrimSpace(s.cfg.APKPath) != ""
+	loggedIn := s.loggedIn()
+	alacReady := apkReady && (s.cfg.AccountURL != "" || loggedIn)
+	code := "WRAPPER_READY"
+	message := "Apple Music wrapper 正在运行"
+	if !apkReady {
+		code = "APPLEMUSIC_WRAPPER_APK_MISSING"
+		message = "wrapper 已运行，但尚未上传 Apple Music APK；ALAC 解密未就绪"
+	}
 	writeJSON(w, http.StatusOK, Status{
 		OK:                true,
 		Service:           ServiceName,
-		Configured:        s.cfg.AccountURL != "" || s.cfg.DecryptURL != "",
+		Configured:        configured,
 		AccountConfigured: s.cfg.AccountURL != "",
 		DecryptConfigured: s.cfg.DecryptURL != "",
-		ALACReady:         s.cfg.AccountURL != "",
-		Code:              "WRAPPER_READY",
-		Message:           "Apple Music wrapper 正在运行",
+		APKReady:          apkReady,
+		LoggedIn:          loggedIn,
+		ALACReady:         alacReady,
+		AccountMasked:     s.accountMasked(),
+		Code:              code,
+		Message:           message,
 	})
 }
 
@@ -205,14 +271,18 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 	}
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
-	status := Status{Service: ServiceName, Configured: true, AccountConfigured: true}
+	status := Status{Service: ServiceName, Configured: true, AccountConfigured: true, APKReady: s.apkReady(), AccountMasked: s.accountMasked()}
 	switch {
 	case response.StatusCode >= 200 && response.StatusCode < 300:
 		status.OK = true
 		status.LoggedIn = true
-		status.ALACReady = true
+		status.ALACReady = status.APKReady
 		status.Code = "WRAPPER_ACCOUNT_VALID"
-		status.Message = "wrapper 账号有效，ALAC/Hi-Res 解密就绪"
+		if status.ALACReady {
+			status.Message = "wrapper 账号有效，ALAC/Hi-Res 解密就绪"
+		} else {
+			status.Message = "wrapper 账号有效，但缺少 Apple Music APK；ALAC 解密未就绪"
+		}
 		writeJSON(w, http.StatusOK, status)
 	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
 		status.Code = "APPLEMUSIC_WRAPPER_AUTH_FAILED"
@@ -269,6 +339,155 @@ func (s *Server) decrypt(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, io.LimitReader(response.Body, maxBodyBytes))
 }
 
+func (s *Server) loginStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, Status{OK: false, Code: "METHOD_NOT_ALLOWED"})
+		return
+	}
+	var body struct {
+		Email     string `json:"email"`
+		Password  string `json:"password"`
+		PreferSMS bool   `json:"prefer_sms"`
+	}
+	if err := decodeLoginBody(w, r, &body); err != nil {
+		s.writeLoginError(w, err)
+		return
+	}
+	session, err := s.login.Start(body.Email, body.Password, body.PreferSMS)
+	if err != nil {
+		s.writeLoginError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, session)
+}
+
+func (s *Server) loginSelectPhone(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, Status{OK: false, Code: "METHOD_NOT_ALLOWED"})
+		return
+	}
+	var body struct {
+		SessionID string `json:"session_id"`
+		PhoneID   string `json:"phone_id"`
+	}
+	if err := decodeLoginBody(w, r, &body); err != nil {
+		s.writeLoginError(w, err)
+		return
+	}
+	session, err := s.login.SelectPhone(body.SessionID, body.PhoneID)
+	if err != nil {
+		s.writeLoginError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, session)
+}
+
+func (s *Server) loginVerify(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, Status{OK: false, Code: "METHOD_NOT_ALLOWED"})
+		return
+	}
+	var body struct {
+		SessionID string `json:"session_id"`
+		Code      string `json:"code"`
+	}
+	if err := decodeLoginBody(w, r, &body); err != nil {
+		s.writeLoginError(w, err)
+		return
+	}
+	session, err := s.login.Verify(body.SessionID, body.Code)
+	if err != nil {
+		s.writeLoginError(w, err)
+		return
+	}
+	status := Status{
+		OK:         true,
+		Service:    ServiceName,
+		Configured: s.cfg.AccountURL != "" || s.cfg.DecryptURL != "" || strings.TrimSpace(s.cfg.APKPath) != "",
+		APKReady:   s.apkReady(),
+		LoggedIn:   true,
+		ALACReady:  s.apkReady(),
+		Code:       "WRAPPER_ACCOUNT_VALID",
+		Message:    session.Message,
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session_id":    session.SessionID,
+		"state":         session.State,
+		"message":       session.Message,
+		"phone_options": session.PhoneOptions,
+		"expires_at":    session.ExpiresAt,
+		"healthy":       true,
+		"alac_ready":    status.ALACReady,
+		"logged_in":     true,
+		"apk_ready":     status.APKReady,
+	})
+}
+
+func (s *Server) loginCancel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, Status{OK: false, Code: "METHOD_NOT_ALLOWED"})
+		return
+	}
+	var body struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := decodeLoginBody(w, r, &body); err != nil {
+		s.writeLoginError(w, err)
+		return
+	}
+	_ = s.login.Cancel(body.SessionID)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) loginStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeJSON(w, http.StatusMethodNotAllowed, Status{OK: false, Code: "METHOD_NOT_ALLOWED"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.login.Status(r.URL.Query().Get("session_id")))
+}
+
+func decodeLoginBody(w http.ResponseWriter, r *http.Request, target any) error {
+	defer r.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxLoginBody+1))
+	if err != nil {
+		return &LoginError{Code: LoginStatusInvalidRequest, Message: "请求读取失败", Status: 400}
+	}
+	if len(body) > maxLoginBody {
+		return &LoginError{Code: LoginStatusInvalidRequest, Message: "请求体过大", Status: 413}
+	}
+	if err := json.Unmarshal(body, target); err != nil {
+		return &LoginError{Code: LoginStatusInvalidRequest, Message: "请求 JSON 无效", Status: 400}
+	}
+	return nil
+}
+
+func (s *Server) writeLoginError(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	code := LoginStatusInvalidRequest
+	message := "请求无效"
+	var loginErr *LoginError
+	if errors.As(err, &loginErr) {
+		if loginErr.Status > 0 {
+			status = loginErr.Status
+		}
+		if loginErr.Code != "" {
+			code = loginErr.Code
+		}
+		if loginErr.Message != "" {
+			message = loginErr.Message
+		}
+	} else if err != nil {
+		message = "登录请求失败"
+	}
+	writeJSON(w, status, map[string]any{"ok": false, "code": code, "message": message, "error": message})
+}
+
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
@@ -289,7 +508,7 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
-func writeJSON(w http.ResponseWriter, status int, body Status) {
+func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Optional Apple Music wrapper sidecar image. The service is a static Go
 # binary (no Python runtime, no secrets baked into the image). It listens only
-# on the container network; never publish port 8090 to the host or internet.
+# on the container network; never publish port 18080 to the host or internet.
 ARG VERSION=0.0.0-dev
 ARG REVISION=unknown
 
@@ -30,11 +30,11 @@ COPY services/apple-music-wrapper/entrypoint.sh /opt/musicops/entrypoint.sh
 RUN chmod 0755 /opt/musicops/apple-music-wrapper /opt/musicops/entrypoint.sh
 # 0.0.0.0 is safe only because compose exposes the service on the private
 # Docker network without a published host port.
-ENV MUSICOPS_WRAPPER_LISTEN=0.0.0.0:8090 \
+ENV MUSICOPS_WRAPPER_LISTEN=0.0.0.0:18080 \
     HOME=/home/wrapper
 USER 10001:10001
 WORKDIR /home/wrapper
-EXPOSE 8090
+EXPOSE 18080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["/opt/musicops/apple-music-wrapper", "--healthcheck"]
 ENTRYPOINT ["/opt/musicops/entrypoint.sh"]

@@ -2,14 +2,14 @@
   <img src="docs/images/icon.png" width="112" alt="MusicOps 图标">
   <h1>MusicOps</h1>
   <p><strong>把歌单变成自己的无损音乐库，并让它始终井然有序。</strong></p>
-  <p>Qobuz 无损优先 · 歌单与歌手订阅 · 四站 PT 令牌账本 · 刮削歌词封面 · 音质升级 · 去重合并 · Roon / Plex / Navidrome</p>
+  <p>Qobuz 无损优先 · 歌单与歌手订阅 · 四站 PT 令牌账本 · 刮削歌词封面 · 双语歌词与 AI 翻译 · 音质升级 · 去重合并 · Roon / Plex / Navidrome</p>
   <p>
     <a href="https://github.com/wsdbb72/MusicOps/releases/latest"><img src="https://img.shields.io/github/v/release/wsdbb72/MusicOps?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&amp;color=1f2de6" alt="最新版本"></a>
     <a href="https://github.com/wsdbb72/MusicOps/actions/workflows/native-core.yml"><img src="https://img.shields.io/github/actions/workflow/status/wsdbb72/MusicOps/native-core.yml?label=%E6%A0%B8%E5%BF%83%E6%B5%8B%E8%AF%95" alt="核心测试"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0d7a5f" alt="MIT 许可证"></a>
     <img src="https://img.shields.io/badge/Go-1.26%2B-00ADD8" alt="Go 1.26+">
     <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4" alt="Windows 10 / 11">
-    <img src="https://img.shields.io/badge/macOS-15%2B%20arm64%20%2F%20amd64-333333" alt="macOS 15+ arm64 / amd64">
+    <img src="https://img.shields.io/badge/macOS-15%2B%20Apple%20Silicon%20arm64-333333" alt="macOS 15+ Apple Silicon arm64">
     <a href="https://hub.docker.com/r/wsdbb72/muiscops"><img src="https://img.shields.io/docker/pulls/wsdbb72/muiscops?label=Docker" alt="Docker"></a>
   </p>
   <p>
@@ -18,6 +18,7 @@
     <a href="#安装与部署">安装部署</a> ·
     <a href="#首次配置指南">配置指南</a> ·
     <a href="docs/用户操作说明.md">操作手册</a> ·
+    <a href="docs/Docker部署.md">Docker 部署</a> ·
     <a href="docs/媒体资料与整理接口.md">媒体资料接口</a> ·
     <a href="docs/运维与恢复说明.md">运维与恢复</a> ·
     <a href="docs/发布说明.md">更新记录</a>
@@ -34,7 +35,7 @@
 
 自建音乐库最耗时的事情，从来不是“存几首歌”，而是**持续把多个平台的歌单和歌手更新，以可验证的无损品质稳定入库，并长期维持整洁的元数据、歌词、封面与音质**。
 
-MusicOps 是一个纯 Go 单核心（零 Python 运行时依赖）的自托管音乐库自动化管家，桌面端（Windows / macOS Apple Silicon 与 Intel）与服务端（Linux amd64 Docker）共用同一套原生 WebUI、Pebble 原子状态机与 Vault 加密凭据库。
+MusicOps 是一个纯 Go 单核心（零 Python 运行时依赖）的自托管音乐库自动化管家，桌面端（Windows 10/11 x64 与 macOS 15+ Apple Silicon arm64）与服务端（Linux amd64 Docker）共用同一套原生 WebUI、Pebble 原子状态机与 Vault 加密凭据库。
 
 ---
 
@@ -65,12 +66,12 @@ MusicOps 是一个纯 Go 单核心（零 Python 运行时依赖）的自托管�
 | 模块 | 能力说明 |
 | :--- | :--- |
 | **Qobuz 直连无损下载** | 纯 Go 实现，支持浏览器 `user_auth_token`（推荐）与账号密码配置；单曲入库与整专逐轨补全均享有最高优先级；音质升级自动读取本地 FLAC 真实位深，避免同规格重复替换。 |
-| **多平台歌单与歌手订阅** | 支持网易云、QQ 音乐、酷狗、酷我、汽水、咪咕、Apple Music、Spotify、YouTube 公开歌单及 `.m3u` / `.csv` / `.json` / `.xlsx` 导入；**所有已接入平台的公开歌单均支持周期自动订阅与增量入库（不止网易云）**，同时支持网易云歌手订阅。 |
+| **多平台歌单与歌手订阅** | 支持网易云、QQ 音乐、酷狗、酷我、汽水、咪咕、Apple Music、Spotify、YouTube 公开歌单及 `.m3u` / `.csv` / `.json` / `.xlsx` 导入；**所有已接入平台的公开歌单均支持周期自动订阅、刷新与增量入库**，同时支持网易云歌手订阅与无需 Apple 凭据的 Apple Music 美区/日区 Top Albums 每周/每月排行榜自动订阅。 |
 | **AI 自动核对与安全队列** | 后台持续自动核对候选与历史证据，支持单条与跨页批量「AI 核对」；所有队列阶段通过 Pebble 原子条件批写推进，限流与短暂故障按 10/30/60 分钟有界退避重试，永不伪造成功。 |
-| **整库刮削与歌词封面** | MusicBrainz 识别发行身份 + Discogs 补充候选；按 LrcApi 契约抓取歌词与封面，歌词同步写入音频 `LYRICS` 标签及同名 `.lrc` 侧车文件（完美兼容 Roon / Plex / Navidrome）；后台扫描按目录签名与边车增量复用并在 Linux 上降低线程 I/O 优先级。 |
+| **整库刮削与双语歌词** | MusicBrainz 识别发行身份 + Discogs 补充候选；补写原始日期、厂牌、目录号、条码、ISRC、演职员、MOOD、次级流派与 MBID，专辑/歌手简介经 AI 译为简体中文；抓取歌词并与原文逐行配对生成 AI 双语歌词（保留时间轴），所有写出歌词末尾统一追加 `来自:MusicOps` 署名，同步写入音频 `LYRICS` 标签及同名 `.lrc` 侧车文件；后台扫描按目录签名与边车增量复用并在 Linux 上降低线程 I/O 优先级。 |
 | **可恢复标签批量写回** | 提供预览、批量执行、账本查询与撤销接口（`/v1/library/tag-writeback/*`），每条变更经旧编码乱码还原与原文引文/版本关键词校验，写入前落 `Before/After` 快照，支持启动中断恢复、外部修改冲突保护与扫描缓存同步失效。 |
 | **媒体资料与整理引擎** | 内置 MusicBrainz、LRCLIB、Cover Art Archive、Fanart.tv、TheAudioDB、Wikidata、Wikipedia、Commons 与 AcoustID 检索（统一限流、来源冷却、磁盘缓存与出站代理）；支持艺人资料/头像、封面校验与内容寻址缓存、歌词、音频标签/容器解析、响度/峰值/波形分析与 ReplayGain 建议、Chromaprint 指纹、整理分组预览、标签差异预览与字段多层解析；提供声学向量/标签相似检索与每日混合推荐、名称近似与错字修正、离线内容指纹、元数据规范化与歌曲版本冲突判定，以及 Last.fm / ListenBrainz 听歌记录提交。 |
-| **去重合并与音质升级** | 基于真实音频解码与声学指纹区分不同发行、母带与声道；旧副本移入可恢复隔离区，自动保护做种中文件；自动扫描有损与低规格文件并发起无损/Hi-Res 升级。 |
+| **去重合并与音质升级** | 基于真实音频解码与声学指纹区分不同发行、母带与声道；旧副本移入可恢复隔离区，自动保护做种中文件；流媒体选源严格遵循 Hi-Res > 无损 > 有损优先回退，自动扫描有损、低规格与 16-bit FLAC 并发起无损/Hi-Res 升级；标题与专辑版本限定词（Live、Remix、语言版本等）参与冲突拦截。 |
 | **SSD 暂存配额保护** | 默认限制音频暂存目录最多 **8 GiB**，并要求目标磁盘至少保留 **2 GiB** 可用空间；音频校验入库后自动回收对应临时副本，避免缓存写满磁盘。 |
 | **桌面原生体验与 Roon 控制** | Windows 版支持高 DPI 无漂移 9 帧 DIB 窗口/任务栏图标及原生右下角系统托盘（单击/双击唤起置顶、右键快捷菜单）；内置 Roon 扩展支持播放区查看、切歌与音量控制。 |
 
@@ -85,8 +86,8 @@ MusicOps 是一个纯 Go 单核心（零 Python 运行时依赖）的自托管�
 
 安装包内置 `ffmpeg`、`FlareSolverr` 与 `go-music-dl`，开箱即用；启动后常驻右下角状态栏托盘，支持一键唤起与官方校验和自动更新。
 
-### macOS 15+（Apple Silicon arm64 / Intel amd64）
-从 [Releases](https://github.com/wsdbb72/MusicOps/releases/latest) 下载 `.pkg` 安装包、`.dmg` 镜像或 `.zip` 应用包。首次打开若被 Gatekeeper 提示，请在「系统设置 → 隐私与安全性」中点击允许。
+### macOS 15+（Apple Silicon arm64）
+从 [Releases](https://github.com/wsdbb72/MusicOps/releases/latest) 下载 `.pkg` 安装包、`.dmg` 镜像或 `.zip` 应用包。自 0.4.3 起仅构建 arm64，历史 Intel 附件保留在旧版本 Release 中。首次打开若被 Gatekeeper 提示，请在「系统设置 → 隐私与安全性」中点击允许。
 
 ### Linux / 服务器（Docker amd64）
 
@@ -112,8 +113,18 @@ docker run -d --name musicops -p 8080:8080 \
    - 粘贴到 MusicOps 设置页「Qobuz 直连下载」卡片中，勾选启用，点击 **「测试连接」** 验证无损流权限后保存。
 3. **配置网易云 Cookie**：粘贴 Cookie-Editor 导出的 `music.163.com` JSON，用于读取完整网易云歌单/歌手及无损兜底。
 4. **（桌面端按需）配置四站 PT 与 qBittorrent**：在站点页导入各站 Cookie 并测试登录；填写 qBittorrent 地址、分类与标签；需要令牌下载时在「下载默认」设置每批 FL 令牌预算。
-5. **配置 LrcApi / Discogs / Roon / 出站代理**：按需在设置页填入并测试连接；配置出站代理（如 `192.168.31.11:7890`）后，所有外部请求自动走代理，本机回环地址始终直连。
-6. **Apple Music gamdl 高音质下载与真实 wrapper-v2**：在设置页「Apple Music gamdl（无损 / Hi-Res 优先）」卡片粘贴 Cookie-Editor 导出的 `music.apple.com` JSON 或 Netscape cookies.txt，并安装 `gamdl`（或设置 `MUSICOPS_GAMDL_BIN`）；也可用 `MUSICOPS_GAMDL_COOKIES_PATH` 指定 Cookie 文件、`MUSICOPS_APPLE_STOREFRONT` 指定地区（默认 `cn`）。保存/探测后自动启用，优先请求 ALAC 无损/Hi-Res 并输出 FLAC 走统一刮削、去序号命名与 `来自:MusicOps` 歌词署名；未配置时静默跳过。Linux amd64 Docker 镜像已直接打包真实 `glomatico/wrapper-v2 1.0.1`（`wrapperd`/`worker-launch`/`apple-music-worker`，固定提交，无独立容器），内置启动器在回环 `127.0.0.1:18080` 启动真实 wrapper（`MUSICOPS_WRAPPER_ENABLED=0` 可关闭，`MUSICOPS_GAMDL_WRAPPER_URL` 继续兼容外部或 `--profile apple-music-wrapper` 仅内网 sidecar）。商业 APK 不进入 Git/镜像：管理员通过 `POST /api/applemusic/wrapper/apk` 上传自有授权的 Apple Music 3.6.0-beta build 1109 x86_64 单 APK 或含 `base.apk` + `split_config.x86_64.apk` 的 APKM，校验 manifest、Apple 原生库哈希与 ELF 架构后暂存私有 rootfs 并自动热切换真实 wrapper-v2（安全关闭旧 stub、重启并复测健康），也可直接把 APK 放到持久化目录 `/config/profile/state/native/applemusic-wrapper/apple-music.apk` 后由核心自动探测热切换；缺少 APK 时如实返回 `apk_ready=false`、`alac_ready=false`、明确提示尚未上传 APK 及 `/am_auth` 操作指引，且绝不做模拟登录。新增管理员 API：`GET /api/applemusic/wrapper/status`、`POST /api/applemusic/wrapper/login/start`、`/select-phone`、`/verify`、`/cancel`（真实 `/session/login` 与 `/session/challenge` 二步 2FA，默认 10 分钟过期，不落盘密码与验证码、不明文日志），以及 `POST /api/applemusic/cookies/refresh` 支持 JSON 导出或 Netscape `cookies.txt` 原文安全写入 Vault 与 `0600` Cookie 文件并立即探测有效性、区服与订阅状态。Cookie 失效与 wrapper 登录失效分别发出 `streaming.applemusic.cookie_invalid`、`streaming.applemusic.wrapper_auth_invalid` 管理员事件（`GET /v1/events`，6 小时冷却，恢复发出 `cookie_recovered` / `wrapper_recovered`），供配套 tgbot 附带一键刷新按钮。美区/日区 Top Albums 每周/每月排行榜订阅仍无需任何 Apple 凭据；Apple Music 歌单官方接口可选在 Vault 保存 Developer Token（`vault://playlist/apple`，`Authorization: Bearer`）。
+5. **配置 LrcApi / Discogs / Roon / 出站代理**：按需在设置页填入并测试连接；配置出站代理（如局域网 `192.168.x.x:7890`）后，所有外部请求自动走代理，本机回环地址始终直连。
+6. **Apple Music 高音质下载与登录**：按下方「Apple Music 与内置真实 wrapper-v2」配置 `gamdl`、Cookie 或内置 wrapper 登录；未配置时静默跳过，不影响其他来源。
+7. **（可选）排行榜与管理员告警**：Apple Music 美区/日区 Top Albums 每周/每月排行榜订阅无需 Apple 凭据；配置 Telegram Bot 后可接收 Cookie 失效与登录失效提醒。
+
+### Apple Music 与内置真实 wrapper-v2
+
+- **gamdl 高音质下载**：在设置页「Apple Music gamdl（无损 / Hi-Res 优先）」卡片粘贴 Cookie-Editor 导出的 `music.apple.com` JSON 或 Netscape `cookies.txt`，并安装 `gamdl`（或设置 `MUSICOPS_GAMDL_BIN`、`MUSICOPS_GAMDL_COOKIES_PATH`、`MUSICOPS_APPLE_STOREFRONT`，默认地区 `cn`）。优先请求 ALAC 无损/Hi-Res 并输出 FLAC，走统一刮削、去序号命名与 `来自:MusicOps` 歌词署名；Apple Music 歌单官方接口可选在 Vault 保存 Developer Token（`vault://playlist/apple`）。
+- **内置真实 wrapper-v2（无需 sidecar）**：Linux amd64 Docker 镜像与桌面打包运行时已直接内置固定提交的 `glomatico/wrapper-v2 1.0.1`（`wrapperd` / `worker-launch` / `apple-music-worker`，含公开 Android 系统文件与 profile）。核心默认在回环地址 `127.0.0.1:18080` 自动拉起（不暴露公网，`MUSICOPS_WRAPPER_ENABLED=0` 可关闭）；wrapper 会话数据保存在持久化 rootfs，升级 APK 或重启/升级容器不丢失，进程异常退出后按冷却自动重新拉起并恢复会话。仍可通过 `MUSICOPS_GAMDL_WRAPPER_URL` 接入仅内网的外部服务或 `--profile apple-music-wrapper` sidecar。
+- **APK 合规与上传**：仓库与 Docker 镜像不包含专有 Apple Music APK 及 Apple 原生库，用户需自行提供对应版本：**Apple Music 3.6.0-beta build 1109 x86_64** 单 APK，或含 `base.apk` + `split_config.x86_64.apk` 的 APKM（由 `stage.go` 校验 manifest、Apple 原生库 SHA-256 与 ELF 架构）。上传方式：调用 `POST /api/applemusic/wrapper/apk`（multipart，上限 256 MiB），或通过配套 Telegram Bot 的 `/am_auth` 发送 APK 文件，也可直接放置到持久化路径 `/config/profile/state/native/applemusic-wrapper/apple-music.apk`。上传或放置后核心自动暂存私有 rootfs、安全关闭旧 stub 并**热切换**真实 wrapper-v2（无需重启容器），重启与升级后仍保存在 `/config` 配置卷中。缺 APK 时如实返回 `apk_ready=false`、`alac_ready=false` 并提示上传与 `/am_auth` 指引，绝不做模拟登录。
+- **真实登录与超时**：管理员 API `GET /api/applemusic/wrapper/status`、`POST /api/applemusic/wrapper/login/start`、`/select-phone`、`/verify`、`/cancel` 对接真实 `/session/login` 与 `/session/challenge` 二步 2FA（受信任设备弹窗或 6 位短信验证码）。登录/验证请求超时已放宽至 **120 秒**；登录会话默认 10 分钟过期，仅存于内存，不落盘密码、验证码，不写明文日志。暂存 rootfs 时会自动将非空 `/etc/resolv.conf` 与 `/etc/hosts`（`0644`）同步到 `rootfs/etc/`，并修复已暂存 rootfs 缺失的 DNS 配置，避免隔离 worker 解析失败。
+- **Cookie 刷新与告警**：`POST /api/applemusic/cookies/refresh` 接受 JSON 导出或 Netscape `cookies.txt` 原文，校验后写入 Vault 与 `0600` Cookie 文件并立即探测有效性、区服与订阅状态。Cookie 失效与 wrapper 登录失效分别发出 `streaming.applemusic.cookie_invalid`、`streaming.applemusic.wrapper_auth_invalid` 管理员事件（`GET /v1/events`，6 小时冷却；恢复发出 `cookie_recovered` / `wrapper_recovered`），供配套 Telegram Bot 向管理员提醒并提供一键刷新。
+- **排行榜订阅**：Apple Music 美区（`us`）/日区（`jp`）Top Albums 支持每周/每月自动订阅入库，无需任何 Apple 凭据。
 
 ---
 
@@ -189,7 +200,7 @@ GET  /v1/events                              管理员告警事件轮询（可�
 
 可选环境变量：`MUSICOPS_CATALOG_BASE_URL`（本机 MusicBrainz 白名单根地址）、`MUSICOPS_GAMDL_BIN`（gamdl 可执行路径）、`MUSICOPS_GAMDL_COOKIES_PATH`（Apple Music Cookie JSON/Netscape 文件）、`MUSICOPS_APPLE_STOREFRONT`（Apple Music 地区码，默认 cn）、`MUSICOPS_GAMDL_WRAPPER_URL`（可选外部 wrapper 地址，仅回环/私有内网，兼容内置 `/healthz` 与真实 wrapper-v2 `/health`、`/session/login` 协议）、`MUSICOPS_WRAPPER_ENABLED`（内置 wrapper 默认开启，设 0 关闭）、`MUSICOPS_GAMDL_CODEC_PRIORITY`（gamdl 编码优先级，默认 alac）、`MUSICOPS_WRAPPER_ACCOUNT_URL`（wrapper 账号探活上游）、`MUSICOPS_WRAPPER_DECRYPT_URL`、`MUSICOPS_WRAPPER_ACCOUNT_TOKEN`、`MUSICOPS_WRAPPER_APK_PATH`、`MUSICOPS_FANARTTV_KEY`、`MUSICOPS_FANARTTV_CLIENT_KEY`、`MUSICOPS_THEAUDIODB_KEY`、`MUSICOPS_ACOUSTID_APPLICATION`、`MUSICOPS_ACOUSTID_USER`、`MUSICOPS_LASTFM_API_KEY`、`MUSICOPS_LASTFM_SHARED_SECRET`、`MUSICOPS_LASTFM_SESSION_KEY`、`MUSICOPS_LISTENBRAINZ_TOKEN`。完整参数与示例见 [媒体资料与整理接口](docs/媒体资料与整理接口.md)。
 
-AI 翻译统一走 `POST /v1/ai/translate`（刮削与歌单入库写入外语歌词前会自动调用同一 AI 配置追加简体中文译文，艺人资料查询附带 `text_zh`）：复用设置页已保存并启用的 AI 地址、模型与 Vault Key，支持单条或最多 12 条批量（`text`/`texts` + `target_language`，可附 `context`/`instruction`），可供歌词、歌手简介、专辑简介等元数据翻译脚本直接调用，无需在外部脚本另外保存模型密钥。
+AI 翻译统一走 `POST /v1/ai/translate`：刮削与歌单入库写入外语歌词前会自动调用同一 AI 配置，生成保留时间轴、与原文逐行配对的简体中文双语歌词（末尾统一带 `来自:MusicOps` 署名）；专辑与歌手简介同样自动译为简体中文写入 `DESCRIPTION` / `ARTISTDESCRIPTION`，艺人资料查询附带 `text_zh`。复用设置页已保存并启用的 AI 地址、模型与 Vault Key，支持单条或最多 12 条批量（`text`/`texts` + `target_language`，可附 `context`/`instruction`），可供外部翻译脚本直接调用，无需在外部脚本另外保存模型密钥。
 
 ---
 
@@ -204,6 +215,8 @@ go vet ./...                                               # 静态检查
 go build ./cmd/musicops                                    # 构建核心 HTTP 服务
 go build -tags desktop,production ./cmd/musicops-desktop   # 构建桌面应用壳
 ```
+
+完整开发约定、发布流程与验证说明见 [docs/开发与验证.md](docs/开发与验证.md)。
 
 独立运行核心服务：
 
@@ -221,9 +234,9 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 - **凭据加密**：Qobuz Token、站点 Cookie、API Key、qBittorrent 密码与 Roon 注册码全部加密保存在 `profile/state/native/vault`（Windows DPAPI / macOS Keychain / Linux 权限隔离密钥），API 与页面永不回显明文。
 - **出站与回环防护**：封面/资料抓取与重定向逐跳执行公网地址校验（含 DNS 解析后的 IPv4/IPv6 判定，禁用环境代理绕过）。本机 MusicBrainz 目录须先在曲库设置中保存「允许的本机 MusicBrainz 地址」（或设置环境变量 `MUSICOPS_CATALOG_BASE_URL`，多个地址逗号分隔），请求体 `catalog_base_url` 必须与白名单一致，HTTP 仅允许本机/内网；Discogs 地址覆盖仅限测试环境且覆盖地址绝不发送 Vault Token。
 - **原子发布与回滚**：媒体/音频发布按名称加锁、原子链接或临时文件提交并校验摘要；失败回滚保留旧版本并在必要时清理孤儿文件，避免索引与文件不一致。 路径组件在全部平台统一拒绝反斜杠与 ASCII 控制字符，兼容 Windows/SMB 导出；歌词服务鉴权按 `host:port` 绑定，修改地址或同主机换端口需重新填写鉴权值。
-- **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器、macOS arm64 与 amd64 原生三件套与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
+- **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器与便携包、macOS Apple Silicon arm64 原生三件套（PKG/DMG/ZIP）、源码 ZIP 与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
 
-当前版本：**1.1.12** · 详细变更记录见 [发布说明](docs/发布说明.md)。
+当前版本：**1.1.12** · 版本号采用三段式 `X.Y.Z`，修订号逢 100 进位（如 `1.0.99` → `1.1.0`），由 [packaging/bump_version.py](packaging/bump_version.py) 维护；详细变更记录见 [发布说明](docs/发布说明.md)。
 
 
 ## 配套 Telegram Bot 联动

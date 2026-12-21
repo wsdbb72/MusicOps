@@ -1,3 +1,8 @@
+MusicOps 1.1.5
+
+- **CI 发布门禁修复**：桌面发布工作流复用 `native-core.yml` 的 `race` 任务，在 Ubuntu 上安装 ffmpeg 后执行 `go test -race ./...`（`internal/app` 约 6.5 分钟），合计耗时达到原 `timeout-minutes: 15` 被取消，导致 `v1.1.4` 发布运行无法进入 Release 与 Docker `latest` 发布阶段。现将 `race` 作业超时提升至 30 分钟，保留原有测试范围与 `go test -race ./... -count=1 -timeout=15m` 命令不变。
+- **回归与验证**：独立 `Native core development checks` 的跨平台与 `race` 任务已通过；本次发布重新运行完整桌面发布工作流并验证 Windows 安装器、macOS arm64/amd64 原生安装器、Linux amd64 Docker 镜像 `1.1.5` 与 GitHub Release `v1.1.5` 全链路通过；版本升至 `1.1.5`。
+
 MusicOps 1.1.4
 
 - **Apple Music wrapper 内置运行时与 APK 管理**：主 Docker 镜像与 Windows/macOS 桌面打包内置 `apple-music-wrapper` 二进制与 `apple-music-wrapperctl.sh` 控制脚本；Go 核心在未设置外部 `MUSICOPS_GAMDL_WRAPPER_URL` 时默认于回环 `127.0.0.1:18080` 拉起内置 wrapper（`MUSICOPS_WRAPPER_ENABLED=0` 可关闭），保留外部 wrapper/sidecar 兼容。缺少 Apple Music APK 时优雅降级为 `apk_ready=false`、`alac_ready=false`，不影响核心功能与 AAC 下载；新增管理员接口 `POST /api/applemusic/wrapper/apk`（multipart 上传，校验 `.apk` 后缀、非空与体积上限，存入受控数据目录并触发内置 wrapper 初始化/重启）。

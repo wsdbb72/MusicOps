@@ -61,6 +61,30 @@ jobs:
             REVISION=${{ github.sha }}
           cache-from: type=gha,scope=musicops-linux-amd64
           cache-to: type=gha,mode=max,scope=musicops-linux-amd64
+      - name: Build and smoke-test the Apple Music wrapper sidecar image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 \
+            -f services/apple-music-wrapper/Dockerfile \
+            --build-arg VERSION="${{ inputs.version }}" \
+            --build-arg REVISION="${{ github.sha }}" \
+            -t musicops-wrapper-ci:tested .
+          cid="$(docker run -d --name musicops-wrapper-ci musicops-wrapper-ci:tested)"
+          trap 'docker rm -f musicops-wrapper-ci >/dev/null 2>&1 || true' EXIT
+          ok=0
+          for _ in $(seq 1 20); do
+            if docker exec "$cid" /opt/musicops/apple-music-wrapper --healthcheck >/dev/null 2>&1; then
+              ok=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ok" != "1" ]; then
+            docker logs musicops-wrapper-ci || true
+            echo "Apple Music wrapper sidecar failed healthcheck" >&2
+            exit 1
+          fi
       - name: Exercise native HTML HTTP commands, credentials, engines and restart
         shell: bash
         env:

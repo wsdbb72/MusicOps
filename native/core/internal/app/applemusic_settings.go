@@ -53,8 +53,9 @@ func (s appleMusicSettings) appleMusicEnabled() bool {
 }
 
 type appleMusicHealthDoc struct {
-	State  gamdl.HealthState  `json:"state"`
-	Events []gamdl.AlertEvent `json:"events,omitempty"`
+	State   gamdl.HealthState  `json:"state"`
+	Wrapper gamdl.HealthState  `json:"wrapper,omitempty"`
+	Events  []gamdl.AlertEvent `json:"events,omitempty"`
 }
 
 func (a *App) loadAppleMusicSettings() (appleMusicSettings, error) {
@@ -95,6 +96,145 @@ func (a *App) appleMusicStorefront() string {
 		return "cn"
 	}
 	return normalizeAppleMusicStorefront(settings.Storefront)
+}
+
+// appleMusicCodecPriority returns MUSICOPS_GAMDL_CODEC_PRIORITY when set,
+// otherwise the saved preference. Invalid names always fall back to ALAC.
+func (a *App) appleMusicCodecPriority() string {
+	if raw := strings.TrimSpace(os.Getenv("MUSICOPS_GAMDL_CODEC_PRIORITY")); raw != "" {
+		return gamdl.NormalizeCodecPriority(raw)
+	}
+	settings, err := a.loadAppleMusicSettings()
+	if err != nil {
+		return gamdl.DefaultCodecPriority
+	}
+	return gamdl.NormalizeCodecPriority(settings.CodecPriority)
+}
+
+// appleMusicWrapperURL returns the optional wrapper base URL. It is read
+// from the environment only so the address and any account token stay out
+// of the settings documents and the WebUI response.
+func (a *App) appleMusicWrapperURL() string {
+	return strings.TrimSpace(os.Getenv("MUSICOPS_GAMDL_WRAPPER_URL"))
+}
+
+// appleMusicWrapperAccountURL is the upstream account URL passed to the
+// wrapper service for probes and decryption. Never returned to the browser.
+func (a *App) appleMusicWrapperAccountURL() string {
+	return strings.TrimSpace(os.Getenv("MUSICOPS_WRAPPER_ACCOUNT_URL"))
+}
+
+// appleMusicWrapperProbe checks the optional sidecar. A missing URL is not
+// an error and leaves the direct gamdl path untouched.
+func (a *App) appleMusicWrapperProbe(ctx context.Context) (gamdl.WrapperStatus, error) {
+	base := a.appleMusicWrapperURL()
+	if base == "" {
+		return gamdl.WrapperStatus{}, nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	status, err := gamdl.ProbeWrapper(probeCtx, base, nil)
+	if err != nil {
+		status.Configured = true
+		status.Healthy = false
+		status.ALACReady = false
+		if status.Code == "" {
+			status.Code = gamdl.CodeWrapperUnavailable
+		}
+		if status.Message == "" {
+			status.Message = "wrapper 探活失败：" + err.Error()
+		}
+	}
+	return status, err
+}
+
+// observeAppleMusicWrapper probes the wrapper and advances its persisted
+// alert state. Unconfigured wrappers never alert; a configured wrapper that
+// is unreachable or whose account login fails emits a cooled-down event.
+func (a *App) observeAppleMusicWrapper(ctx context.Context) gamdl.WrapperStatus {
+	status, _ := a.appleMusicWrapperProbe(ctx)
+	if !status.Configured {
+		return status
+	}
+	ready := status.Healthy && (!status.AccountConfigured || (status.LoggedIn && status.ALACReady))
+	if ready {
+		a.recordAppleMusicWrapperValid()
+		return status
+	}
+	code := status.Code
+	reason := status.Message
+	switch {
+	case status.Healthy && status.AccountConfigured && !status.LoggedIn:
+		code = gamdl.CodeWrapperAuthFailed
+		if reason == "" {
+			reason = "wrapper 账号登录态失效"
+		}
+	case status.Healthy && status.AccountConfigured && !status.ALACReady:
+		code = gamdl.CodeWrapperUnavailable
+		if reason == "" {
+			reason = "wrapper 未报告 ALAC 就绪"
+		}
+	case !status.Healthy:
+		if code == "" || code == "APPLEMUSIC_WRAPPER_HEALTHY" {
+			code = gamdl.CodeWrapperUnavailable
+		}
+		if reason == "" {
+			reason = "wrapper 不可用"
+		}
+	}
+	a.recordAppleMusicWrapperInvalid(code, reason)
+	return status
+}
+
+func (a *App) recordAppleMusicWrapperInvalid(code, reason string) gamdl.HealthDecision {
+	decision := gamdl.HealthDecision{}
+	err := a.updateJSONSetting(appleMusicHealthKey, func(found bool, raw []byte) ([]byte, error) {
+		doc := appleMusicHealthDoc{}
+		if found && len(raw) > 0 {
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				return nil, err
+			}
+		}
+		if code == "" {
+			code = gamdl.CodeWrapperUnavailable
+		}
+		decision = doc.Wrapper.ObserveWrapper(false, code, reason, a.now(), gamdl.DefaultAlertCooldown)
+		if decision.Alert != nil {
+			doc.Events = append(doc.Events, *decision.Alert)
+			if len(doc.Events) > 20 {
+				doc.Events = doc.Events[len(doc.Events)-20:]
+			}
+		}
+		return json.Marshal(doc)
+	})
+	if err != nil {
+		return gamdl.HealthDecision{}
+	}
+	return decision
+}
+
+func (a *App) recordAppleMusicWrapperValid() gamdl.HealthDecision {
+	decision := gamdl.HealthDecision{}
+	err := a.updateJSONSetting(appleMusicHealthKey, func(found bool, raw []byte) ([]byte, error) {
+		doc := appleMusicHealthDoc{}
+		if found && len(raw) > 0 {
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				return nil, err
+			}
+		}
+		decision = doc.Wrapper.ObserveWrapper(true, "", "", a.now(), gamdl.DefaultAlertCooldown)
+		if decision.Recovered != nil {
+			doc.Events = append(doc.Events, *decision.Recovered)
+			if len(doc.Events) > 20 {
+				doc.Events = doc.Events[len(doc.Events)-20:]
+			}
+		}
+		return json.Marshal(doc)
+	})
+	if err != nil {
+		return gamdl.HealthDecision{}
+	}
+	return decision
 }
 
 // appleMusicGamdlBin resolves the gamdl executable: MUSICOPS_GAMDL_BIN first,
@@ -245,19 +385,29 @@ func (a *App) appleMusicViewPayload() map[string]any {
 	bin := a.appleMusicGamdlBin()
 	source := a.appleMusicCookieSource()
 	health, _ := a.appleMusicHealthSnapshot()
+	probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	wrapper, _ := a.appleMusicWrapperProbe(probeCtx)
+	cancel()
 	return map[string]any{
-		"ok":              true,
-		"enabled":         settings.appleMusicEnabled(),
-		"saved":           source != "",
-		"cookie_source":   source,
-		"gamdl_bin":       bin,
-		"gamdl_available": bin != "",
-		"ready":           a.appleMusicGamdlReady(),
-		"codec_priority":  settings.CodecPriority,
-		"storefront":      a.appleMusicStorefront(),
-		"health":          health.State,
+		"ok":                 true,
+		"enabled":            settings.appleMusicEnabled(),
+		"saved":              source != "",
+		"cookie_source":      source,
+		"gamdl_bin":          bin,
+		"gamdl_available":    bin != "",
+		"ready":              a.appleMusicGamdlReady(),
+		"codec_priority":     a.appleMusicCodecPriority(),
+		"storefront":         a.appleMusicStorefront(),
+		"health":             health.State,
+		"wrapper_configured": wrapper.Configured,
+		"wrapper_healthy":    wrapper.Healthy,
+		"wrapper_account":    wrapper.AccountConfigured,
+		"wrapper_logged_in":  wrapper.LoggedIn,
+		"alac_ready":         wrapper.ALACReady,
+		"wrapper_code":       wrapper.Code,
+		"wrapper_message":    wrapper.Message,
 		"note": "配置 gamdl 与 Apple Music Cookie 后，Apple Music 作为 Hi-Res/无损优先来源接入流媒体选源与全库音质升级；" +
-			"优先请求 ALAC（最高 24-bit/192kHz），输出无损 FLAC 并走统一刮削、去序号命名与歌词署名。未配置时静默跳过，不影响其他来源。",
+			"优先请求 ALAC（最高 24-bit/192kHz），可选经 wrapper 解密并输出无损 FLAC 走统一刮削、去序号命名与歌词署名。未配置时静默跳过，不影响其他来源。",
 	}
 }
 
@@ -500,17 +650,26 @@ func (a *App) appleMusicCookieStatusView(w http.ResponseWriter, r *http.Request)
 	} else if result.LoggedIn && result.Verified {
 		decision = a.recordAppleMusicCookieValid()
 	}
+	wrapper := a.observeAppleMusicWrapper(r.Context())
 	health, _ := a.appleMusicHealthSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "saved": result.Saved, "logged_in": result.LoggedIn,
 		"expired": result.Expired, "verified": result.Verified,
 		"has_media_user_token": result.HasMediaToken,
 		"code":                 result.Code, "message": result.Message,
-		"storefront":    a.appleMusicStorefront(),
-		"gamdl_ready":   a.appleMusicGamdlReady(),
-		"health":        health.State,
-		"alert":         health.State.Invalid,
-		"alert_emitted": decision.Alert != nil,
+		"storefront":         a.appleMusicStorefront(),
+		"gamdl_ready":        a.appleMusicGamdlReady(),
+		"health":             health.State,
+		"alert":              health.State.Invalid,
+		"alert_emitted":      decision.Alert != nil,
+		"wrapper_configured": wrapper.Configured,
+		"wrapper_healthy":    wrapper.Healthy,
+		"wrapper_account":    wrapper.AccountConfigured,
+		"wrapper_logged_in":  wrapper.LoggedIn,
+		"alac_ready":         wrapper.ALACReady,
+		"wrapper_code":       wrapper.Code,
+		"wrapper_message":    wrapper.Message,
+		"wrapper_health":     health.Wrapper,
 	})
 }
 
@@ -629,7 +788,7 @@ func (a *App) adminEventsView(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "events": events, "count": len(events),
-		"health": doc.State,
+		"health": doc.State, "wrapper_health": doc.Wrapper,
 	})
 }
 

@@ -113,7 +113,7 @@ docker run -d --name musicops -p 8080:8080 \
 3. **配置网易云 Cookie**：粘贴 Cookie-Editor 导出的 `music.163.com` JSON，用于读取完整网易云歌单/歌手及无损兜底。
 4. **（桌面端按需）配置四站 PT 与 qBittorrent**：在站点页导入各站 Cookie 并测试登录；填写 qBittorrent 地址、分类与标签；需要令牌下载时在「下载默认」设置每批 FL 令牌预算。
 5. **配置 LrcApi / Discogs / Roon / 出站代理**：按需在设置页填入并测试连接；配置出站代理（如 `192.168.31.11:7890`）后，所有外部请求自动走代理，本机回环地址始终直连。
-6. **Apple Music gamdl 高音质下载**：在设置页「Apple Music gamdl（无损 / Hi-Res 优先）」卡片粘贴 Cookie-Editor 导出的 `music.apple.com` JSON 或 Netscape cookies.txt，并安装 `gamdl`（或设置 `MUSICOPS_GAMDL_BIN`）；也可用 `MUSICOPS_GAMDL_COOKIES_PATH` 指定 Cookie 文件、`MUSICOPS_APPLE_STOREFRONT` 指定地区（默认 `cn`）。保存/探测后自动启用，优先请求 ALAC 无损/Hi-Res 并输出 FLAC 走统一刮削、去序号命名与 `来自:MusicOps` 歌词署名；未配置时静默跳过。Cookie 登录态失效会发出管理员告警事件（`GET /v1/events`，事件 `streaming.applemusic.cookie_invalid` / `streaming.applemusic.cookie_recovered`，冷却 6 小时），供配套 tgbot 提醒。美区/日区 Top Albums 每周/每月排行榜订阅仍无需任何 Apple 凭据；Apple Music 歌单官方接口可选在 Vault 保存 Developer Token（`vault://playlist/apple`，`Authorization: Bearer`）。
+6. **Apple Music gamdl 高音质下载**：在设置页「Apple Music gamdl（无损 / Hi-Res 优先）」卡片粘贴 Cookie-Editor 导出的 `music.apple.com` JSON 或 Netscape cookies.txt，并安装 `gamdl`（或设置 `MUSICOPS_GAMDL_BIN`）；也可用 `MUSICOPS_GAMDL_COOKIES_PATH` 指定 Cookie 文件、`MUSICOPS_APPLE_STOREFRONT` 指定地区（默认 `cn`）。保存/探测后自动启用，优先请求 ALAC 无损/Hi-Res 并输出 FLAC 走统一刮削、去序号命名与 `来自:MusicOps` 歌词署名；未配置时静默跳过。可选 Apple Music wrapper：设置 `MUSICOPS_GAMDL_WRAPPER_URL`（仅回环/私有/内网服务地址）并配合 `MUSICOPS_WRAPPER_ACCOUNT_URL` 等变量启用，状态页与设置页显示 `wrapper_configured`、`wrapper_healthy`、`alac_ready`；wrapper 不可用或认证失效会自动降级直连 gamdl 并发出管理员事件 `streaming.applemusic.wrapper_unavailable`（6 小时冷却，恢复发出 `wrapper_recovered`）。Cookie 登录态失效会发出管理员告警事件（`GET /v1/events`，事件 `streaming.applemusic.cookie_invalid` / `streaming.applemusic.cookie_recovered`，冷却 6 小时），供配套 tgbot 提醒。Docker 部署可参考 `services/apple-music-wrapper/README.md`（主镜像内置可选回环 wrapper，或 `--profile apple-music-wrapper` 使用仅内网 sidecar）。美区/日区 Top Albums 每周/每月排行榜订阅仍无需任何 Apple 凭据；Apple Music 歌单官方接口可选在 Vault 保存 Developer Token（`vault://playlist/apple`，`Authorization: Bearer`）。
 
 ---
 
@@ -180,7 +180,7 @@ POST /v1/settings/streaming/applemusic/test  测试 Apple Music Cookie 登录态
 GET  /v1/events                              管理员告警事件轮询（可选 since，供 tgbot）
 ```
 
-可选环境变量：`MUSICOPS_CATALOG_BASE_URL`（本机 MusicBrainz 白名单根地址）、`MUSICOPS_GAMDL_BIN`（gamdl 可执行路径）、`MUSICOPS_GAMDL_COOKIES_PATH`（Apple Music Cookie JSON/Netscape 文件）、`MUSICOPS_APPLE_STOREFRONT`（Apple Music 地区码，默认 cn）、`MUSICOPS_FANARTTV_KEY`、`MUSICOPS_FANARTTV_CLIENT_KEY`、`MUSICOPS_THEAUDIODB_KEY`、`MUSICOPS_ACOUSTID_APPLICATION`、`MUSICOPS_ACOUSTID_USER`、`MUSICOPS_LASTFM_API_KEY`、`MUSICOPS_LASTFM_SHARED_SECRET`、`MUSICOPS_LASTFM_SESSION_KEY`、`MUSICOPS_LISTENBRAINZ_TOKEN`。完整参数与示例见 [媒体资料与整理接口](docs/媒体资料与整理接口.md)。
+可选环境变量：`MUSICOPS_CATALOG_BASE_URL`（本机 MusicBrainz 白名单根地址）、`MUSICOPS_GAMDL_BIN`（gamdl 可执行路径）、`MUSICOPS_GAMDL_COOKIES_PATH`（Apple Music Cookie JSON/Netscape 文件）、`MUSICOPS_APPLE_STOREFRONT`（Apple Music 地区码，默认 cn）、`MUSICOPS_GAMDL_WRAPPER_URL`（可选 wrapper 地址，仅回环/私有内网）、`MUSICOPS_GAMDL_CODEC_PRIORITY`（gamdl 编码优先级，默认 alac）、`MUSICOPS_WRAPPER_ACCOUNT_URL`（wrapper 账号探活上游）、`MUSICOPS_WRAPPER_DECRYPT_URL`、`MUSICOPS_WRAPPER_ACCOUNT_TOKEN`、`MUSICOPS_FANARTTV_KEY`、`MUSICOPS_FANARTTV_CLIENT_KEY`、`MUSICOPS_THEAUDIODB_KEY`、`MUSICOPS_ACOUSTID_APPLICATION`、`MUSICOPS_ACOUSTID_USER`、`MUSICOPS_LASTFM_API_KEY`、`MUSICOPS_LASTFM_SHARED_SECRET`、`MUSICOPS_LASTFM_SESSION_KEY`、`MUSICOPS_LISTENBRAINZ_TOKEN`。完整参数与示例见 [媒体资料与整理接口](docs/媒体资料与整理接口.md)。
 
 AI 翻译统一走 `POST /v1/ai/translate`（刮削与歌单入库写入外语歌词前会自动调用同一 AI 配置追加简体中文译文，艺人资料查询附带 `text_zh`）：复用设置页已保存并启用的 AI 地址、模型与 Vault Key，支持单条或最多 12 条批量（`text`/`texts` + `target_language`，可附 `context`/`instruction`），可供歌词、歌手简介、专辑简介等元数据翻译脚本直接调用，无需在外部脚本另外保存模型密钥。
 
@@ -216,7 +216,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 - **原子发布与回滚**：媒体/音频发布按名称加锁、原子链接或临时文件提交并校验摘要；失败回滚保留旧版本并在必要时清理孤儿文件，避免索引与文件不一致。 路径组件在全部平台统一拒绝反斜杠与 ASCII 控制字符，兼容 Windows/SMB 导出；歌词服务鉴权按 `host:port` 绑定，修改地址或同主机换端口需重新填写鉴权值。
 - **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器、macOS arm64 与 amd64 原生三件套与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
 
-当前版本：**1.1.1** · 详细变更记录见 [发布说明](docs/发布说明.md)。
+当前版本：**1.1.2** · 详细变更记录见 [发布说明](docs/发布说明.md)。
 
 
 ## 配套 Telegram Bot 联动
@@ -225,6 +225,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 
 ## 更新日志
 
+- 1.1.2：Apple Music 可选 `wrapper` 打包集成（Go wrapper 服务 + `services/apple-music-wrapper/` Dockerfile/entrypoint/README，主镜像内置默认回环关闭，`docker/compose.yaml` 可选 `apple-music-wrapper` 仅内网 sidecar，Docker CI 构建与健康检查）；新增 `MUSICOPS_GAMDL_WRAPPER_URL`、`MUSICOPS_GAMDL_CODEC_PRIORITY`、`MUSICOPS_WRAPPER_ACCOUNT_URL` 等环境变量，设置页与状态返回 `wrapper_configured` / `wrapper_healthy` / `alac_ready`；wrapper 不可用或认证失效发出 `streaming.applemusic.wrapper_unavailable`（6 小时冷却）并自动降级直连 gamdl，恢复发出 `wrapper_recovered`；gamdl 子进程环境变量白名单透传并剥离密钥，日志与接口不回显 token/cookie。
 - 1.1.1：Apple Music `gamdl` 高音质下载接入（ALAC/Hi-Res 优先、JSON Cookie 自动转 0600 Netscape 临时文件、全链路脱敏、输出无损 FLAC 并走统一刮削/去序号/歌词署名）；Apple Music Cookie 登录态检测（`media-user-token` + 受保护接口）与管理员告警事件 `streaming.applemusic.cookie_invalid` / `cookie_recovered`（`GET /v1/events`，6 小时冷却防刷屏，恢复自动清除）；修复 v1.1.0 CI 的 4 个回归测试。
 - 1.1.0：最详尽刮削（原始日期/厂牌/目录号/条码/ISRC/演职员/MOOD/简介 AI 中文翻译）；歌手搜索三源确定性合并排序与高确信度摘要、HoneyWorks 精确身份去重、网易云大陆音乐人与订阅分页补全；Apple Music 美区/日区每周/每月 Top Albums 排行榜自动订阅；流媒体选源与回退严格 Hi-Res > 无损 > 有损优先，库内 16-bit FLAC 可自动追升 Hi-Res；未入库曲目入库后按账本插回歌单原始位置并同步 Navidrome/Plex；入库文件名去掉专辑序号前缀；新增版本号逢 100 进位脚本并升至 1.1.0。
 - 1.0.106：歌词统一署名——所有 MusicOps 写出的非空歌词（侧车 .lrc、内嵌 LYRICS、AI 双语翻译、刮削补全、写回提案）末尾都追加 `来自:MusicOps`，带时间轴时追加在最后一条时间戳 +1 秒处并保持幂等；刮削数据增强——目录确认后补写 MusicBrainz 发行/版本组/录音/艺人 MBID、次级分类 STYLE 与专辑/歌手简介（DESCRIPTION / ARTISTDESCRIPTION，AI 自动译为简体中文），后台自动维护同样补齐缺失字段。

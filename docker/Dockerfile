@@ -60,7 +60,9 @@ RUN CGO_ENABLED=0 go build -trimpath \
  && CGO_ENABLED=0 go build -trimpath -o /out/releasegate ./cmd/releasegate \
  && CGO_ENABLED=0 go build -trimpath \
       -ldflags "-X github.com/wsdbb72/MusicOps/native/core/internal/version.Version=${VERSION}" \
-      -o /out/docker-smoke ./cmd/docker-smoke
+      -o /out/docker-smoke ./cmd/docker-smoke \
+ && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" \
+      -o /out/apple-music-wrapper ./cmd/apple-music-wrapper
 
 FROM debian:bookworm-slim AS runtime
 ARG VERSION
@@ -89,6 +91,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=build /out/musicops /opt/musicops/musicops
 COPY --from=build /out/releasegate /opt/musicops/releasegate
 COPY --from=build /out/docker-smoke /opt/musicops/docker-smoke
+COPY --from=build /out/apple-music-wrapper /opt/musicops/apple-music-wrapper
 COPY --from=build /engines/go-music-dl /opt/musicops/tools/services/go-music-dl
 COPY --from=build /engines/flaresolverr /opt/musicops/tools/services/flaresolverr
 COPY --from=build /engines/engines.json /opt/musicops/tools/services/engines.json
@@ -96,7 +99,7 @@ COPY --from=build /engines/licenses /opt/musicops/licenses
 COPY LICENSE /opt/musicops/LICENSE
 COPY packaging/THIRD-PARTY-NOTICES.md /opt/musicops/THIRD-PARTY-NOTICES.md
 COPY docker/entrypoint.sh /opt/musicops/entrypoint.sh
-RUN chmod 0755 /opt/musicops/entrypoint.sh /opt/musicops/musicops /opt/musicops/releasegate /opt/musicops/docker-smoke \
+RUN chmod 0755 /opt/musicops/entrypoint.sh /opt/musicops/musicops /opt/musicops/releasegate /opt/musicops/docker-smoke /opt/musicops/apple-music-wrapper \
  && useradd --create-home --uid 1000 musicops \
  && mkdir -p /config /media/music /media/MusicOps \
  && chown -R 1000:1000 /config /media /opt/musicops

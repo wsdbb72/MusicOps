@@ -53,3 +53,26 @@ func TestHealthStateInvalidWithoutMediaTokenIsExpired(t *testing.T) {
 		t.Fatalf("alert=%+v", decision.Alert)
 	}
 }
+
+func TestHealthStateWrapperAlertsOnceAndRecovers(t *testing.T) {
+	start := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
+	state := HealthState{}
+	first := state.ObserveWrapper(false, CodeWrapperAuthFailed, "HTTP 401", start, 6*time.Hour)
+	if first.Alert == nil || first.Alert.Name != EventWrapperUnavailable || first.Alert.Code != CodeWrapperAuthFailed {
+		t.Fatalf("wrapper alert=%+v", first.Alert)
+	}
+	if first.Alert.Source != "applemusic-wrapper" || first.Alert.Level != "error" {
+		t.Fatalf("wrapper alert=%+v", first.Alert)
+	}
+	second := state.ObserveWrapper(false, CodeWrapperAuthFailed, "HTTP 401", start.Add(time.Hour), 6*time.Hour)
+	if second.Alert != nil {
+		t.Fatalf("cooldown did not suppress wrapper alert: %+v", second.Alert)
+	}
+	recovered := state.ObserveWrapper(true, "", "", start.Add(2*time.Hour), 6*time.Hour)
+	if recovered.Recovered == nil || recovered.Recovered.Name != EventWrapperRecovered || recovered.Recovered.Level != "info" {
+		t.Fatalf("wrapper recovery=%+v", recovered.Recovered)
+	}
+	if state.Invalid || state.AlertCount != 0 {
+		t.Fatalf("wrapper state not cleared: %+v", state)
+	}
+}

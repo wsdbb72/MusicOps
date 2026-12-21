@@ -49,6 +49,15 @@ ssh -L 8080:127.0.0.1:8080 user@linux设备地址
 
 FFmpeg / ffprobe、go-music-dl 和 FlareSolverr 连同 Chromium 已随镜像提供。后两个服务只在容器内部按需启动；在设置向导启用和测试，凭据仍从 MusicOps 填写。容器只发布原生网页的 8080，不发布后台 IPC 或引擎端口。
 
+## 可选 Apple Music wrapper
+
+主镜像同时内置可审计的 Go `apple-music-wrapper` 二进制，但**默认不启动**，缺少上游凭据时主进程正常启动并自动降级为 gamdl 直连，不阻塞任何任务。wrapper 仅用于可选的 Apple Music 账号探活与解密代理，日志与接口不回显账号密码、Token 或 Cookie。
+
+- **单容器内置模式（推荐）**：在 compose 环境变量中设置 `MUSICOPS_WRAPPER_ACCOUNT_URL`（以及可选的 `MUSICOPS_WRAPPER_DECRYPT_URL`、`MUSICOPS_WRAPPER_ACCOUNT_TOKEN`），或显式设置 `MUSICOPS_WRAPPER_ENABLED=1`。入口脚本会在容器内回环 `127.0.0.1:8090` 启动 wrapper，并自动导出 `MUSICOPS_GAMDL_WRAPPER_URL=http://127.0.0.1:8090`；**不新增任何宿主机端口**。未设置 `MUSICOPS_GAMDL_WRAPPER_URL` 时不会复用外置 wrapper。
+- **独立 sidecar 模式（需在仓库目录中执行，镜像从源码本地构建）**：`docker compose --profile apple-music-wrapper up -d --build` 会额外启动 `apple-music-wrapper` 服务（本地镜像 `musicops-apple-music-wrapper:local`，未另行发布远程镜像），它只通过 Docker 内网 `expose: 8090` 暴露、没有 `ports` 映射，绝不发布到宿主机或公网。此时给 `musicops` 设置 `MUSICOPS_GAMDL_WRAPPER_URL=http://apple-music-wrapper:8090`，并避免在 `musicops` 侧同时设置账号上游地址（否则内置 wrapper 也会按上面的规则启动）。
+- **公共变量**：`MUSICOPS_GAMDL_WRAPPER_URL`（仅接受回环、私有 IP、`.internal` 或 Docker 服务名，拒绝公网地址与内嵌凭据）、`MUSICOPS_GAMDL_CODEC_PRIORITY`（传给 gamdl 的编码优先级，默认 `alac`）、`MUSICOPS_WRAPPER_ACCOUNT_URL`、`MUSICOPS_WRAPPER_ACCOUNT_TOKEN`、`MUSICOPS_WRAPPER_DECRYPT_URL`；wrapper 服务自身监听地址由 `MUSICOPS_WRAPPER_LISTEN` 控制（容器内为 `0.0.0.0:8090`，本机默认 `127.0.0.1:8090`）。
+- **状态与告警**：设置页与 `GET /v1/settings/streaming/applemusic/status` 返回 `wrapper_configured`、`wrapper_healthy`、`alac_ready`。wrapper 不可用或账号认证失效时发出管理员事件 `streaming.applemusic.wrapper_unavailable`（6 小时冷却防刷屏），恢复后自动清除并发出 `wrapper_recovered`，同时下载链路自动降级直连 gamdl。完整说明见 [`services/apple-music-wrapper/README.md`](../services/apple-music-wrapper/README.md)。
+
 ## 密码、权限和备份
 
 默认以 UID/GID `1000:1000` 运行，可通过 Compose 的 `PUID`、`PGID` 指定现有用户；不会自动递归修改你的音乐库权限。出现只读/权限错误时，先确认挂载路径属于正确设备并允许该 UID/GID 读写。
@@ -81,6 +90,6 @@ docker compose logs --tail=100 musicops
 docker build --platform linux/amd64 -f docker/Dockerfile -t musicops-local .
 ```
 
-GitHub Actions 会在原生 Linux amd64 上构建镜像，实际验证网页登录、原生 HTML、受 CSRF 保护的后台命令、后台 IPC、加密凭据重启恢复、媒体默认路径、FFmpeg，以及两个内置服务和 Chromium 的本地页面渲染。验收只使用合成资料，不消费 FL 或下载真实音乐。通过后将**同一个已测试镜像**推到 Docker Hub；Windows/macOS 同提交验收和正式 Release 完成后才推进 `latest`。
+GitHub Actions 会在原生 Linux amd64 上构建镜像，实际验证网页登录、原生 HTML、受 CSRF 保护的后台命令、后台 IPC、加密凭据重启恢复、媒体默认路径、FFmpeg，以及两个内置服务和 Chromium 的本地页面渲染；并额外构建 `services/apple-music-wrapper/Dockerfile` sidecar 镜像并执行健康检查。验收只使用合成资料，不消费 FL 或下载真实音乐。通过后将**同一个已测试镜像**推到 Docker Hub；Windows/macOS 同提交验收和正式 Release 完成后才推进 `latest`。
 
 仓库 Actions Secret `DOCKERHUB_TOKEN` 保存 Docker Hub 用户 `wsdbb72` 的写入令牌。令牌不进入构建参数、镜像层或源码。镜像保留依赖许可证；系统包许可及对应源码获取说明位于 `/usr/share/doc`，可按 Debian 软件源使用 `apt source` 获取与安装版本对应的源码；内置引擎许可说明位于 `/opt/musicops/licenses/`。

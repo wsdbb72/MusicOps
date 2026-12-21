@@ -20,13 +20,15 @@ var ErrAuthExpired = errors.New("Apple Music 登录态失效")
 // Config is one gamdl invocation. Bin is resolved by the caller; CookiePath
 // must point at a 0600 Netscape file.
 type Config struct {
-	Bin           string
-	CookiePath    string
-	OutputDir     string
-	TempDir       string
-	CodecPriority string
-	Storefront    string
-	ExtraArgs     []string
+	Bin               string
+	CookiePath        string
+	OutputDir         string
+	TempDir           string
+	CodecPriority     string
+	Storefront        string
+	WrapperURL        string
+	WrapperAccountURL string
+	ExtraArgs         []string
 }
 
 // Result is the successful part of one run.
@@ -188,6 +190,7 @@ func Run(ctx context.Context, cfg Config, url string, secrets []string) (Result,
 	}
 	cmd := exec.CommandContext(ctx, cfg.Bin, BuildArgs(cfg, url)...)
 	cmd.Dir = cfg.TempDir
+	cmd.Env = append(SanitizeEnv(os.Environ()), WrapperEnv(cfg)...)
 	var buffer limitedBuffer
 	buffer.limit = 64 << 10
 	cmd.Stdout = &buffer

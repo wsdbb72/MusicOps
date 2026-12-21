@@ -163,6 +163,21 @@ func (a *App) tryGamdlStream(ctx context.Context, plan SearchPlan) (path, note, 
 	if err != nil {
 		return "", "applemusic 设置读取失败", downloadpolicy.ClassNetwork, true
 	}
+	codecPriority := a.appleMusicCodecPriority()
+	if strings.TrimSpace(os.Getenv("MUSICOPS_GAMDL_CODEC_PRIORITY")) == "" {
+		codecPriority = settings.CodecPriority
+	}
+	wrapper := a.observeAppleMusicWrapper(ctx)
+	wrapperURL, wrapperAccountURL, wrapperNote := "", "", ""
+	if wrapper.Configured {
+		wrapperReady := wrapper.Healthy && (!wrapper.AccountConfigured || (wrapper.LoggedIn && wrapper.ALACReady))
+		if wrapperReady {
+			wrapperURL = a.appleMusicWrapperURL()
+			wrapperAccountURL = a.appleMusicWrapperAccountURL()
+		} else {
+			wrapperNote = "wrapper 不可用或账号未就绪，已降级直连 gamdl"
+		}
+	}
 	bin := a.appleMusicGamdlBin()
 	cookiePath, secrets, cleanup, err := a.appleMusicGamdlCookieFile()
 	if err != nil {
@@ -185,7 +200,10 @@ func (a *App) tryGamdlStream(ctx context.Context, plan SearchPlan) (path, note, 
 		candidates = candidates[:appleMusicMaxCandidates]
 	}
 
-	notes := make([]string, 0, len(candidates))
+	notes := make([]string, 0, len(candidates)+1)
+	if wrapperNote != "" {
+		notes = append(notes, wrapperNote)
+	}
 	bestClass := downloadpolicy.ClassNoResult
 	if err := os.MkdirAll(a.workPath("incoming"), 0o700); err != nil {
 		return "", "applemusic 暂存目录创建失败：" + err.Error(), downloadpolicy.ClassNetwork, true
@@ -200,7 +218,8 @@ func (a *App) tryGamdlStream(ctx context.Context, plan SearchPlan) (path, note, 
 		}
 		cfg := gamdl.Config{
 			Bin: bin, CookiePath: cookiePath, OutputDir: dir, TempDir: dir,
-			CodecPriority: settings.CodecPriority, Storefront: a.appleMusicStorefront(),
+			CodecPriority: codecPriority, Storefront: a.appleMusicStorefront(),
+			WrapperURL: wrapperURL, WrapperAccountURL: wrapperAccountURL,
 		}
 		result, runErr := gamdl.Run(ctx, cfg, candidate.url, secrets)
 		if runErr != nil {
@@ -230,8 +249,12 @@ func (a *App) tryGamdlStream(ctx context.Context, plan SearchPlan) (path, note, 
 		if rank.qualityTier() >= qualityTierHiRes {
 			quality = "Hi-Res 无损"
 		}
-		return staged, fmt.Sprintf("applemusic gamdl 已取得%s FLAC（%d-bit / %.1f kHz，候选 %s）",
-			quality, rank.BitDepth, float64(rank.SampleRate)/1000, candidate.song.ID), downloadpolicy.ClassDownload, true
+		wrapperSuffix := ""
+		if wrapperURL != "" {
+			wrapperSuffix = "，经 wrapper"
+		}
+		return staged, fmt.Sprintf("applemusic gamdl 已取得%s FLAC（%d-bit / %.1f kHz，候选 %s%s）",
+			quality, rank.BitDepth, float64(rank.SampleRate)/1000, candidate.song.ID, wrapperSuffix), downloadpolicy.ClassDownload, true
 	}
 	return "", "applemusic 未能取得可入库无损音频：" + strings.Join(notes, "；"), bestClass, true
 }

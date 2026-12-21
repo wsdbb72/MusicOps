@@ -289,3 +289,182 @@ func TestAppleMusicSaveEndpointStoresEncryptedCookie(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAppleMusicWrapperStatusFieldsAlertsAndRecovers(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	setAppleMusicTestCookieFile(t)
+	enableAppleMusicTestSource(t, application)
+
+	var wrapperHealthy atomic.Bool
+	var wrapperAuthorized atomic.Bool
+	wrapperHealthy.Store(true)
+	wrapperAuthorized.Store(true)
+	wrapper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if !wrapperHealthy.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"ok":false}`))
+			return
+		}
+		switch r.URL.Path {
+		case "/healthz":
+			_, _ = w.Write([]byte(`{"ok":true,"configured":true,"account_configured":true,"alac_ready":true}`))
+		case "/v1/account":
+			if !wrapperAuthorized.Load() {
+				_, _ = w.Write([]byte(`{"ok":false,"logged_in":false,"alac_ready":false,"code":"APPLEMUSIC_WRAPPER_AUTH_FAILED","message":"wrapper 账号认证失败（HTTP 401）"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"logged_in":true,"alac_ready":true,"code":"WRAPPER_ACCOUNT_VALID"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer wrapper.Close()
+	t.Setenv("MUSICOPS_GAMDL_WRAPPER_URL", wrapper.URL)
+	t.Setenv("MUSICOPS_WRAPPER_ACCOUNT_URL", "https://account.example.test/me")
+
+	appleAuthorized := &atomic.Bool{}
+	appleAuthorized.Store(true)
+	appleServer := appleMusicProbeServer(t, appleAuthorized)
+	defer appleServer.Close()
+	application.appleMusicBases = map[string]string{"amp": appleServer.URL, "web": appleServer.URL}
+
+	view := decodeBody(t, getAuth(t, application, "/v1/settings/streaming/applemusic"))
+	if view["wrapper_configured"] != true || view["wrapper_healthy"] != true || view["alac_ready"] != true || view["wrapper_logged_in"] != true {
+		t.Fatalf("wrapper view=%v", view)
+	}
+
+	wrapperAuthorized.Store(false)
+	body := decodeBody(t, getAuth(t, application, "/v1/settings/streaming/applemusic/status"))
+	if body["wrapper_healthy"] != true || body["alac_ready"] != false || body["wrapper_code"] != gamdl.CodeWrapperAuthFailed {
+		t.Fatalf("expired wrapper status=%v", body)
+	}
+	events := decodeBody(t, getAuth(t, application, "/v1/events"))
+	if events["count"] != float64(1) {
+		t.Fatalf("wrapper alert events=%v", events)
+	}
+	first := events["events"].([]any)[0].(map[string]any)
+	if first["name"] != gamdl.EventWrapperUnavailable || first["code"] != gamdl.CodeWrapperAuthFailed {
+		t.Fatalf("wrapper alert=%v", first)
+	}
+	// Cooldown suppresses duplicate alerts.
+	_ = decodeBody(t, getAuth(t, application, "/v1/settings/streaming/applemusic/status"))
+	events = decodeBody(t, getAuth(t, application, "/v1/events"))
+	if events["count"] != float64(1) {
+		t.Fatalf("wrapper cooldown duplicate events=%v", events)
+	}
+
+	wrapperAuthorized.Store(true)
+	body = decodeBody(t, getAuth(t, application, "/v1/settings/streaming/applemusic/status"))
+	if body["alac_ready"] != true || body["wrapper_health"].(map[string]any)["invalid"] != false {
+		t.Fatalf("recovered wrapper status=%v", body)
+	}
+	events = decodeBody(t, getAuth(t, application, "/v1/events"))
+	if events["count"] != float64(2) {
+		t.Fatalf("wrapper recovery events=%v", events)
+	}
+	last := events["events"].([]any)[1].(map[string]any)
+	if last["name"] != gamdl.EventWrapperRecovered || last["level"] != "info" {
+		t.Fatalf("wrapper recovery=%v", last)
+	}
+
+	wrapperHealthy.Store(false)
+}
+
+func TestGamdlStreamPassesWrapperEnvAndFallsBackWhenUnavailable(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	setAppleMusicTestCookieFile(t)
+	enableAppleMusicTestSource(t, application)
+
+	var wrapperHealthy atomic.Bool
+	wrapperHealthy.Store(true)
+	wrapper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if !wrapperHealthy.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"ok":false}`))
+			return
+		}
+		switch r.URL.Path {
+		case "/healthz":
+			_, _ = w.Write([]byte(`{"ok":true,"configured":true,"account_configured":true,"alac_ready":true}`))
+		case "/v1/account":
+			_, _ = w.Write([]byte(`{"ok":true,"logged_in":true,"alac_ready":true,"code":"WRAPPER_ACCOUNT_VALID"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer wrapper.Close()
+	t.Setenv("MUSICOPS_GAMDL_WRAPPER_URL", wrapper.URL)
+	t.Setenv("MUSICOPS_WRAPPER_ACCOUNT_URL", "https://account.example.test/me")
+	t.Setenv("MUSICOPS_GAMDL_CODEC_PRIORITY", "alac,aac-web")
+
+	fixture := filepath.Join(t.TempDir(), "fixture.flac")
+	if err := os.WriteFile(fixture, append(syntheticFLACAtRate(t, 96000, 24, 96000*5), make([]byte, 4096)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envFile := filepath.Join(t.TempDir(), "gamdl-env.txt")
+	t.Setenv("WRAPPER_TEST_ENV_FILE", envFile)
+	script := filepath.Join(t.TempDir(), "gamdl")
+	body := "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in --output-path) out=\"$2\"; shift 2;; *) shift;; esac; done\nprintf '%s\\n' \"$MUSICOPS_GAMDL_WRAPPER_URL\" \"$MUSICOPS_WRAPPER_ACCOUNT_URL\" \"$MUSICOPS_GAMDL_CODEC_PRIORITY\" > \"$WRAPPER_TEST_ENV_FILE\"\nmkdir -p \"$out/Artist/Album\"\ncp \"" + fixture + "\" \"$out/Artist/Album/01 Track.flac\"\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MUSICOPS_GAMDL_BIN", script)
+
+	itunes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"trackId":42,"trackName":"Test Track","artistName":"Test Artist","collectionName":"Test Album","trackTimeMillis":200000,"trackViewUrl":"https://music.apple.com/cn/album/test/1?i=42"}]}`))
+	}))
+	defer itunes.Close()
+	application.appleMusicBases = map[string]string{"itunes": itunes.URL}
+
+	previousDecoder := streamAudioDecoder
+	streamAudioDecoder = func([]byte) error { return nil }
+	t.Cleanup(func() { streamAudioDecoder = previousDecoder })
+
+	path, note, class, handled := application.tryGamdlStream(context.Background(), SearchPlan{
+		RootJobID: "root-wrapper", Query: "Test Artist Test Track",
+		ExpectedTitle: "Test Track", ExpectedArtist: "Test Artist",
+	})
+	if !handled || path == "" || class != "download" {
+		t.Fatalf("handled=%v path=%q class=%q note=%q", handled, path, class, note)
+	}
+	if !strings.Contains(note, "经 wrapper") {
+		t.Fatalf("note missing wrapper: %q", note)
+	}
+	raw, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{wrapper.URL, "https://account.example.test/me", "alac,aac-web"} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("gamdl env missing %q: %q", want, raw)
+		}
+	}
+
+	wrapperHealthy.Store(false)
+	path, note, class, handled = application.tryGamdlStream(context.Background(), SearchPlan{
+		RootJobID: "root-wrapper-fallback", Query: "Test Artist Test Track",
+		ExpectedTitle: "Test Track", ExpectedArtist: "Test Artist",
+	})
+	if !handled || path == "" || class != "download" {
+		t.Fatalf("fallback handled=%v path=%q class=%q note=%q", handled, path, class, note)
+	}
+	if strings.Contains(note, "经 wrapper") {
+		t.Fatalf("fallback note still claims wrapper: %q", note)
+	}
+	raw, err = os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 3 || lines[0] != "" {
+		t.Fatalf("fallback wrapper env was still passed: %q", raw)
+	}
+	if lines[1] != "" || lines[2] != "alac,aac-web" {
+		t.Fatalf("fallback env=%q", raw)
+	}
+}

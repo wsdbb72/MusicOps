@@ -20,3 +20,42 @@ services:
       retries: 3
     environment:
       TZ: ${TZ:-Asia/Shanghai}
+      # Optional Apple Music wrapper. Leave enabled/comments empty to keep
+      # the built-in wrapper off; setting an account or decrypt URL with no
+      # MUSICOPS_GAMDL_WRAPPER_URL starts it on loopback inside this container.
+      MUSICOPS_WRAPPER_ENABLED: ${MUSICOPS_WRAPPER_ENABLED:-0}
+      MUSICOPS_GAMDL_WRAPPER_URL: ${MUSICOPS_GAMDL_WRAPPER_URL:-}
+      MUSICOPS_WRAPPER_ACCOUNT_URL: ${MUSICOPS_WRAPPER_ACCOUNT_URL:-}
+      MUSICOPS_WRAPPER_ACCOUNT_TOKEN: ${MUSICOPS_WRAPPER_ACCOUNT_TOKEN:-}
+      MUSICOPS_WRAPPER_DECRYPT_URL: ${MUSICOPS_WRAPPER_DECRYPT_URL:-}
+      MUSICOPS_GAMDL_CODEC_PRIORITY: ${MUSICOPS_GAMDL_CODEC_PRIORITY:-}
+
+  # Optional sidecar profile (built locally from this repository):
+  #   docker compose --profile apple-music-wrapper up -d --build
+  # It listens only on the private compose network (expose, no ports) and is
+  # never published to the host. Set MUSICOPS_GAMDL_WRAPPER_URL to
+  # http://apple-music-wrapper:8090 to use it instead of the built-in mode.
+  apple-music-wrapper:
+    profiles: ["apple-music-wrapper"]
+    image: ${MUSICOPS_WRAPPER_IMAGE:-musicops-apple-music-wrapper:local}
+    build:
+      context: ..
+      dockerfile: services/apple-music-wrapper/Dockerfile
+      args:
+        VERSION: ${MUSICOPS_WRAPPER_VERSION:-dev}
+    platform: linux/amd64
+    container_name: musicops-apple-music-wrapper
+    restart: unless-stopped
+    expose:
+      - "8090"
+    environment:
+      MUSICOPS_WRAPPER_LISTEN: 0.0.0.0:8090
+      MUSICOPS_WRAPPER_ACCOUNT_URL: ${MUSICOPS_WRAPPER_ACCOUNT_URL:-}
+      MUSICOPS_WRAPPER_ACCOUNT_TOKEN: ${MUSICOPS_WRAPPER_ACCOUNT_TOKEN:-}
+      MUSICOPS_WRAPPER_DECRYPT_URL: ${MUSICOPS_WRAPPER_DECRYPT_URL:-}
+    healthcheck:
+      test: ["CMD", "/opt/musicops/apple-music-wrapper", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

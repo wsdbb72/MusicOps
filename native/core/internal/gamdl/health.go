@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// HealthState is the persisted Apple Music cookie health. It lives in the
-// settings store so a restart does not re-alert on every status poll.
+// HealthState is the persisted Apple Music cookie/wrapper health. It lives
+// in the settings store so a restart does not re-alert on every status poll.
 type HealthState struct {
 	Invalid     bool   `json:"invalid"`
 	Code        string `json:"code,omitempty"`
@@ -32,14 +32,21 @@ type AlertEvent struct {
 
 // Event names are shared with the companion tgbot.
 const (
-	EventCookieInvalid   = "streaming.applemusic.cookie_invalid"
-	EventCookieRecovered = "streaming.applemusic.cookie_recovered"
-	CodeCookieExpired    = "APPLEMUSIC_COOKIE_EXPIRED"
-	CodeCookieMissing    = "APPLEMUSIC_COOKIE_MISSING"
-	CodeCookieRecovered  = "APPLEMUSIC_COOKIE_RECOVERED"
+	EventCookieInvalid      = "streaming.applemusic.cookie_invalid"
+	EventCookieRecovered    = "streaming.applemusic.cookie_recovered"
+	EventWrapperUnavailable = "streaming.applemusic.wrapper_unavailable"
+	EventWrapperRecovered   = "streaming.applemusic.wrapper_recovered"
+
+	CodeCookieExpired      = "APPLEMUSIC_COOKIE_EXPIRED"
+	CodeCookieMissing      = "APPLEMUSIC_COOKIE_MISSING"
+	CodeCookieRecovered    = "APPLEMUSIC_COOKIE_RECOVERED"
+	CodeWrapperUnavailable = "APPLEMUSIC_WRAPPER_UNAVAILABLE"
+	CodeWrapperAuthFailed  = "APPLEMUSIC_WRAPPER_AUTH_FAILED"
+	CodeWrapperRecovered   = "APPLEMUSIC_WRAPPER_RECOVERED"
 )
 
-// DefaultAlertCooldown keeps a dead login from producing one alert per poll.
+// DefaultAlertCooldown keeps a dead login or wrapper from producing one
+// alert per poll.
 const DefaultAlertCooldown = 6 * time.Hour
 
 // HealthDecision reports what a single observation changed.
@@ -49,9 +56,52 @@ type HealthDecision struct {
 	Recovered *AlertEvent
 }
 
-// Observe advances the state machine. valid clears an active alert and emits
-// one recovery event; invalid emits at most one alert per cooldown window.
+type healthPolicy struct {
+	source           string
+	eventPrefix      string
+	invalidEvent     string
+	recoveredEvent   string
+	invalidCode      string
+	recoveredCode    string
+	invalidMessage   string
+	recoveredMessage string
+}
+
+var cookieHealthPolicy = healthPolicy{
+	source:           "applemusic",
+	eventPrefix:      "applemusic-cookie",
+	invalidEvent:     EventCookieInvalid,
+	recoveredEvent:   EventCookieRecovered,
+	invalidCode:      CodeCookieExpired,
+	recoveredCode:    CodeCookieRecovered,
+	invalidMessage:   "Apple Music Cookie 登录态已失效",
+	recoveredMessage: "Apple Music Cookie 登录态已恢复，管理员告警已自动清除。",
+}
+
+var wrapperHealthPolicy = healthPolicy{
+	source:           "applemusic-wrapper",
+	eventPrefix:      "applemusic-wrapper",
+	invalidEvent:     EventWrapperUnavailable,
+	recoveredEvent:   EventWrapperRecovered,
+	invalidCode:      CodeWrapperUnavailable,
+	recoveredCode:    CodeWrapperRecovered,
+	invalidMessage:   "Apple Music wrapper 不可用",
+	recoveredMessage: "Apple Music wrapper 已恢复，管理员告警已自动清除。",
+}
+
+// Observe advances the cookie state machine. valid clears an active alert
+// and emits one recovery event; invalid emits at most one alert per cooldown.
 func (s *HealthState) Observe(valid bool, code, reason string, now time.Time, cooldown time.Duration) HealthDecision {
+	return s.observe(cookieHealthPolicy, valid, code, reason, now, cooldown)
+}
+
+// ObserveWrapper advances the wrapper state machine with the same cooldown
+// and recovery rules but distinct event names and codes.
+func (s *HealthState) ObserveWrapper(valid bool, code, reason string, now time.Time, cooldown time.Duration) HealthDecision {
+	return s.observe(wrapperHealthPolicy, valid, code, reason, now, cooldown)
+}
+
+func (s *HealthState) observe(policy healthPolicy, valid bool, code, reason string, now time.Time, cooldown time.Duration) HealthDecision {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -71,12 +121,12 @@ func (s *HealthState) Observe(valid bool, code, reason string, now time.Time, co
 		s.LastAlertNS = 0
 		s.AlertCount = 0
 		event := &AlertEvent{
-			ID:      fmt.Sprintf("applemusic-cookie-recovered-%d", nowNS),
-			Name:    EventCookieRecovered,
+			ID:      fmt.Sprintf("%s-recovered-%d", policy.eventPrefix, nowNS),
+			Name:    policy.recoveredEvent,
 			Level:   "info",
-			Source:  "applemusic",
-			Code:    CodeCookieRecovered,
-			Message: "Apple Music Cookie 登录态已恢复，管理员告警已自动清除。",
+			Source:  policy.source,
+			Code:    policy.recoveredCode,
+			Message: policy.recoveredMessage,
 			AtNS:    nowNS,
 		}
 		return HealthDecision{Changed: true, Recovered: event}
@@ -93,17 +143,25 @@ func (s *HealthState) Observe(valid bool, code, reason string, now time.Time, co
 	}
 	s.AlertCount++
 	s.LastAlertNS = nowNS
-	message := "Apple Music Cookie 登录态已失效"
+	message := policy.invalidMessage
 	if reason != "" {
 		message += "（" + reason + "）"
 	}
-	message += "，请更新 Cookie。"
+	if policy.invalidEvent == EventCookieInvalid {
+		message += "，请更新 Cookie。"
+	} else {
+		message += "，请检查 wrapper 服务或账号配置。"
+	}
+	alertCode := code
+	if alertCode == "" {
+		alertCode = policy.invalidCode
+	}
 	event := &AlertEvent{
-		ID:      fmt.Sprintf("applemusic-cookie-invalid-%d", nowNS),
-		Name:    EventCookieInvalid,
+		ID:      fmt.Sprintf("%s-invalid-%d", policy.eventPrefix, nowNS),
+		Name:    policy.invalidEvent,
 		Level:   "error",
-		Source:  "applemusic",
-		Code:    code,
+		Source:  policy.source,
+		Code:    alertCode,
 		Message: message,
 		AtNS:    nowNS,
 		Count:   s.AlertCount,

@@ -74,4 +74,24 @@ case ":$PATH:" in
 esac
 export PATH
 
+# Optional Apple Music wrapper: starts when explicitly enabled or when an
+# account/decrypt upstream is configured and no external wrapper URL was
+# supplied. Loopback inside this container; never publishes another port.
+# Missing credentials leave the core untouched.
+if [ -x /opt/musicops/apple-music-wrapper ]; then
+  start_wrapper=0
+  if [ "${MUSICOPS_WRAPPER_ENABLED:-0}" = "1" ]; then
+    start_wrapper=1
+  fi
+  if [ -z "${MUSICOPS_GAMDL_WRAPPER_URL:-}" ] && { [ -n "${MUSICOPS_WRAPPER_ACCOUNT_URL:-}" ] || [ -n "${MUSICOPS_WRAPPER_DECRYPT_URL:-}" ]; }; then
+    start_wrapper=1
+  fi
+  if [ "$start_wrapper" = "1" ]; then
+    /opt/musicops/apple-music-wrapper --listen "${MUSICOPS_WRAPPER_INTERNAL_LISTEN:-127.0.0.1:8090}" &
+    if [ -z "${MUSICOPS_GAMDL_WRAPPER_URL:-}" ]; then
+      export MUSICOPS_GAMDL_WRAPPER_URL="http://127.0.0.1:8090"
+    fi
+  fi
+fi
+
 exec musicops --state-dir "$STATE_DIR" --backup-dir "$BACKUP_DIR" --listen 0.0.0.0:8080

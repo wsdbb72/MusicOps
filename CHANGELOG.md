@@ -1,3 +1,9 @@
+MusicOps 1.1.2
+
+- **Apple Music `wrapper` 打包集成**：新增可审计的 Go wrapper 服务（`native/core/cmd/apple-music-wrapper`、`native/core/internal/applemusicwrapper`）与 `services/apple-music-wrapper/`（Dockerfile、entrypoint、中文 README）；主镜像内置 wrapper 二进制，默认关闭，仅在 `MUSICOPS_WRAPPER_ENABLED=1` 或配置上游账号/解密地址时于容器回环 `127.0.0.1:8090` 启动；`docker/compose.yaml` 提供可选 `apple-music-wrapper` profile sidecar，仅内网 `expose: 8090`、不发布宿主机端口；Docker 发布工作流增加 wrapper 镜像构建与健康检查。
+- **Wrapper 探活、状态字段与降级**：新增 `MUSICOPS_GAMDL_WRAPPER_URL`、`MUSICOPS_GAMDL_CODEC_PRIORITY`、`MUSICOPS_WRAPPER_ACCOUNT_URL`（及可选 `MUSICOPS_WRAPPER_DECRYPT_URL`、`MUSICOPS_WRAPPER_ACCOUNT_TOKEN`）；核心仅接受回环/私有/内网 Docker 服务名 wrapper 地址，子进程环境变量白名单透传并剥离其他 `MUSICOPS_` 凭据；日志与接口不回显账号密码/token/cookie；设置页、状态与 `/v1/events` 返回 `wrapper_configured`、`wrapper_healthy`、`alac_ready`；wrapper 不可用或账号认证失效时发出 `streaming.applemusic.wrapper_unavailable`（6 小时冷却防刷屏），恢复后自动清除并发出 `streaming.applemusic.wrapper_recovered`，同时自动降级直连 gamdl，不阻塞主流程。
+- **回归与验证**：新增 wrapper 配置/监听地址校验、账号与解密代理脱敏、健康检查、gamdl 子进程环境变量透传与密钥剥离、wrapper 告警冷却/恢复、Apple Music 状态字段与不可用自动降级测试；`go test ./...` 与重点包 `-race` 通过；版本升至 `1.1.2`。
+
 MusicOps 1.1.1
 
 - **Apple Music gamdl 高音质下载接入**：新增 `internal/gamdl` 包装 gamdl CLI（`--song-codec-priority alac` 优先 Hi-Res 无损 ALAC），支持 `MUSICOPS_GAMDL_BIN`、`MUSICOPS_GAMDL_COOKIES_PATH`、`MUSICOPS_APPLE_STOREFRONT`；Cookie-Editor JSON / Netscape Cookie 自动转换为 0600 临时 Netscape `cookies.txt`，子进程输出全量脱敏，绝不输出 cookie/token。ALAC 输出经 ffmpeg 转为无损 FLAC 并校验，统一走刮削、去序号命名与歌词 `来自:MusicOps` 署名；已接入 Qobuz 之后、四站之前的高音质优先检索、流媒体回退 Hi-Res 探测与全库音质升级链路，未配置时静默跳过。

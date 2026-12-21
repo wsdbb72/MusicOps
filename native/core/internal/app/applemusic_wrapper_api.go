@@ -90,6 +90,15 @@ type appleMusicWrapperLoginReply struct {
 	ALACReady    *bool                           `json:"alac_ready"`
 }
 
+// appleMusicLoginPrerequisiteMessage distinguishes a missing user-uploaded
+// Apple Music APK from an unpackaged wrapper-v2 runtime.
+func (a *App) appleMusicLoginPrerequisiteMessage() string {
+	if a.appleMusicWrapperExternalURL() == "" && !a.appleMusicWrapperAPKReady() {
+		return applemusicwrapper.MissingAPKMessage
+	}
+	return applemusicwrapper.LoginNotConfiguredMessage
+}
+
 func (a *App) appleMusicLoginTTL() time.Duration {
 	if a != nil && a.appleMusicLoginTTLOverride > 0 {
 		return a.appleMusicLoginTTLOverride
@@ -218,7 +227,7 @@ func normalizeAppleMusicPhoneOptions(options []applemusicwrapper.PhoneOption) []
 func (a *App) callAppleMusicWrapperLogin(ctx context.Context, path string, payload any, secrets ...string) (appleMusicWrapperLoginReply, error) {
 	base := strings.TrimRight(strings.TrimSpace(a.appleMusicWrapperURL()), "/")
 	if base == "" {
-		return appleMusicWrapperLoginReply{}, errors.New(applemusicwrapper.LoginNotConfiguredMessage)
+		return appleMusicWrapperLoginReply{}, errors.New(a.appleMusicLoginPrerequisiteMessage())
 	}
 	if err := gamdl.ValidateWrapperURL(base); err != nil {
 		return appleMusicWrapperLoginReply{}, errors.New("Apple Music wrapper 地址无效")
@@ -226,7 +235,10 @@ func (a *App) callAppleMusicWrapperLogin(ctx context.Context, path string, paylo
 	protocol, protocolErr := detectAppleMusicWrapperProtocol(ctx, base)
 	if protocolErr != nil {
 		// An unreachable or unstarted wrapper must never fall through to a
-		// simulated login; report the honest not-configured reason.
+		// simulated login; report the honest prerequisite reason.
+		if a.appleMusicWrapperExternalURL() == "" && !a.appleMusicWrapperAPKReady() {
+			return appleMusicWrapperLoginReply{}, errors.New(applemusicwrapper.MissingAPKMessage)
+		}
 		return appleMusicWrapperLoginReply{}, errors.New(applemusicwrapper.LoginNotConfiguredMessage + "（" + sanitizeAppleMusicMessage(protocolErr.Error(), secrets...) + "）")
 	}
 	if protocol == appleMusicWrapperProtocolV2 {
@@ -385,7 +397,7 @@ func (a *App) appleMusicWrapperLoginStart(w http.ResponseWriter, r *http.Request
 		session.Error = sanitizeAppleMusicMessage(callErr.Error(), password)
 		session.Message = session.Error
 		session.clearSecrets()
-		if strings.Contains(session.Error, applemusicwrapper.LoginNotConfiguredMessage) {
+		if applemusicwrapper.IsLoginNotConfiguredMessage(session.Error) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"ok":            false,
 				"session_id":    session.ID,
@@ -662,7 +674,7 @@ func (a *App) appleMusicWrapperLoginVerify(w http.ResponseWriter, r *http.Reques
 		a.appleMusicLoginMu.Unlock()
 		status := http.StatusBadRequest
 		codeName := "LOGIN_FAILED"
-		if strings.Contains(message, applemusicwrapper.LoginNotConfiguredMessage) {
+		if applemusicwrapper.IsLoginNotConfiguredMessage(message) {
 			status = http.StatusServiceUnavailable
 			codeName = applemusicwrapper.LoginStatusNotConfigured
 		}
@@ -891,17 +903,19 @@ func (a *App) appleMusicWrapperUploadAPK(w http.ResponseWriter, r *http.Request)
 	restartErr := a.restartAppleMusicWrapper()
 	assets := applemusicwrapper.WrapperV2AssetsDir()
 	ready := a.appleMusicWrapperExternalURL() != "" || applemusicwrapper.WrapperV2Ready(apkPath, applemusicwrapper.WrapperV2RootFSDir(apkPath), assets)
-	message := "Apple Music APK 已校验并保存，真实 wrapper-v2 正在初始化"
+	message := "Apple Music APK 已校验并保存，已自动热切换真实 wrapper-v2 并就绪"
 	if a.appleMusicWrapperExternalURL() != "" {
 		message = "Apple Music APK 已保存（当前使用外部 wrapper）"
 	} else if !applemusicwrapper.WrapperV2RuntimeReady(assets) {
 		message = "Apple Music APK 已保存，但当前运行环境未打包真实 wrapper-v2，登录与解密尚未就绪"
 	} else if restartErr != nil {
-		message = "Apple Music APK 已保存并校验；内置 wrapper 暂未启动，可稍后重试或检查包装环境"
+		message = "Apple Music APK 已保存并校验；内置 wrapper 热切换未完成：" + sanitizeAppleMusicMessage(restartErr.Error())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
 		"apk_ready": ready,
+		"healthy":   restartErr == nil,
+		"restarted": restartErr == nil && a.appleMusicWrapperExternalURL() == "",
 		"message":   message,
 	})
 }

@@ -699,8 +699,7 @@ func (r *runner) runLive() error {
 	// inherit the core's stderr (for example the built-in wrapper forwards
 	// its logs there), and a pipe would keep Wait blocked until every
 	// descendant closes its copy even after the core itself has exited.
-	stderrPath := filepath.Join(work, "core-stderr.log")
-	stderrFile, err := os.OpenFile(stderrPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	stderrFile, stderrPath, err := openSmokeStderr(work)
 	if err != nil {
 		_ = stdin.Close()
 		return err
@@ -762,6 +761,21 @@ func (r *runner) runLive() error {
 	r.check("cookie_never_persisted", func() error { return checkCookieAbsent(stateDir, searchCookie) })
 	r.check("transcode_roundtrip", func() error { return r.checkTranscode(stateDir) })
 	return nil
+}
+
+// openSmokeStderr creates the caller-supplied WorkDir (which may be a nested
+// path that does not exist yet, as in the macOS installer test) before opening
+// core-stderr.log.
+func openSmokeStderr(work string) (*os.File, string, error) {
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		return nil, "", fmt.Errorf("create smoke work directory: %w", err)
+	}
+	stderrPath := filepath.Join(work, "core-stderr.log")
+	file, err := os.OpenFile(stderrPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, "", err
+	}
+	return file, stderrPath, nil
 }
 
 func randomPassword(n int) (string, error) {

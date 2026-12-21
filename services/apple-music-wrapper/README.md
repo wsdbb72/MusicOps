@@ -22,8 +22,11 @@ Linux amd64 主镜像在 `/opt/musicops/wrapper-v2` 直接打包真实开源
 按上游 profile 校验 manifest、每个 Apple 原生库 SHA-256 与 ELF 架构后暂存到受控 rootfs
 （默认 `/config/profile/state/native/applemusic-wrapper/rootfs`），并保留已有会话/设备身份。
 默认 APK 路径 `/config/profile/state/native/applemusic-wrapper/apple-music.apk`。缺少 APK 或校验
-失败时 `apk_ready=false`、`alac_ready=false`，登录接口明确返回“未配置真实 Apple 登录组件”，绝不
-模拟验证码发送或伪造登录成功。
+失败时 `apk_ready=false`、`alac_ready=false`，缺少 APK 时登录接口明确返回“尚未上传 Apple Music APK
+（需 Apple Music 3.6.0-beta build 1109 x86_64 单 APK 或含 base.apk + split_config.x86_64.apk 的
+APKM），请先在 /am_auth 发送 APK 文件或上传至持久化目录后重试”，绝不模拟验证码发送或伪造登录成功。
+通过 `POST /api/applemusic/wrapper/apk` 上传或直接写入持久化 APK 路径后，核心会自动安全关闭旧 stub、
+启动真实 `wrapperd` 并复测健康，无需重启容器。
 
 ### 2. 独立 sidecar（兼容）
 

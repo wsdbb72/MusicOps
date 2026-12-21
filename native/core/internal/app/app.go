@@ -223,6 +223,7 @@ type App struct {
 	// Apple Music wrapper runtime and admin login state. The wrapper process
 	// is loopback-only; login passwords and 2FA codes only live in memory.
 	appleMusicWrapperMu          sync.Mutex
+	appleMusicWrapperOpMu        sync.Mutex
 	appleMusicWrapperProc        *appleMusicWrapperProcess
 	appleMusicWrapperBase        string
 	appleMusicWrapperLastAttempt time.Time

@@ -251,7 +251,7 @@ func TestAppleMusicWrapperLoginNotConfiguredNeverFakesSuccess(t *testing.T) {
 	if body["state"] != "failed" || body["code"] != "APPLEMUSIC_WRAPPER_LOGIN_NOT_CONFIGURED" {
 		t.Fatalf("not-configured body=%v", body)
 	}
-	if !strings.Contains(fmt.Sprint(body["message"]), "未配置真实 Apple 登录组件") {
+	if !strings.Contains(fmt.Sprint(body["message"]), "尚未上传 Apple Music APK") || !strings.Contains(fmt.Sprint(body["message"]), "/am_auth") {
 		t.Fatalf("not-configured message=%v", body)
 	}
 }

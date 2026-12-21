@@ -116,6 +116,7 @@ func (a *App) appleMusicCodecPriority() string {
 // from the environment only so the address and any account token stay out
 // of the settings documents and the WebUI response.
 func (a *App) appleMusicWrapperURL() string {
+	a.maybeHotSwitchAppleMusicWrapper()
 	return a.ensureAppleMusicWrapperBaseURL()
 }
 

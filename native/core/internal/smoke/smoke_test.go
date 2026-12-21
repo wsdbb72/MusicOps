@@ -25,6 +25,26 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
+func TestOpenSmokeStderrCreatesNestedWorkDir(t *testing.T) {
+	work := filepath.Join(t.TempDir(), "installed-app-smoke", "nested", "work")
+	file, path, err := openSmokeStderr(work)
+	if err != nil {
+		t.Fatalf("openSmokeStderr on missing nested work dir: %v", err)
+	}
+	defer file.Close()
+	if path != filepath.Join(work, "core-stderr.log") {
+		t.Fatalf("stderr path=%s", path)
+	}
+	if info, err := os.Stat(work); err != nil || !info.IsDir() {
+		t.Fatalf("work dir not created: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(work); err == nil && info.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("work dir mode=%o, want 0700", info.Mode().Perm())
+		}
+	}
+}
+
 func TestCheckNoPython(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "musicops"), "binary")

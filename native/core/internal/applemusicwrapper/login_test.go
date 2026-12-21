@@ -81,7 +81,7 @@ func TestWrapperLoginHTTPRejectsFakeFlowAndRedactsSecrets(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &started); err != nil {
 		t.Fatal(err)
 	}
-	if started.OK || started.Code != LoginStatusNotConfigured || !strings.Contains(started.Message, LoginNotConfiguredMessage) {
+	if started.OK || started.Code != LoginStatusNotConfigured || !strings.Contains(started.Message, "build 1109 x86_64") {
 		t.Fatalf("started=%+v", started)
 	}
 	code := "654321"
@@ -111,6 +111,40 @@ func TestWrapperLoginHTTPRejectsFakeFlowAndRedactsSecrets(t *testing.T) {
 	}
 	if health.Code != "APPLEMUSIC_WRAPPER_RUNTIME_NOT_CONFIGURED" {
 		t.Fatalf("health code=%q", health.Code)
+	}
+}
+
+func TestWrapperLoginWithoutAPKReturnsExactUploadHint(t *testing.T) {
+	server := New(Config{Listen: "127.0.0.1:0", APKPath: filepath.Join(t.TempDir(), "apple-music.apk")}, nil, nil)
+	handler := server.Handler()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/v1/login/start", strings.NewReader(`{"email":"dd123@outlook.com","password":"secret-password","prefer_sms":true}`))
+	request.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var started struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &started); err != nil {
+		t.Fatal(err)
+	}
+	if started.Code != LoginStatusNotConfigured || !strings.Contains(started.Message, MissingAPKMessage) || !strings.Contains(started.Message, "/am_auth") {
+		t.Fatalf("started=%+v", started)
+	}
+	if strings.Contains(recorder.Body.String(), "未配置真实 Apple 登录组件") || strings.Contains(recorder.Body.String(), "secret-password") {
+		t.Fatalf("unexpected message: %s", recorder.Body.String())
+	}
+	healthRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(healthRecorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	var health Status
+	if err := json.Unmarshal(healthRecorder.Body.Bytes(), &health); err != nil {
+		t.Fatal(err)
+	}
+	if health.Code != "APPLEMUSIC_WRAPPER_APK_MISSING" || !strings.Contains(health.Message, "/am_auth") {
+		t.Fatalf("health=%+v", health)
 	}
 }
 

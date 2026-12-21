@@ -236,10 +236,10 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	message := "未配置真实 Apple 登录组件；仅真实 wrapper-v2 可连接 Apple"
 	if !apkReady {
 		code = "APPLEMUSIC_WRAPPER_APK_MISSING"
-		message = "wrapper 已运行，但尚未上传 Apple Music APK；ALAC 解密未就绪"
+		message = MissingAPKMessage
 		if s.apkFilePresent() {
 			code = "APPLEMUSIC_WRAPPER_RUNTIME_NOT_CONFIGURED"
-			message = "Apple Music APK 已保存，但真实 wrapper-v2 运行时或校验暂存尚未就绪"
+			message = "Apple Music APK 已保存，但未通过 build 1109 x86_64 校验暂存或真实 wrapper-v2 运行时未就绪"
 		}
 	}
 	writeJSON(w, http.StatusOK, Status{
@@ -372,6 +372,10 @@ func (s *Server) loginStart(w http.ResponseWriter, r *http.Request) {
 		s.writeLoginError(w, err)
 		return
 	}
+	if err := s.loginUnavailable(); err != nil {
+		s.writeLoginError(w, err)
+		return
+	}
 	session, err := s.login.Start(body.Email, body.Password, body.PreferSMS)
 	if err != nil {
 		s.writeLoginError(w, err)
@@ -394,6 +398,10 @@ func (s *Server) loginSelectPhone(w http.ResponseWriter, r *http.Request) {
 		s.writeLoginError(w, err)
 		return
 	}
+	if err := s.loginUnavailable(); err != nil {
+		s.writeLoginError(w, err)
+		return
+	}
 	session, err := s.login.SelectPhone(body.SessionID, body.PhoneID)
 	if err != nil {
 		s.writeLoginError(w, err)
@@ -413,6 +421,10 @@ func (s *Server) loginVerify(w http.ResponseWriter, r *http.Request) {
 		Code      string `json:"code"`
 	}
 	if err := decodeLoginBody(w, r, &body); err != nil {
+		s.writeLoginError(w, err)
+		return
+	}
+	if err := s.loginUnavailable(); err != nil {
 		s.writeLoginError(w, err)
 		return
 	}
@@ -467,7 +479,26 @@ func (s *Server) loginStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, Status{OK: false, Code: "METHOD_NOT_ALLOWED"})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.login.Status(r.URL.Query().Get("session_id")))
+	status := s.login.Status(r.URL.Query().Get("session_id"))
+	if err := s.loginUnavailable(); err != nil {
+		status.Message = err.Error()
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+// loginUnavailable refuses a local (stub) login when the real wrapper-v2
+// runtime or uploaded APK is not ready, with an accurate missing-APK hint.
+func (s *Server) loginUnavailable() error {
+	if s.apkReady() {
+		return nil
+	}
+	message := LoginNotConfiguredMessage
+	if !s.apkFilePresent() {
+		message = MissingAPKMessage
+	} else {
+		message = "Apple Music APK 已保存，但未通过 build 1109 x86_64 校验暂存或真实 wrapper-v2 运行时未就绪，请重新上传匹配的 APK"
+	}
+	return &LoginError{Code: LoginStatusNotConfigured, Message: message, Status: 503}
 }
 
 func decodeLoginBody(w http.ResponseWriter, r *http.Request, target any) error {

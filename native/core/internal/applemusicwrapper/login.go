@@ -31,10 +31,23 @@ const (
 	defaultMaskedLoginPhone          = "+86 ***1234"
 )
 
-// LoginNotConfiguredMessage is returned whenever the lightweight built-in
-// wrapper is asked to perform an Apple login. Only the real wrapper-v2
-// runtime can talk to Apple; this process never fabricates a login.
+// LoginNotConfiguredMessage is returned when the lightweight built-in
+// wrapper is asked to perform an Apple login without the real wrapper-v2
+// runtime. Only the real wrapper-v2 runtime can talk to Apple; this process
+// never fabricates a login.
 const LoginNotConfiguredMessage = "未配置真实 Apple 登录组件"
+
+// MissingAPKMessage is returned when the real wrapper runtime is packaged but
+// the user has not uploaded the required authorized Apple Music package yet.
+const MissingAPKMessage = "尚未上传 Apple Music APK（需 Apple Music 3.6.0-beta build 1109 x86_64 单 APK 或含 base.apk + split_config.x86_64.apk 的 APKM），请先在 /am_auth 发送 APK 文件或上传至持久化目录后重试"
+
+// IsLoginNotConfiguredMessage reports whether a message describes a missing
+// APPLE wrapper/APK prerequisite rather than invalid credentials.
+func IsLoginNotConfiguredMessage(message string) bool {
+	return strings.Contains(message, LoginNotConfiguredMessage) ||
+		strings.Contains(message, MissingAPKMessage) ||
+		strings.Contains(message, "尚未上传 Apple Music APK")
+}
 
 // PhoneOption is one masked 2FA destination shown to the administrator.
 type PhoneOption struct {

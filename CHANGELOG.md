@@ -1,3 +1,9 @@
+MusicOps 1.1.11
+
+- **缺 APK 文案与上传热切换修复**：内置轻量 wrapper 在缺少 Apple Music APK 时统一返回清晰指引“尚未上传 Apple Music APK（需 Apple Music 3.6.0-beta build 1109 x86_64 单 APK 或含 base.apk + split_config.x86_64.apk 的 APKM），请先在 /am_auth 发送 APK 文件或上传至持久化目录后重试”，不再只显示“未配置真实 Apple 登录组件”；`POST /api/applemusic/wrapper/apk` 保存并校验成功后自动安全关闭旧 stub/旧 wrapperd，拉起真实 `wrapperd` 并轮询 `/health` 复测健康；持久化目录中手动放入的 APK 也会在下一次探测时自动暂存并热切换，无需 SSH 重启容器。将核心 HTTP 读写超时放宽至 10 分钟，匹配 256 MiB APK 上传与校验耗时。
+- **macOS CI 冒烟修复**：`internal/smoke/smoke.go` 在打开 `core-stderr.log` 前执行 `os.MkdirAll(work, 0o700)`，修复 macOS 原生安装器测试传入不存在嵌套 `WorkDir` 时失败的回归，并新增单元测试覆盖。
+- **合规与回归验证**：Apple 专有 APK 仍绝不进入 Git 仓库或 Docker 镜像，仅由用户上传至持久化目录；`go vet ./internal/applemusicwrapper ./internal/smoke ./internal/app` 与 `go test ./internal/applemusicwrapper ./internal/smoke ./internal/app -run TestAppleMusicWrapper` 通过；版本升至 `1.1.11`。
+
 MusicOps 1.1.10
 
 - **CI 发布门禁修复**：Windows 桌面发布作业的打包冒烟 `TestBundle` 在 `internal/smoke` 触发 `panic: test timed out after 10m0s`，原因是 `runLive` 收尾时等待核心子进程退出：Windows 不支持 `os.Interrupt`，核心被强制结束后，内置 `apple-music-wrapper` 仍继承并持有冒烟的 stderr 管道，且未纳入托管子进程清理组，导致 `cmd.Wait` 永久阻塞。现将内置 wrapper 纳入托管子进程清理组/进程组并在停止时整组终止；冒烟核心改以 `--parent-pipe`  stdin 关闭优雅停止，stderr 落到普通文件（不创建继承管道）并设置 `WaitDelay` 与有界等待，同时排空 stdout，彻底避免后代持有句柄阻塞等待。

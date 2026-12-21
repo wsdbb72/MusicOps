@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -10,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/applemusicwrapper"
 )
 
 const (
@@ -21,8 +24,24 @@ const (
 // always launched on a loopback address so it can never be reached from a
 // public interface.
 type appleMusicWrapperProcess struct {
-	cmd  *exec.Cmd
-	done chan struct{}
+	cmd    *exec.Cmd
+	done   chan struct{}
+	apkSig string
+}
+
+// appleMusicWrapperAPKSignature cheaply fingerprints the uploaded APK so a
+// manually copied package in the persistent directory is detected without
+// re-hashing the whole file on every request.
+func (a *App) appleMusicWrapperAPKSignature() string {
+	path := a.appleMusicWrapperAPKPath()
+	if path == "" {
+		return ""
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return ""
+	}
+	return strconv.FormatInt(info.Size(), 10) + ":" + strconv.FormatInt(info.ModTime().UnixNano(), 10)
 }
 
 func (a *App) appleMusicWrapperExternalURL() string {
@@ -204,7 +223,8 @@ func (a *App) ensureAppleMusicWrapperBaseURL() string {
 		a.appleMusicWrapperLastErr = err.Error()
 		return ""
 	}
-	env := wrapperChildEnv(listen, a.appleMusicWrapperAPKPath())
+	apkPath := a.appleMusicWrapperAPKPath()
+	env := wrapperChildEnv(listen, apkPath)
 	cmd := exec.Command(binary, "--listen", listen)
 	cmd.Env = env
 	// The wrapper logs only method/path/status and sanitized structured codes,
@@ -228,7 +248,7 @@ func (a *App) ensureAppleMusicWrapperBaseURL() string {
 		a.appleMusicWrapperLastErr = "内置 wrapper 进程托管失败"
 		return ""
 	}
-	proc := &appleMusicWrapperProcess{cmd: cmd, done: make(chan struct{})}
+	proc := &appleMusicWrapperProcess{cmd: cmd, done: make(chan struct{}), apkSig: a.appleMusicWrapperAPKSignature()}
 	a.appleMusicWrapperProc = proc
 	a.appleMusicWrapperBase = "http://" + listen
 	a.appleMusicWrapperLastErr = ""
@@ -274,12 +294,39 @@ func (a *App) waitAppleMusicWrapper(proc *appleMusicWrapperProcess) {
 	a.appleMusicWrapperMu.Unlock()
 }
 
-// restartAppleMusicWrapper stops a running built-in child and starts a fresh
-// one (used after an APK upload). External wrappers are left untouched.
+// maybeHotSwitchAppleMusicWrapper transparently replaces a running stub when
+// an authorized APK appears in the persistent upload directory (for example
+// copied by an operator or the Telegram bot while the container stays up).
+func (a *App) maybeHotSwitchAppleMusicWrapper() {
+	if a.appleMusicWrapperExternalURL() != "" || !a.appleMusicWrapperBuiltinEnabled() {
+		return
+	}
+	sig := a.appleMusicWrapperAPKSignature()
+	if sig == "" {
+		return
+	}
+	if !applemusicwrapper.WrapperV2RuntimeReady(applemusicwrapper.WrapperV2AssetsDir()) {
+		return
+	}
+	a.appleMusicWrapperMu.Lock()
+	proc := a.appleMusicWrapperProc
+	changed := proc != nil && proc.apkSig != sig
+	a.appleMusicWrapperMu.Unlock()
+	if changed {
+		_ = a.restartAppleMusicWrapper()
+	}
+}
+
+// restartAppleMusicWrapper safely stops the old built-in child (stub or
+// wrapperd), starts a fresh one from the staged APK, and probes health so the
+// real wrapper-v2 is ready without a container restart. External wrappers are
+// left untouched.
 func (a *App) restartAppleMusicWrapper() error {
 	if a.appleMusicWrapperExternalURL() != "" {
 		return nil
 	}
+	a.appleMusicWrapperOpMu.Lock()
+	defer a.appleMusicWrapperOpMu.Unlock()
 	a.stopAppleMusicWrapper()
 	if !a.appleMusicWrapperBuiltinEnabled() {
 		return nil
@@ -291,7 +338,8 @@ func (a *App) restartAppleMusicWrapper() error {
 	a.appleMusicWrapperLastAttempt = time.Time{}
 	a.appleMusicWrapperLastErr = ""
 	a.appleMusicWrapperMu.Unlock()
-	if a.ensureAppleMusicWrapperBaseURL() == "" {
+	base := a.ensureAppleMusicWrapperBaseURL()
+	if base == "" {
 		a.appleMusicWrapperMu.Lock()
 		lastErr := a.appleMusicWrapperLastErr
 		a.appleMusicWrapperMu.Unlock()
@@ -300,7 +348,37 @@ func (a *App) restartAppleMusicWrapper() error {
 		}
 		return errors.New("内置 wrapper 未能启动")
 	}
+	assets := applemusicwrapper.WrapperV2AssetsDir()
+	expectV2 := applemusicwrapper.WrapperV2RuntimeReady(assets) && a.appleMusicWrapperAPKReady()
+	if err := waitAppleMusicWrapperHealthy(base, expectV2, 45*time.Second); err != nil {
+		return err
+	}
 	return nil
+}
+
+func waitAppleMusicWrapperHealthy(base string, expectV2 bool, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		protocol, err := detectAppleMusicWrapperProtocol(ctx, base)
+		cancel()
+		if err == nil {
+			if !expectV2 || protocol == appleMusicWrapperProtocolV2 {
+				return nil
+			}
+			lastErr = errors.New("真实 wrapper-v2 尚未就绪")
+		} else {
+			lastErr = err
+		}
+		if !time.Now().Before(deadline) {
+			if lastErr != nil {
+				return fmt.Errorf("重新探测内置 wrapper 健康失败：%s", lastErr.Error())
+			}
+			return errors.New("重新探测内置 wrapper 健康失败")
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
 }
 
 func (a *App) stopAppleMusicWrapper() {

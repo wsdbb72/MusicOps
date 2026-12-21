@@ -1,3 +1,8 @@
+MusicOps 1.1.10
+
+- **CI 发布门禁修复**：Windows 桌面发布作业的打包冒烟 `TestBundle` 在 `internal/smoke` 触发 `panic: test timed out after 10m0s`，原因是 `runLive` 收尾时等待核心子进程退出：Windows 不支持 `os.Interrupt`，核心被强制结束后，内置 `apple-music-wrapper` 仍继承并持有冒烟的 stderr 管道，且未纳入托管子进程清理组，导致 `cmd.Wait` 永久阻塞。现将内置 wrapper 纳入托管子进程清理组/进程组并在停止时整组终止；冒烟核心改以 `--parent-pipe`  stdin 关闭优雅停止，stderr 落到普通文件（不创建继承管道）并设置 `WaitDelay` 与有界等待，同时排空 stdout，彻底避免后代持有句柄阻塞等待。
+- **回归与验证**：`go vet ./...`、`go test ./internal/smoke ./internal/applemusicwrapper ./internal/releasegate`、目标 `internal/app` wrapper/solver 测试及 Windows 交叉编译测试通过；版本升至 `1.1.10`。
+
 MusicOps 1.1.9
 
 - **CI 发布门禁修复**：Windows 桌面发布作业的 `go test ./...` 原先使用 `-timeout=8m`，完整测试套件（尤其 `internal/app`）在该 runner 上刚好超过 8 分钟而被 `panic: test timed out` 中断，导致 `v1.1.8` 未进入 macOS/Docker 构建与 Release 发布。现将该步骤超时与 `native-core.yml` 对齐为 `-timeout=15m`，测试范围与其余流程不变；功能、接口、配置与 `1.1.8` 完全一致。

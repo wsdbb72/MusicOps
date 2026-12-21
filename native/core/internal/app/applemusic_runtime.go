@@ -213,8 +213,19 @@ func (a *App) ensureAppleMusicWrapperBaseURL() string {
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	hideChildWindow(cmd)
+	configureManagedCommand(cmd)
+	if err := prepareManagedChild(); err != nil {
+		a.appleMusicWrapperLastErr = "内置 wrapper 清理组初始化失败"
+		return ""
+	}
 	if err := cmd.Start(); err != nil {
 		a.appleMusicWrapperLastErr = "内置 wrapper 启动失败"
+		return ""
+	}
+	if err := attachManagedChild(cmd.Process); err != nil {
+		_ = killManagedProcess(cmd.Process)
+		_ = cmd.Wait()
+		a.appleMusicWrapperLastErr = "内置 wrapper 进程托管失败"
 		return ""
 	}
 	proc := &appleMusicWrapperProcess{cmd: cmd, done: make(chan struct{})}
@@ -302,7 +313,7 @@ func (a *App) stopAppleMusicWrapper() {
 		return
 	}
 	if proc.cmd.Process != nil {
-		_ = proc.cmd.Process.Kill()
+		_ = killManagedProcess(proc.cmd.Process)
 	}
 	select {
 	case <-proc.done:

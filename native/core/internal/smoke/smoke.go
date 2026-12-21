@@ -681,37 +681,66 @@ func (r *runner) runLive() error {
 	r.password = password
 	corePath := filepath.Join(r.cfg.BundleDir, r.cfg.binRel(r.cfg.CoreName))
 	cmd := exec.CommandContext(r.ctx, corePath,
-		"--state-dir", stateDir, "--backup-dir", backupDir, "--listen", "127.0.0.1:0")
+		"--state-dir", stateDir, "--backup-dir", backupDir, "--listen", "127.0.0.1:0", "--parent-pipe")
 	// The bundled tools directory goes first on PATH so the core finds
 	// the bundled ffmpeg/ffprobe, exactly as the desktop supervisor does.
 	cmd.Env = append(os.Environ(), "MUSICOPS_APP_PASSWORD="+password,
 		"PATH="+r.cfg.ToolsDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	stdout, err := cmd.StdoutPipe()
+	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return err
+	}
+	// Keep stderr in a regular file, not an os/exec pipe: managed children
+	// inherit the core's stderr (for example the built-in wrapper forwards
+	// its logs there), and a pipe would keep Wait blocked until every
+	// descendant closes its copy even after the core itself has exited.
+	stderrPath := filepath.Join(work, "core-stderr.log")
+	stderrFile, err := os.OpenFile(stderrPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		_ = stdin.Close()
+		return err
+	}
+	cmd.Stderr = stderrFile
+	// Bound Wait even if a descendant keeps a shuffled handle alive.
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stderrFile.Close()
 		return fmt.Errorf("cannot start the packaged core: %w", err)
 	}
 	defer func() {
-		_ = cmd.Process.Signal(os.Interrupt)
+		// Closing stdin asks the core (--parent-pipe) to shut down gracefully
+		// on every platform; os.Interrupt is not supported on Windows.
+		_ = stdin.Close()
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
-			_ = cmd.Process.Kill()
-			<-done
+		case <-time.After(20 * time.Second):
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+			}
 		}
+		_ = stderrFile.Close()
 	}()
 	// The core prints one ready JSON line, then serves.
 	reader := bufio.NewReader(stdout)
 	line, err := reader.ReadString('\n')
 	if err != nil {
-		return fmt.Errorf("core printed no ready line: %w (stderr: %s)", err, stderr.String())
+		raw, _ := os.ReadFile(stderrPath)
+		return fmt.Errorf("core printed no ready line: %w (stderr: %s)", err, strings.TrimSpace(string(raw)))
 	}
+	// Drain any further stdout so the core can never block on a full pipe.
+	go func() { _, _ = io.Copy(io.Discard, stdout) }()
 	var ready struct {
 		URL string `json:"url"`
 	}

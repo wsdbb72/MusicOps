@@ -223,7 +223,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 - **原子发布与回滚**：媒体/音频发布按名称加锁、原子链接或临时文件提交并校验摘要；失败回滚保留旧版本并在必要时清理孤儿文件，避免索引与文件不一致。 路径组件在全部平台统一拒绝反斜杠与 ASCII 控制字符，兼容 Windows/SMB 导出；歌词服务鉴权按 `host:port` 绑定，修改地址或同主机换端口需重新填写鉴权值。
 - **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器、macOS arm64 与 amd64 原生三件套与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
 
-当前版本：**1.1.9** · 详细变更记录见 [发布说明](docs/发布说明.md)。
+当前版本：**1.1.10** · 详细变更记录见 [发布说明](docs/发布说明.md)。
 
 
 ## 配套 Telegram Bot 联动
@@ -232,6 +232,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 
 ## 更新日志
 
+- 1.1.10：修复 Windows 发布作业 `TestBundle` 打包冒烟收尾时，内置 `apple-music-wrapper` 继承 stderr 管道且未被清理导致 `cmd.Wait` 阻塞至 10 分钟超时的问题；wrapper 纳入托管清理组整组终止，冒烟改用 `--parent-pipe` 优雅停止与普通日志文件。
 - 1.1.9：修复 Windows 发布作业 `go test ./...` 的 8 分钟超时导致 `v1.1.8` 发布中断的问题（与 native-core 对齐提高至 15 分钟），其余功能与 1.1.8 一致。
 - 1.1.8：Linux amd64 Docker 镜像直接打包真实 `glomatico/wrapper-v2 1.0.1`（`wrapperd`、`worker-launch`、`apple-music-worker`，回环 `127.0.0.1:18080`，不另起容器/不暴露公网）；上传自有授权 Apple Music 3.6.0-beta build 1109 x86_64 APK/APKM 后校验并暂存 rootfs，缺 APK 时如实返回 `apk_ready=false`；删除本地模拟登录状态机（统一返回“未配置真实 Apple 登录组件”），二步挑战使用 `awaiting_code` 与准确双重认证提示，脱敏日志透传；配套 tgbot `v1.0.14` 优先展示真实 2FA 提示。
 - 1.1.7：兼容真实 Apple Music Wrapper v2 协议（`/health`、`/info`、`/session` 探活与 `/session/login`、`/session/challenge` 二步 2FA 登录，取消挑战与脱敏错误提示），保留内置 wrapper 兼容与缺 APK 优雅降级。

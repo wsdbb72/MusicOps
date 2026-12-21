@@ -190,6 +190,7 @@ func normalizeAppleMusicLoginState(state string) (string, bool) {
 		applemusicwrapper.LoginStateAwaitingPhoneSelection,
 		applemusicwrapper.LoginStateAwaitingSMSCode,
 		applemusicwrapper.LoginStateAwaitingCode,
+		applemusicwrapper.LoginStateAwaitingTwoFactor,
 		applemusicwrapper.LoginStateAuthenticated,
 		applemusicwrapper.LoginStateFailed:
 		return state, true
@@ -217,14 +218,16 @@ func normalizeAppleMusicPhoneOptions(options []applemusicwrapper.PhoneOption) []
 func (a *App) callAppleMusicWrapperLogin(ctx context.Context, path string, payload any, secrets ...string) (appleMusicWrapperLoginReply, error) {
 	base := strings.TrimRight(strings.TrimSpace(a.appleMusicWrapperURL()), "/")
 	if base == "" {
-		return appleMusicWrapperLoginReply{}, errors.New("Apple Music wrapper 未配置或不可用")
+		return appleMusicWrapperLoginReply{}, errors.New(applemusicwrapper.LoginNotConfiguredMessage)
 	}
 	if err := gamdl.ValidateWrapperURL(base); err != nil {
 		return appleMusicWrapperLoginReply{}, errors.New("Apple Music wrapper 地址无效")
 	}
 	protocol, protocolErr := detectAppleMusicWrapperProtocol(ctx, base)
 	if protocolErr != nil {
-		return appleMusicWrapperLoginReply{}, errors.New(sanitizeAppleMusicMessage(protocolErr.Error(), secrets...))
+		// An unreachable or unstarted wrapper must never fall through to a
+		// simulated login; report the honest not-configured reason.
+		return appleMusicWrapperLoginReply{}, errors.New(applemusicwrapper.LoginNotConfiguredMessage + "（" + sanitizeAppleMusicMessage(protocolErr.Error(), secrets...) + "）")
 	}
 	if protocol == appleMusicWrapperProtocolV2 {
 		rawPayload, marshalErr := json.Marshal(payload)
@@ -319,7 +322,7 @@ func (a *App) callAppleMusicWrapperLogin(ctx context.Context, path string, paylo
 
 func (a *App) appleMusicWrapperStatusAPI(w http.ResponseWriter, r *http.Request) {
 	wrapper := a.observeAppleMusicWrapper(r.Context())
-	apkReady := wrapper.APKReady || a.appleMusicWrapperAPKReady()
+	apkReady := wrapper.APKReady
 	alacReady := wrapper.ALACReady
 	if a.appleMusicWrapperExternalURL() == "" && !apkReady {
 		alacReady = false
@@ -382,6 +385,18 @@ func (a *App) appleMusicWrapperLoginStart(w http.ResponseWriter, r *http.Request
 		session.Error = sanitizeAppleMusicMessage(callErr.Error(), password)
 		session.Message = session.Error
 		session.clearSecrets()
+		if strings.Contains(session.Error, applemusicwrapper.LoginNotConfiguredMessage) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"ok":            false,
+				"session_id":    session.ID,
+				"state":         session.State,
+				"code":          applemusicwrapper.LoginStatusNotConfigured,
+				"error":         session.Error,
+				"message":       session.Message,
+				"phone_options": []applemusicwrapper.PhoneOption{},
+			})
+			return
+		}
 	} else {
 		session.ID = strings.TrimSpace(reply.SessionID)
 		if session.ID == "" {
@@ -395,12 +410,9 @@ func (a *App) appleMusicWrapperLoginStart(w http.ResponseWriter, r *http.Request
 		session.PhoneOptions = options
 		state, validState := normalizeAppleMusicLoginState(strings.TrimSpace(reply.State))
 		if !validState || state == applemusicwrapper.LoginStateIdle {
-			switch {
-			case len(options) > 0:
+			if len(options) > 0 {
 				state = applemusicwrapper.LoginStateAwaitingPhoneSelection
-			case body.PreferSMS:
-				state = applemusicwrapper.LoginStateAwaitingSMSCode
-			default:
+			} else {
 				state = applemusicwrapper.LoginStateAwaitingCode
 			}
 		}
@@ -433,7 +445,7 @@ func (a *App) appleMusicWrapperLoginStart(w http.ResponseWriter, r *http.Request
 				if message := sanitizeAppleMusicMessage(selected.Message, password); message != "" {
 					session.Message = message
 				} else {
-					session.Message = "已向绑定手机发送验证码，请提交短信验证码"
+					session.Message = "请回复验证码完成双重认证"
 				}
 			}
 		}
@@ -477,8 +489,8 @@ func appleMusicLoginStateMessage(state string) string {
 		return "请选择用于接收验证码的手机号"
 	case applemusicwrapper.LoginStateAwaitingSMSCode:
 		return "请提交短信验证码"
-	case applemusicwrapper.LoginStateAwaitingCode:
-		return "请提交双重认证验证码"
+	case applemusicwrapper.LoginStateAwaitingCode, applemusicwrapper.LoginStateAwaitingTwoFactor:
+		return "Apple 已触发双重认证，请查看受信任设备弹窗或短信验证码，回复 6 位验证码"
 	case applemusicwrapper.LoginStateStarting:
 		return "正在发起 Apple Music 登录"
 	case applemusicwrapper.LoginStateFailed:
@@ -566,7 +578,7 @@ func (a *App) appleMusicWrapperLoginSelectPhone(w http.ResponseWriter, r *http.R
 	current.Error = ""
 	message := sanitizeAppleMusicMessage(reply.Message)
 	if message == "" {
-		message = "已向所选手机发送验证码，请提交短信验证码"
+		message = "请回复短信验证码"
 	}
 	current.Message = message
 	a.appleMusicLoginMu.Unlock()
@@ -578,7 +590,7 @@ func (a *App) appleMusicWrapperLoginSelectPhone(w http.ResponseWriter, r *http.R
 }
 
 func validAppleMusicLoginCode(code string) bool {
-	if len(code) < 4 || len(code) > 8 {
+	if len(code) != 6 {
 		return false
 	}
 	for _, r := range code {
@@ -648,7 +660,13 @@ func (a *App) appleMusicWrapperLoginVerify(w http.ResponseWriter, r *http.Reques
 			current.clearSecrets()
 		}
 		a.appleMusicLoginMu.Unlock()
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "LOGIN_FAILED", "state": applemusicwrapper.LoginStateFailed, "error": message})
+		status := http.StatusBadRequest
+		codeName := "LOGIN_FAILED"
+		if strings.Contains(message, applemusicwrapper.LoginNotConfiguredMessage) {
+			status = http.StatusServiceUnavailable
+			codeName = applemusicwrapper.LoginStatusNotConfigured
+		}
+		writeJSON(w, status, map[string]any{"ok": false, "code": codeName, "state": applemusicwrapper.LoginStateFailed, "error": message, "message": message})
 		return
 	}
 	a.appleMusicLoginMu.Lock()
@@ -840,6 +858,19 @@ func (a *App) appleMusicWrapperUploadAPK(w http.ResponseWriter, r *http.Request)
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_APK", "error": "APK 文件为空"})
 			return
 		}
+		assets := applemusicwrapper.WrapperV2AssetsDir()
+		if applemusicwrapper.WrapperV2RuntimeReady(assets) {
+			rootfs := applemusicwrapper.WrapperV2RootFSDir(apkPath)
+			if stageErr := applemusicwrapper.StageWrapperV2RootFS(tempPath, rootfs, assets); stageErr != nil {
+				_ = part.Close()
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"ok": false, "code": "INVALID_APK",
+					"error":   "Apple Music APK 校验失败：" + sanitizeAppleMusicMessage(stageErr.Error()),
+					"message": "Apple Music APK 校验失败：" + sanitizeAppleMusicMessage(stageErr.Error()),
+				})
+				return
+			}
+		}
 		if renameErr := renameFileWithRetry(tempPath, apkPath); renameErr != nil {
 			// Windows cannot rename over an existing file held briefly; replace
 			// the old controlled APK and retry once.
@@ -858,15 +889,19 @@ func (a *App) appleMusicWrapperUploadAPK(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	restartErr := a.restartAppleMusicWrapper()
-	message := "Apple Music APK 已保存，内置 wrapper 正在初始化"
+	assets := applemusicwrapper.WrapperV2AssetsDir()
+	ready := a.appleMusicWrapperExternalURL() != "" || applemusicwrapper.WrapperV2Ready(apkPath, applemusicwrapper.WrapperV2RootFSDir(apkPath), assets)
+	message := "Apple Music APK 已校验并保存，真实 wrapper-v2 正在初始化"
 	if a.appleMusicWrapperExternalURL() != "" {
 		message = "Apple Music APK 已保存（当前使用外部 wrapper）"
+	} else if !applemusicwrapper.WrapperV2RuntimeReady(assets) {
+		message = "Apple Music APK 已保存，但当前运行环境未打包真实 wrapper-v2，登录与解密尚未就绪"
 	} else if restartErr != nil {
-		message = "Apple Music APK 已保存；内置 wrapper 暂未启动，可稍后重试或检查包装环境"
+		message = "Apple Music APK 已保存并校验；内置 wrapper 暂未启动，可稍后重试或检查包装环境"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
-		"apk_ready": a.appleMusicWrapperAPKReady(),
+		"apk_ready": ready,
 		"message":   message,
 	})
 }

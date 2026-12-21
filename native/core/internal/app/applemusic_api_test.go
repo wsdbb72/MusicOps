@@ -399,7 +399,7 @@ func TestAppleMusicWrapperAPKUploadValidation(t *testing.T) {
 		t.Fatalf("valid apk status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
 	body := decodeBody(t, uploadValidReplay(application, "file", "apple-music.apk", []byte("second-apk")))
-	if body["ok"] != true || body["apk_ready"] != true {
+	if body["ok"] != true || body["apk_ready"] != false {
 		t.Fatalf("upload body=%v", body)
 	}
 	apkPath := application.appleMusicWrapperAPKPath()
@@ -421,8 +421,8 @@ func TestAppleMusicWrapperAPKUploadValidation(t *testing.T) {
 		}
 	}
 	status := decodeBody(t, getAuth(t, application, "/api/applemusic/wrapper/status"))
-	if status["apk_ready"] != true {
-		t.Fatalf("status apk_ready=%v", status)
+	if status["apk_ready"] != false || status["alac_ready"] != false {
+		t.Fatalf("unverified APK must not report ready: status=%v", status)
 	}
 	big := httptest.NewRequest(http.MethodPost, "/api/applemusic/wrapper/apk", bytes.NewReader(nil))
 	big.ContentLength = appleMusicWrapperMaxAPK + (1 << 20) + 1

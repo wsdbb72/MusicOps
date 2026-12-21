@@ -92,8 +92,8 @@ func TestHealthAndAccountProbeWithoutLeakingToken(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &health); err != nil {
 		t.Fatal(err)
 	}
-	if !health.OK || !health.Configured || !health.AccountConfigured || !health.ALACReady {
-		t.Fatalf("health=%+v", health)
+	if !health.OK || !health.Configured || !health.AccountConfigured || health.ALACReady || health.APKReady {
+		t.Fatalf("health without verified wrapper-v2 rootfs=%+v", health)
 	}
 
 	recorder = httptest.NewRecorder()
@@ -102,7 +102,7 @@ func TestHealthAndAccountProbeWithoutLeakingToken(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &account); err != nil {
 		t.Fatal(err)
 	}
-	if !account.OK || !account.LoggedIn || !account.ALACReady || !sawAuth.Load() {
+	if !account.OK || !account.LoggedIn || account.ALACReady || !sawAuth.Load() {
 		t.Fatalf("account=%+v sawAuth=%v", account, sawAuth.Load())
 	}
 

@@ -3,7 +3,6 @@ package app
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -208,10 +207,11 @@ func (a *App) ensureAppleMusicWrapperBaseURL() string {
 	env := wrapperChildEnv(listen, a.appleMusicWrapperAPKPath())
 	cmd := exec.Command(binary, "--listen", listen)
 	cmd.Env = env
-	// The wrapper logs only method/path/status, never credentials or bodies.
-	// Discarding child output keeps runtime logs free of unexpected noise.
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
+	// The wrapper logs only method/path/status and sanitized structured codes,
+	// never credentials, codes, cookies or bodies. Forward it to the core log
+	// stream so real wrapper-v2 startup/login diagnostics remain available.
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
 	hideChildWindow(cmd)
 	if err := cmd.Start(); err != nil {
 		a.appleMusicWrapperLastErr = "内置 wrapper 启动失败"

@@ -188,13 +188,27 @@ func (s *Server) Handler() http.Handler {
 	return s.logRequests(mux)
 }
 
-func (s *Server) apkReady() bool {
+func (s *Server) apkFilePresent() bool {
 	path := strings.TrimSpace(s.cfg.APKPath)
 	if path == "" {
 		return false
 	}
 	info, err := os.Lstat(path)
 	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+func (s *Server) apkReady() bool {
+	path := strings.TrimSpace(s.cfg.APKPath)
+	if path == "" {
+		return false
+	}
+	assets := WrapperV2AssetsDir()
+	if !WrapperV2RuntimeReady(assets) {
+		// The lightweight wrapper has no Apple runtime; a stored APK alone is
+		// not enough to decrypt or authenticate, so never claim it is ready.
+		return false
+	}
+	return WrapperV2Ready(path, WrapperV2RootFSDir(path), assets)
 }
 
 func (s *Server) loggedIn() bool {
@@ -218,11 +232,15 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	configured := s.cfg.AccountURL != "" || s.cfg.DecryptURL != "" || strings.TrimSpace(s.cfg.APKPath) != ""
 	loggedIn := s.loggedIn()
 	alacReady := apkReady && (s.cfg.AccountURL != "" || loggedIn)
-	code := "WRAPPER_READY"
-	message := "Apple Music wrapper 正在运行"
+	code := "APPLEMUSIC_WRAPPER_RUNTIME_NOT_CONFIGURED"
+	message := "未配置真实 Apple 登录组件；仅真实 wrapper-v2 可连接 Apple"
 	if !apkReady {
 		code = "APPLEMUSIC_WRAPPER_APK_MISSING"
 		message = "wrapper 已运行，但尚未上传 Apple Music APK；ALAC 解密未就绪"
+		if s.apkFilePresent() {
+			code = "APPLEMUSIC_WRAPPER_RUNTIME_NOT_CONFIGURED"
+			message = "Apple Music APK 已保存，但真实 wrapper-v2 运行时或校验暂存尚未就绪"
+		}
 	}
 	writeJSON(w, http.StatusOK, Status{
 		OK:                true,

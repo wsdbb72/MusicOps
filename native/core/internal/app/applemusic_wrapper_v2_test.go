@@ -115,8 +115,15 @@ func TestAppleMusicWrapperV2StatusAndTwoFactorLogin(t *testing.T) {
 	}
 	started := decodeBody(t, recorder)
 	sessionID, _ := started["session_id"].(string)
-	if sessionID != "challenge-1" || started["state"] != "awaiting_sms_code" {
+	if sessionID != "challenge-1" || started["state"] != "awaiting_code" {
 		t.Fatalf("v2 started=%v", started)
+	}
+	startMessage, _ := started["message"].(string)
+	if !strings.Contains(startMessage, "受信任设备弹窗或短信验证码") || !strings.Contains(startMessage, "6 位验证码") {
+		t.Fatalf("v2 start message not accurate: %q", startMessage)
+	}
+	if strings.Contains(startMessage, "短信验证码已发送") {
+		t.Fatalf("v2 fabricated SMS confirmation: %q", startMessage)
 	}
 
 	recorder = appJSONPost(t, application, "/api/applemusic/wrapper/login/verify", map[string]any{
@@ -221,5 +228,30 @@ func TestAppleMusicWrapperV2CancelPendingChallenge(t *testing.T) {
 	})
 	if recorder.Code != http.StatusNotFound {
 		t.Fatalf("verify after v2 cancel status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestAppleMusicWrapperLoginNotConfiguredNeverFakesSuccess(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	t.Setenv("MUSICOPS_WRAPPER_ENABLED", "0")
+	t.Setenv("MUSICOPS_GAMDL_WRAPPER_URL", "")
+
+	password := "no-wrapper-secret-password"
+	recorder := appJSONPost(t, application, "/api/applemusic/wrapper/login/start", map[string]any{
+		"email": "nobody@example.com", "password": password, "prefer_sms": true,
+	})
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("start status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if strings.Contains(recorder.Body.String(), password) {
+		t.Fatal("password leaked in not-configured response")
+	}
+	body := decodeBody(t, recorder)
+	if body["state"] != "failed" || body["code"] != "APPLEMUSIC_WRAPPER_LOGIN_NOT_CONFIGURED" {
+		t.Fatalf("not-configured body=%v", body)
+	}
+	if !strings.Contains(fmt.Sprint(body["message"]), "未配置真实 Apple 登录组件") {
+		t.Fatalf("not-configured message=%v", body)
 	}
 }

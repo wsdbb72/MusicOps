@@ -1,3 +1,10 @@
+MusicOps 1.1.8
+
+- **真实 Apple Music Wrapper v2 直接打包进镜像**：`docker/Dockerfile` 多阶段构建固定版本 `glomatico/wrapper-v2 1.0.1`（提交 `c87379dc611e48d92d7dbd55d70ec337b0b12dab`，Unlicense）的 `wrapperd`、`worker-launch` 与 `apple-music-worker`（Linux amd64 / x86_64），连同公开 Android 系统文件与 profile 一起放入 `/opt/musicops/wrapper-v2`；不使用独立容器、不发布公网端口。未设置外部 wrapper 时，内置启动器仅在回环 `127.0.0.1:18080` 启动真实 wrapper-v2。商业 APK 不进入 Git 或镜像：管理员仍通过 `POST /api/applemusic/wrapper/apk` 上传自有授权 Apple Music 3.6.0-beta build 1109 x86_64 APK/APKM，启动器按上游 profile 校验 manifest 与每个 Apple 原生库 SHA-256/ELF 架构后暂存私有 rootfs 并保留会话/设备身份数据。
+- **禁止模拟登录与准确 2FA 文案**：删除内置 Go wrapper 的本地模拟登录状态机，`/v1/login/*` 统一返回 `APPLEMUSIC_WRAPPER_LOGIN_NOT_CONFIGURED`（“未配置真实 Apple 登录组件”），绝不任意接受验证码。wrapper-v2 二步挑战返回 `awaiting_code`，文案改为“Apple 已触发双重认证，请查看受信任设备弹窗或短信验证码，回复 6 位验证码”，不再在未传 `prefer_sms` 时伪称已发送短信。wrapper 子进程脱敏日志透传到容器日志，接口只返回脱敏错误且绝不回显密码、验证码、Cookie 或 Token。
+- **配套 Telegram Bot v1.0.14**：`/am_auth` 优先展示后端真实 2FA `message`，区分 `two_factor/awaiting_code` 与 `awaiting_sms_code`，仅在确认短信状态时提示短信已发送；状态面板识别 `apk_ready` 并在缺少 APK 时提示需上传 build 1109 x86_64 APK/APKM。
+- **回归与验证**：更新 `applemusicwrapper`、`app` 的 wrapper-v2 探活/二步挑战/未配置拒绝/脱敏测试与 Dockerfile 核查；版本升至 `1.1.8`。
+
 MusicOps 1.1.7
 
 - **Apple Music 真实 wrapper-v2 协议兼容**：外部 `MUSICOPS_GAMDL_WRAPPER_URL` 指向 wrapper-v2 时，状态探测自动从 `/healthz` 回退到 `/health`、`/info`、`/session`，校验 `protocol_version=1` 与运行时 profile 后报告 `apk_ready`、`logged_in`、`alac_ready`；登录状态机按真实协议调用 `POST /session/login`（`username`/`password`）与 `POST /session/challenge`（`challenge_id`/`code`，空验证码取消），支持直接登录成功与二步 2FA 挑战，错误仅返回脱敏后的稳定中文提示，不回显密码、验证码或原始响应。保留内置 wrapper 的 `/healthz` 与 `/v1/login/*` 兼容，不改变缺 APK 优雅降级与回环/内网地址限制。

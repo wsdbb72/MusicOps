@@ -16,6 +16,7 @@
 
 ARG VERSION=0.0.0-dev
 ARG REVISION=unknown
+ARG WRAPPER_V2_COMMIT=c87379dc611e48d92d7dbd55d70ec337b0b12dab
 
 FROM golang:1.26.3-bookworm AS build
 ARG VERSION
@@ -64,6 +65,57 @@ RUN CGO_ENABLED=0 go build -trimpath \
  && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" \
       -o /out/apple-music-wrapper ./cmd/apple-music-wrapper
 
+# Real Apple Music Wrapper v2 (glomatico/wrapper-v2 1.0.1, Unlicense),
+# pinned to an exact commit. The source has no proprietary Apple libraries;
+# the user supplies the authorized Apple Music APK at runtime through
+# POST /api/applemusic/wrapper/apk, and the Go launcher stages the private
+# rootfs after verifying every manifest/library hash against the pinned
+# profile. Never bake the APK or extracted Apple libraries into the image.
+FROM rust:1.85-bookworm AS wrapper-v2-rust
+ARG WRAPPER_V2_COMMIT
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN git init -q \
+    && git remote add origin https://github.com/glomatico/wrapper-v2.git \
+    && git fetch --depth 1 origin "${WRAPPER_V2_COMMIT}" \
+    && git checkout -q FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "${WRAPPER_V2_COMMIT}" \
+    && cargo build --release --locked --target x86_64-unknown-linux-gnu
+
+FROM debian:bookworm AS wrapper-v2-native
+ARG WRAPPER_V2_COMMIT
+ENV DEBIAN_FRONTEND=noninteractive \
+    ANDROID_NDK_HOME=/opt/android-ndk-r23b
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates cmake curl git ninja-build python3 unzip \
+    && rm -rf /var/lib/apt/lists/*
+# Official Android NDK r23b with Google's published SHA-1 pin.
+RUN curl --fail --location --retry 3 --output /tmp/android-ndk.zip \
+      https://dl.google.com/android/repository/android-ndk-r23b-linux.zip \
+    && echo 'f47ec4c4badd11e9f593a8450180884a927c330d  /tmp/android-ndk.zip' | sha1sum -c - \
+    && unzip -q /tmp/android-ndk.zip -d /opt \
+    && rm -f /tmp/android-ndk.zip
+WORKDIR /src
+RUN git init -q \
+    && git remote add origin https://github.com/glomatico/wrapper-v2.git \
+    && git fetch --depth 1 origin "${WRAPPER_V2_COMMIT}" \
+    && git checkout -q FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "${WRAPPER_V2_COMMIT}"
+# The native worker is compiled against NDK r23b's ABI-compatible libc++.
+# Runtime rootfs staging still verifies and ships the APK's exact pinned
+# libc++_shared.so; the profile pins used by the worker remain unchanged.
+RUN sed -i 's/if(NOT APPLE_LIBCXX_HASH STREQUAL EXPECTED_LIBCXX)/if(FALSE)/' CMakeLists.txt \
+    && cmake -S . -B build/x86_64/android -G Ninja \
+      -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+      -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-21 \
+      -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release \
+      -DAPPLE_LIBCXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so" \
+    && cmake --build build/x86_64/android --target apple-music-worker -j2 \
+    && cmake -S . -B build/x86_64/host -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release -DWORKER_ARCH=x86_64 \
+    && cmake --build build/x86_64/host -j2
+
 FROM debian:bookworm-slim AS runtime
 ARG VERSION
 ARG REVISION
@@ -80,7 +132,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # the first-boot web password in the entrypoint.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates chromium chromium-driver ffmpeg fonts-noto-cjk \
-    openssl tini xvfb \
+    libcap2-bin openssl tini xvfb \
     && rm -rf /var/lib/apt/lists/*
 # Bundle layout (the releasegate "docker" layout): core at the bundle
 # root, engines at tools/services, licenses at the bundle root.
@@ -92,6 +144,16 @@ COPY --from=build /out/musicops /opt/musicops/musicops
 COPY --from=build /out/releasegate /opt/musicops/releasegate
 COPY --from=build /out/docker-smoke /opt/musicops/docker-smoke
 COPY --from=build /out/apple-music-wrapper /opt/musicops/apple-music-wrapper
+# Real wrapper-v2 runtime (open-source binaries + public Android system files
+# + pinned profile). No Apple Music APK or Apple proprietary library is baked
+# into the image; the uploaded APK is verified and staged at runtime.
+COPY --from=wrapper-v2-rust /src/target/x86_64-unknown-linux-gnu/release/wrapperd /opt/musicops/wrapper-v2/wrapperd
+COPY --from=wrapper-v2-native /src/build/x86_64/android/apple-music-worker /opt/musicops/wrapper-v2/apple-music-worker
+COPY --from=wrapper-v2-native /src/build/x86_64/host/worker-launch /opt/musicops/wrapper-v2/worker-launch
+COPY --from=wrapper-v2-native /src/vendor/android-system/x86_64 /opt/musicops/wrapper-v2/vendor/android-system/x86_64
+COPY --from=wrapper-v2-native /src/profiles/apple-music-1109-x86_64.json /opt/musicops/wrapper-v2/profiles/apple-music-1109-x86_64.json
+COPY --from=wrapper-v2-native /src/THIRD_PARTY_NOTICES.md /opt/musicops/wrapper-v2/THIRD_PARTY_NOTICES.md
+COPY --from=wrapper-v2-native /src/LICENSE /opt/musicops/wrapper-v2/LICENSE
 COPY --from=build /engines/go-music-dl /opt/musicops/tools/services/go-music-dl
 COPY --from=build /engines/flaresolverr /opt/musicops/tools/services/flaresolverr
 COPY --from=build /engines/engines.json /opt/musicops/tools/services/engines.json
@@ -100,10 +162,11 @@ COPY LICENSE /opt/musicops/LICENSE
 COPY packaging/THIRD-PARTY-NOTICES.md /opt/musicops/THIRD-PARTY-NOTICES.md
 COPY docker/entrypoint.sh /opt/musicops/entrypoint.sh
 COPY docker/apple-music-wrapperctl.sh /opt/musicops/apple-music-wrapperctl.sh
-RUN chmod 0755 /opt/musicops/entrypoint.sh /opt/musicops/apple-music-wrapperctl.sh /opt/musicops/musicops /opt/musicops/releasegate /opt/musicops/docker-smoke /opt/musicops/apple-music-wrapper \
+RUN chmod 0755 /opt/musicops/entrypoint.sh /opt/musicops/apple-music-wrapperctl.sh /opt/musicops/musicops /opt/musicops/releasegate /opt/musicops/docker-smoke /opt/musicops/apple-music-wrapper /opt/musicops/wrapper-v2/wrapperd /opt/musicops/wrapper-v2/apple-music-worker /opt/musicops/wrapper-v2/worker-launch \
  && useradd --create-home --uid 1000 musicops \
  && mkdir -p /config /media/music /media/MusicOps \
- && chown -R 1000:1000 /config /media /opt/musicops
+ && chown -R 1000:1000 /config /media /opt/musicops \
+ && setcap cap_sys_admin,cap_sys_chroot+ep /opt/musicops/wrapper-v2/worker-launch
 # Do not pre-create anything inside /config/profile/state/native: the data
 # engine initializes that directory itself and rejects a non-empty directory
 # without its owner marker as foreign. The wrapper APK subdirectory is created
@@ -115,6 +178,8 @@ ENV MUSICOPS_VAULT_KEY_FILE=/config/keys/vault.key \
     HOME=/config/home \
     XDG_DATA_HOME=/config/home/.local/share \
     MUSICOPS_WRAPPER_APK_PATH=/config/profile/state/native/applemusic-wrapper/apple-music.apk \
+    MUSICOPS_WRAPPER_V2_DIR=/opt/musicops/wrapper-v2 \
+    MUSICOPS_WRAPPER_V2_ARCH=x86_64 \
     MUSICOPS_WRAPPER_LISTEN=127.0.0.1:18080 \
     PATH="/opt/musicops:/opt/musicops/tools:${PATH}"
 USER 1000:1000

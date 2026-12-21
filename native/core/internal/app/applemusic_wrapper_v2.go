@@ -130,7 +130,10 @@ func appleMusicWrapperV2HTTPError(status int, raw []byte) error {
 	return fmt.Errorf("wrapper 返回 HTTP %d", status)
 }
 
-func callAppleMusicWrapperV2LoginStart(ctx context.Context, base, email, password string, preferSMS bool) (appleMusicWrapperLoginReply, error) {
+func callAppleMusicWrapperV2LoginStart(ctx context.Context, base, email, password string, _ bool) (appleMusicWrapperLoginReply, error) {
+	// wrapper-v2 only accepts username/password; it does not expose a
+	// prefer_sms switch or a phone selector. Never claim a specific 2FA
+	// channel was triggered unless Apple actually confirms it.
 	status, raw, err := appleMusicWrapperV2Request(ctx, base, http.MethodPost, "/session/login", map[string]any{
 		"username": email,
 		"password": password,
@@ -164,14 +167,10 @@ func callAppleMusicWrapperV2LoginStart(ctx context.Context, base, email, passwor
 			strings.TrimSpace(challenge.ChallengeID) == "" {
 			return appleMusicWrapperLoginReply{}, errors.New("wrapper 返回了不支持的认证方式")
 		}
-		state := applemusicwrapper.LoginStateAwaitingCode
-		if preferSMS {
-			state = applemusicwrapper.LoginStateAwaitingSMSCode
-		}
 		return appleMusicWrapperLoginReply{
 			SessionID: strings.TrimSpace(challenge.ChallengeID),
-			State:     state,
-			Message:   "已发送双重认证验证码，请提交 6 位验证码",
+			State:     applemusicwrapper.LoginStateAwaitingCode,
+			Message:   "Apple 已触发双重认证，请查看受信任设备弹窗或短信验证码，回复 6 位验证码",
 		}, nil
 	default:
 		return appleMusicWrapperLoginReply{}, appleMusicWrapperV2HTTPError(status, raw)

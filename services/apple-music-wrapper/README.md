@@ -1,22 +1,29 @@
 # Apple Music wrapper（内置运行时与可选 sidecar）
 
 本目录把可选的 Apple Music 解密 wrapper 作为独立、可审计的受控服务纳入 MusicOps 仓库。
-服务本身是仓库内 `native/core/cmd/apple-music-wrapper` 编译出的静态 Go 二进制，不引入第三方
-Python/下载二进制，也不把任何账号密码、验证码、Cookie 或 Token 写进镜像与 Git。
+Linux amd64 主镜像在 `/opt/musicops/wrapper-v2` 直接打包真实开源
+`glomatico/wrapper-v2 1.0.1`（提交 `c87379dc611e48d92d7dbd55d70ec337b0b12dab`，Unlicense）的
+`wrapperd`、`worker-launch`、`apple-music-worker` 与公开 Android 系统文件/profile；仓库内的
+`native/core/cmd/apple-music-wrapper` 是启动器与缺 APK 时的诚实健康端点。不含 Python，也不把
+任何商业 APK、账号密码、验证码、Cookie 或 Token 写进镜像与 Git。
 
 ## 运行方式
 
-### 1. 单容器 / 桌面内置运行（推荐，默认开启）
+### 1. 单容器内置运行（Linux amd64 镜像，默认开启）
 
-主镜像 `/opt/musicops` 与 Windows/macOS 桌面包已打包 `apple-music-wrapper` 二进制及
-`apple-music-wrapperctl.sh` 控制脚本。未设置外部 `MUSICOPS_GAMDL_WRAPPER_URL` 时，Go 核心默认
-在本机回环 `127.0.0.1:18080` 自动拉起 wrapper 并通过该地址调用；`MUSICOPS_WRAPPER_ENABLED=0`
-可关闭内置 wrapper。容器内不发布额外宿主机端口。
+主镜像 `/opt/musicops` 已打包上述真实 wrapper-v2 与 `apple-music-wrapperctl.sh` 控制脚本。
+未设置外部 `MUSICOPS_GAMDL_WRAPPER_URL` 时，Go 核心默认在本机回环 `127.0.0.1:18080` 拉起启动器：
+若存在通过校验的 APK 与 rootfs，启动器会 `exec` 真实 `wrapperd` 并真实连接 Apple；否则运行轻量
+健康端点并报告 `apk_ready=false`。`MUSICOPS_WRAPPER_ENABLED=0` 可关闭内置 wrapper。容器内不发布
+额外宿主机端口。
 
-缺少 Apple Music APK 时 wrapper 保持优雅降级（`apk_ready=false`、`alac_ready=false`），
-主进程与核心功能、AAC 下载不受影响。管理员可调用 `POST /api/applemusic/wrapper/apk`
-（multipart 上传 `.apk`，校验后缀、非空与体积上限）写入受控数据目录并触发内置 wrapper
-初始化/重启；默认路径 `/config/profile/state/native/applemusic-wrapper/apple-music.apk`。
+**真实登录所需文件**：管理员必须上传自有授权的 Apple Music 3.6.0-beta build 1109 x86_64 单 APK
+或 APKM（含 `base.apk` + `split_config.x86_64.apk`）到 `POST /api/applemusic/wrapper/apk`。启动器
+按上游 profile 校验 manifest、每个 Apple 原生库 SHA-256 与 ELF 架构后暂存到受控 rootfs
+（默认 `/config/profile/state/native/applemusic-wrapper/rootfs`），并保留已有会话/设备身份。
+默认 APK 路径 `/config/profile/state/native/applemusic-wrapper/apple-music.apk`。缺少 APK 或校验
+失败时 `apk_ready=false`、`alac_ready=false`，登录接口明确返回“未配置真实 Apple 登录组件”，绝不
+模拟验证码发送或伪造登录成功。
 
 ### 2. 独立 sidecar（兼容）
 
@@ -36,7 +43,9 @@ sidecar 只通过 Docker 内网 `expose: 18080` 暴露，**不要**加 `ports:` 
 | `MUSICOPS_GAMDL_WRAPPER_URL` | 核心调用外部 wrapper 的地址，仅允许回环、私有 IP、`.internal`/单标签 Docker 服务名 |
 | `MUSICOPS_WRAPPER_ENABLED` | 内置 wrapper 开关，默认开启；设 `0` 关闭 |
 | `MUSICOPS_WRAPPER_LISTEN` | 内置 wrapper 仅允许回环地址，默认 `127.0.0.1:18080`；sidecar 容器内用 `0.0.0.0:18080` |
-| `MUSICOPS_WRAPPER_APK_PATH` | 受控 Apple Music APK 路径（缺失时优雅降级） |
+| `MUSICOPS_WRAPPER_APK_PATH` | 受控 Apple Music APK 路径（缺失时 `apk_ready=false`） |
+| `MUSICOPS_WRAPPER_V2_DIR` | 真实 wrapper-v2 运行时目录，镜像内默认 `/opt/musicops/wrapper-v2` |
+| `MUSICOPS_WRAPPER_ROOTFS` | 可选，APK 校验暂存的 rootfs 路径，默认在 APK 同目录 `rootfs` |
 | `MUSICOPS_WRAPPER_ACCOUNT_URL` | 可选，wrapper 账号探活上游（`GET`） |
 | `MUSICOPS_WRAPPER_ACCOUNT_TOKEN` | 可选，访问上述上游的 Bearer Token，仅从环境读取 |
 | `MUSICOPS_WRAPPER_DECRYPT_URL` | 可选，`POST /v1/decrypt` 解密上游地址 |
@@ -49,7 +58,7 @@ sidecar 只通过 Docker 内网 `expose: 18080` 暴露，**不要**加 `ports:` 
 - `GET /healthz`：存活与配置状态，返回 `ok`、`configured`、`account_configured`、`apk_ready`、`logged_in`、`alac_ready`、`account_masked`。
 - `GET /v1/account`：代理上游账号探活，只返回状态码分类，不回传上游响应体、Token 或 Cookie；缺少 APK 时 `alac_ready=false`。
 - `POST /v1/decrypt`：有界请求体（32 MiB）的解密代理，未配置时返回 503。
-- `POST /v1/login/start`、`/v1/login/select-phone`、`/v1/login/verify`、`/v1/login/cancel`、`GET /v1/login/status`：内存态登录交互桥（默认 TTL 10 分钟）。密码与验证码仅在内存中短暂保留，完成、取消或过期立即清零；日志只记录方法、路径、状态码和耗时，绝不记录请求体、密码、验证码、Cookie 或响应体。
+- `POST /v1/login/start`、`/v1/login/select-phone`、`/v1/login/verify`、`/v1/login/cancel`、`GET /v1/login/status`：仅保留兼容端点，轻量 wrapper 统一返回 `APPLEMUSIC_WRAPPER_LOGIN_NOT_CONFIGURED`（“未配置真实 Apple 登录组件”），绝不本地模拟或接受任意验证码；真实登录由 `wrapper-v2` 的 `/session/login`、`/session/challenge` 完成，日志只记录方法、路径、状态码和耗时，绝不记录请求体、密码、验证码、Cookie 或响应体。
 - 核心管理员 API：`GET /api/applemusic/wrapper/status`、`POST /api/applemusic/wrapper/apk`、`POST /api/applemusic/wrapper/login/start|select-phone|verify|cancel`、`POST /api/applemusic/cookies/refresh`（JSON 或 Netscape，写入 Vault 与 `0600` Cookie 文件并立即探测有效性/区服/订阅）。
 - 默认只绑定回环 `127.0.0.1:18080`；sidecar 容器内显式绑定 `0.0.0.0:18080` 但不发布端口。`apple-music-wrapperctl.sh start|stop|restart|status|healthcheck` 与 `--healthcheck` 用于受控管理。
 

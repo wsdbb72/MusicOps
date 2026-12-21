@@ -1,10 +1,7 @@
 package applemusicwrapper
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -18,11 +15,11 @@ const (
 	LoginStateAwaitingPhoneSelection = "awaiting_phone_selection"
 	LoginStateAwaitingSMSCode        = "awaiting_sms_code"
 	LoginStateAwaitingCode           = "awaiting_code"
+	LoginStateAwaitingTwoFactor      = "awaiting_two_factor"
 	LoginStateAuthenticated          = "authenticated"
 	LoginStateFailed                 = "failed"
 	DefaultLoginTTL                  = 10 * time.Minute
 	LoginCodeTTL                     = DefaultLoginTTL
-	defaultMaskedLoginPhone          = "+86 ***1234"
 	LoginStatusNotConfigured         = "APPLEMUSIC_WRAPPER_LOGIN_NOT_CONFIGURED"
 	LoginStatusSessionNotFound       = "APPLEMUSIC_WRAPPER_LOGIN_SESSION_NOT_FOUND"
 	LoginStatusSessionExpired        = "APPLEMUSIC_WRAPPER_LOGIN_SESSION_EXPIRED"
@@ -31,7 +28,13 @@ const (
 	LoginStatusInvalidCode           = "APPLEMUSIC_WRAPPER_LOGIN_INVALID_CODE"
 	LoginStatusInvalidRequest        = "APPLEMUSIC_WRAPPER_LOGIN_INVALID_REQUEST"
 	LoginStatusUpstreamFailed        = "APPLEMUSIC_WRAPPER_LOGIN_FAILED"
+	defaultMaskedLoginPhone          = "+86 ***1234"
 )
+
+// LoginNotConfiguredMessage is returned whenever the lightweight built-in
+// wrapper is asked to perform an Apple login. Only the real wrapper-v2
+// runtime can talk to Apple; this process never fabricates a login.
+const LoginNotConfiguredMessage = "未配置真实 Apple 登录组件"
 
 // PhoneOption is one masked 2FA destination shown to the administrator.
 type PhoneOption struct {
@@ -59,365 +62,74 @@ type LoginError struct {
 
 func (e *LoginError) Error() string { return e.Message }
 
-type loginSession struct {
-	id           string
-	email        string
-	password     []byte
-	preferSMS    bool
-	state        string
-	phoneOptions []PhoneOption
-	expiresAt    time.Time
-	lastError    string
-	message      string
-}
-
-func (s *loginSession) clearSecrets() {
-	if s == nil {
-		return
-	}
-	for i := range s.password {
-		s.password[i] = 0
-	}
-	s.password = nil
-	s.email = ""
-}
-
-// LoginManager owns the in-memory Apple Music login state machine. Passwords
-// and verification codes are never logged or written to disk, and sessions
-// expire after TTL.
+// LoginManager no longer implements a simulated Apple login state machine.
+// The built-in lightweight wrapper reports an explicit not-configured error;
+// real Apple authentication is handled by the bundled wrapper-v2 process.
 type LoginManager struct {
-	mu          sync.Mutex
-	sessions    map[string]*loginSession
-	latestID    string
-	ttl         time.Duration
-	phones      []string
-	now         func() time.Time
-	loggedIn    bool
-	accountMask string
+	mu sync.Mutex
 }
 
-// NewLoginManager builds a manager with a 10 minute TTL and the supplied
-// masked phone options. An empty list falls back to a single synthetic masked
-// number so the SMS flow stays usable in tests and offline containers.
-func NewLoginManager(ttl time.Duration, phones []string) *LoginManager {
-	if ttl <= 0 {
-		ttl = DefaultLoginTTL
-	}
-	cleaned := make([]string, 0, len(phones))
-	for _, phone := range phones {
-		phone = strings.TrimSpace(phone)
-		if phone != "" {
-			cleaned = append(cleaned, phone)
-		}
-	}
-	if len(cleaned) == 0 {
-		cleaned = []string{defaultMaskedLoginPhone}
-	}
-	return &LoginManager{
-		sessions: map[string]*loginSession{},
-		ttl:      ttl,
-		phones:   cleaned,
-		now:      time.Now,
+// NewLoginManager keeps the historical constructor signature. The supplied
+// TTL and phone list are intentionally ignored because no login session can be
+// created locally.
+func NewLoginManager(_ time.Duration, _ []string) *LoginManager {
+	return &LoginManager{}
+}
+
+// SetClock exists for compatibility with older callers and tests.
+func (m *LoginManager) SetClock(_ func() time.Time) {}
+
+// LoggedIn always reports false: this process never authenticates an account.
+func (m *LoginManager) LoggedIn() bool { return false }
+
+// AccountMasked always returns an empty string for the lightweight wrapper.
+func (m *LoginManager) AccountMasked() string { return "" }
+
+// SweepExpired exists for compatibility and always returns zero.
+func (m *LoginManager) SweepExpired() int { return 0 }
+
+func loginNotConfigured() error {
+	return &LoginError{
+		Code:    LoginStatusNotConfigured,
+		Message: LoginNotConfiguredMessage,
+		Status:  503,
 	}
 }
 
-// SetClock replaces the manager clock. It exists for deterministic expiry
-// tests and must only be called before sessions are created.
-func (m *LoginManager) SetClock(now func() time.Time) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if now == nil {
-		now = time.Now
-	}
-	m.now = now
+// Start always fails: no Apple credentials can be verified without the real
+// wrapper-v2 runtime and Apple Music APK.
+func (m *LoginManager) Start(_, _ string, _ bool) (LoginSession, error) {
+	return LoginSession{}, loginNotConfigured()
 }
 
-// LoggedIn reports whether a login session completed successfully.
-func (m *LoginManager) LoggedIn() bool {
-	if m == nil {
-		return false
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.loggedIn
+// SelectPhone always fails with the same explicit not-configured error.
+func (m *LoginManager) SelectPhone(_, _ string) (LoginSession, error) {
+	return LoginSession{}, loginNotConfigured()
 }
 
-// AccountMasked returns the masked account identifier for the last login.
-func (m *LoginManager) AccountMasked() string {
-	if m == nil {
-		return ""
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.accountMask
+// Verify never accepts any verification code locally, regardless of its shape.
+func (m *LoginManager) Verify(_, _ string) (LoginSession, error) {
+	return LoginSession{}, loginNotConfigured()
 }
 
-// SweepExpired removes expired sessions and zeroes their passwords. It
-// returns the number of removed sessions.
-func (m *LoginManager) SweepExpired() int {
-	if m == nil {
-		return 0
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.sweepLocked()
+// Cancel is idempotent; no local sessions exist.
+func (m *LoginManager) Cancel(_ string) error { return nil }
+
+// Status returns an idle session carrying the not-configured hint.
+func (m *LoginManager) Status(_ string) LoginSession {
+	session := idleLoginSession()
+	session.Message = LoginNotConfiguredMessage
+	return session
 }
 
-func (m *LoginManager) sweepLocked() int {
-	now := m.currentNow()
-	removed := 0
-	for id, session := range m.sessions {
-		if session == nil || !session.expiresAt.After(now) {
-			if session != nil {
-				session.clearSecrets()
-				session.state = LoginStateFailed
-				session.lastError = "登录会话已过期"
-			}
-			delete(m.sessions, id)
-			if m.latestID == id {
-				m.latestID = ""
-			}
-			removed++
-		}
-	}
-	return removed
-}
-
-func (m *LoginManager) currentNow() time.Time {
-	if m.now == nil {
-		return time.Now()
-	}
-	return m.now()
-}
-
-// Start creates a new session and advances it to the first 2FA state. When
-// preferSMS is true a single phone is selected immediately; multiple phones
-// return awaiting_phone_selection.
-func (m *LoginManager) Start(email, password string, preferSMS bool) (LoginSession, error) {
-	email = strings.TrimSpace(email)
-	if email == "" || !strings.Contains(email, "@") || len(email) > 254 {
-		return LoginSession{}, &LoginError{Code: LoginStatusInvalidRequest, Message: "邮箱格式无效", Status: 400}
-	}
-	if password == "" || len(password) > 4096 {
-		return LoginSession{}, &LoginError{Code: LoginStatusInvalidRequest, Message: "密码不能为空", Status: 400}
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.sweepLocked()
-	now := m.currentNow()
-	id := newLoginSessionID()
-	session := &loginSession{
-		id:        id,
-		email:     email,
-		password:  []byte(password),
-		preferSMS: preferSMS,
-		expiresAt: now.Add(m.ttl),
-		state:     LoginStateStarting,
-	}
-	options := make([]PhoneOption, 0, len(m.phones))
-	for index, phone := range m.phones {
-		options = append(options, PhoneOption{ID: fmt.Sprintf("%d", index+1), MaskedNumber: MaskPhoneNumber(phone)})
-	}
-	session.phoneOptions = options
-	switch {
-	case preferSMS && len(options) == 1:
-		session.state = LoginStateAwaitingSMSCode
-		session.phoneOptions = options
-		session.message = "已向绑定手机发送验证码，请提交短信验证码"
-	case preferSMS && len(options) > 1:
-		session.state = LoginStateAwaitingPhoneSelection
-		session.phoneOptions = options
-		session.message = "请选择用于接收验证码的手机号"
-	case preferSMS:
-		session.state = LoginStateAwaitingSMSCode
-		session.message = "请提交短信验证码"
-	default:
-		session.state = LoginStateAwaitingCode
-		session.phoneOptions = []PhoneOption{}
-		session.message = "请提交双重认证验证码"
-	}
-	m.sessions[id] = session
-	m.latestID = id
-	return loginSessionView(session), nil
-}
-
-// SelectPhone chooses one phone option for an awaiting phone-selection session.
-func (m *LoginManager) SelectPhone(sessionID, phoneID string) (LoginSession, error) {
-	sessionID = strings.TrimSpace(sessionID)
-	phoneID = strings.TrimSpace(phoneID)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	session, err := m.sessionLocked(sessionID)
-	if err != nil {
-		return LoginSession{}, err
-	}
-	if session.state != LoginStateAwaitingPhoneSelection {
-		return LoginSession{}, &LoginError{Code: LoginStatusInvalidState, Message: "当前会话不在手机号选择阶段", Status: 409}
-	}
-	found := false
-	for _, option := range session.phoneOptions {
-		if option.ID == phoneID {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return LoginSession{}, &LoginError{Code: LoginStatusInvalidPhone, Message: "所选手机号不在可选项中", Status: 400}
-	}
-	session.state = LoginStateAwaitingSMSCode
-	session.lastError = ""
-	session.message = "已向所选手机发送验证码，请提交短信验证码"
-	m.latestID = session.id
-	return loginSessionView(session), nil
-}
-
-// Verify completes a login session. The password is zeroed and the session is
-// removed from memory before returning the authenticated result.
-func (m *LoginManager) Verify(sessionID, code string) (LoginSession, error) {
-	sessionID = strings.TrimSpace(sessionID)
-	code = strings.TrimSpace(code)
-	if !validLoginCode(code) {
-		return LoginSession{}, &LoginError{Code: LoginStatusInvalidCode, Message: "验证码格式无效", Status: 400}
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	session, err := m.sessionLocked(sessionID)
-	if err != nil {
-		return LoginSession{}, err
-	}
-	if session.state != LoginStateAwaitingSMSCode && session.state != LoginStateAwaitingCode && session.state != LoginStateStarting {
-		return LoginSession{}, &LoginError{Code: LoginStatusInvalidState, Message: "当前会话不在等待验证码阶段", Status: 409}
-	}
-	view := LoginSession{
-		SessionID:    session.id,
-		State:        LoginStateAuthenticated,
-		PhoneOptions: []PhoneOption{},
-		ExpiresAt:    session.expiresAt.Format(time.RFC3339),
-		Error:        "",
-		Message:      "Apple Music 登录成功",
-	}
-	m.accountMask = MaskEmail(session.email)
-	session.clearSecrets()
-	delete(m.sessions, session.id)
-	if m.latestID == session.id {
-		m.latestID = ""
-	}
-	m.loggedIn = true
-	return view, nil
-}
-
-// Cancel removes a session and zeroes its password. It is idempotent and safe
-// to call concurrently with other login operations.
-func (m *LoginManager) Cancel(sessionID string) error {
-	if m == nil {
-		return nil
-	}
-	sessionID = strings.TrimSpace(sessionID)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if session, ok := m.sessions[sessionID]; ok {
-		session.clearSecrets()
-		delete(m.sessions, sessionID)
-	}
-	if m.latestID == sessionID {
-		m.latestID = ""
-	}
-	return nil
-}
-
-// Status returns the latest (or requested) active session without secrets.
-func (m *LoginManager) Status(sessionID string) LoginSession {
-	if m == nil {
-		return idleLoginSession()
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.sweepLocked()
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		sessionID = m.latestID
-	}
-	session := m.sessions[sessionID]
-	if session == nil {
-		return idleLoginSession()
-	}
-	return loginSessionView(session)
-}
-
-// SetFailed marks a session failed, clears its password, and keeps only the
-// sanitized error. The caller may cancel it or let it expire.
-func (m *LoginManager) SetFailed(sessionID, message string) LoginSession {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	session := m.sessions[strings.TrimSpace(sessionID)]
-	if session == nil {
-		return idleLoginSession()
-	}
-	session.clearSecrets()
-	session.state = LoginStateFailed
-	session.lastError = strings.TrimSpace(message)
-	session.message = session.lastError
-	return loginSessionView(session)
-}
-
-func (m *LoginManager) sessionLocked(sessionID string) (*loginSession, error) {
-	if sessionID == "" {
-		return nil, &LoginError{Code: LoginStatusSessionNotFound, Message: "登录会话不存在", Status: 404}
-	}
-	if _, exists := m.sessions[sessionID]; !exists {
-		return nil, &LoginError{Code: LoginStatusSessionNotFound, Message: "登录会话不存在或已结束", Status: 404}
-	}
-	m.sweepLocked()
-	if session, exists := m.sessions[sessionID]; exists {
-		return session, nil
-	}
-	return nil, &LoginError{Code: LoginStatusSessionExpired, Message: "登录会话已过期，请重新开始登录", Status: 410}
-}
-
-func loginSessionView(session *loginSession) LoginSession {
-	if session == nil {
-		return idleLoginSession()
-	}
-	options := make([]PhoneOption, len(session.phoneOptions))
-	copy(options, session.phoneOptions)
-	return LoginSession{
-		SessionID:    session.id,
-		State:        session.state,
-		PhoneOptions: options,
-		ExpiresAt:    session.expiresAt.Format(time.RFC3339),
-		Error:        session.lastError,
-		Message:      session.message,
-	}
-}
+// SetFailed is a compatibility shim with no local session to update.
+func (m *LoginManager) SetFailed(_, _ string) LoginSession { return idleLoginSession() }
 
 func idleLoginSession() LoginSession {
 	return LoginSession{
-		SessionID:    "",
 		State:        LoginStateIdle,
 		PhoneOptions: []PhoneOption{},
-		ExpiresAt:    "",
-		Error:        "",
 	}
-}
-
-func newLoginSessionID() string {
-	var buf [16]byte
-	if _, err := rand.Read(buf[:]); err == nil {
-		return "sess_" + hex.EncodeToString(buf[:])
-	}
-	return fmt.Sprintf("sess_%d", time.Now().UnixNano())
-}
-
-func validLoginCode(code string) bool {
-	if len(code) < 4 || len(code) > 8 {
-		return false
-	}
-	for _, r := range code {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 // MaskEmail hides the local part while preserving the domain, e.g.
@@ -485,4 +197,4 @@ func MaskPhoneNumber(phone string) string {
 	return prefix + " ***" + string(last)
 }
 
-var ErrLoginUnavailable = errors.New("Apple Music wrapper 登录桥不可用")
+var ErrLoginUnavailable = errors.New(LoginNotConfiguredMessage)

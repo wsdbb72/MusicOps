@@ -17,7 +17,21 @@ import (
 const (
 	appleMusicWrapperProtocolBuiltin = "builtin"
 	appleMusicWrapperProtocolV2      = "v2"
+	appleMusicWrapperLoginTimeout    = 120 * time.Second
 )
+
+// appleMusicWrapperV2LoginError returns a redacted error for login/challenge
+// transport failures, distinguishing client-side timeouts from other failures.
+func appleMusicWrapperV2LoginError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("Apple Music 登录请求超时，请稍后重试")
+	}
+	var timeout interface{ Timeout() bool }
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		return errors.New("Apple Music 登录请求超时，请稍后重试")
+	}
+	return errors.New("Apple Music wrapper 请求失败")
+}
 
 // appleMusicWrapperV2Request issues one bounded JSON request to the upstream
 // wrapper-v2 HTTP API. Request and response bodies are never logged.
@@ -137,9 +151,9 @@ func callAppleMusicWrapperV2LoginStart(ctx context.Context, base, email, passwor
 	status, raw, err := appleMusicWrapperV2Request(ctx, base, http.MethodPost, "/session/login", map[string]any{
 		"username": email,
 		"password": password,
-	}, 45*time.Second)
+	}, appleMusicWrapperLoginTimeout)
 	if err != nil {
-		return appleMusicWrapperLoginReply{}, errors.New("Apple Music wrapper 请求失败")
+		return appleMusicWrapperLoginReply{}, appleMusicWrapperV2LoginError(err)
 	}
 	switch status {
 	case http.StatusOK:
@@ -181,9 +195,9 @@ func callAppleMusicWrapperV2LoginVerify(ctx context.Context, base, challengeID, 
 	status, raw, err := appleMusicWrapperV2Request(ctx, base, http.MethodPost, "/session/challenge", map[string]any{
 		"challenge_id": challengeID,
 		"code":         code,
-	}, 45*time.Second)
+	}, appleMusicWrapperLoginTimeout)
 	if err != nil {
-		return appleMusicWrapperLoginReply{}, errors.New("Apple Music wrapper 请求失败")
+		return appleMusicWrapperLoginReply{}, appleMusicWrapperV2LoginError(err)
 	}
 	if status != http.StatusOK {
 		return appleMusicWrapperLoginReply{}, appleMusicWrapperV2HTTPError(status, raw)

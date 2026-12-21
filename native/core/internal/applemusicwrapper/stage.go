@@ -162,7 +162,9 @@ func StageWrapperV2RootFS(apkPath, rootfs, assetsDir string) error {
 		return errors.New("APK 读取失败")
 	}
 	if rootfsMatches(rootfs, profile, apkPath) {
-		return nil
+		// Repair resolution configuration for already-staged rootfs trees
+		// without touching session data or the APK marker.
+		return copyResolutionFiles("/etc", filepath.Join(rootfs, "etc"))
 	}
 
 	libraries, err := extractVerifiedLibraries(apkPath, profile)
@@ -283,6 +285,9 @@ func StageWrapperV2RootFS(apkPath, rootfs, assetsDir string) error {
 	if err := writeFileAtomic(filepath.Join(temp, "etc", "ssl", "certs", "ca-certificates.crt"), caBundle, 0o644); err != nil {
 		return errors.New("wrapper rootfs CA 写入失败")
 	}
+	if err := copyResolutionFiles("/etc", filepath.Join(temp, "etc")); err != nil {
+		return err
+	}
 
 	metadata := map[string]any{
 		"architecture":      profile.Architecture,
@@ -322,6 +327,36 @@ func StageWrapperV2RootFS(apkPath, rootfs, assetsDir string) error {
 	cleanup = false
 	if hadOld {
 		_ = os.RemoveAll(backup)
+	}
+	return nil
+}
+
+// copyResolutionFiles copies non-empty regular /etc/resolv.conf and /etc/hosts
+// files into the staged rootfs so the isolated worker can resolve DNS. Missing,
+// empty, symlinked or oversized files are ignored.
+func copyResolutionFiles(srcEtc, destEtc string) error {
+	for _, name := range []string{"resolv.conf", "hosts"} {
+		src := filepath.Join(srcEtc, name)
+		info, err := os.Lstat(src)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return errors.New("wrapper rootfs DNS 配置读取失败")
+		}
+		if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 1<<20 {
+			continue
+		}
+		data, err := os.ReadFile(src)
+		if err != nil {
+			return errors.New("wrapper rootfs DNS 配置读取失败")
+		}
+		if len(bytes.TrimSpace(data)) == 0 {
+			continue
+		}
+		if err := writeFileAtomic(filepath.Join(destEtc, name), data, 0o644); err != nil {
+			return errors.New("wrapper rootfs DNS 配置写入失败")
+		}
 	}
 	return nil
 }

@@ -1,3 +1,9 @@
+MusicOps 1.1.12
+
+- **wrapper-v2 登录超时修复**：`POST /session/login` 与 `POST /session/challenge` 的请求超时由 45 秒提高到 120 秒，匹配真实 worker 启动与 Apple 认证耗时；分离 `context.DeadlineExceeded`/网络超时并返回脱敏提示“Apple Music 登录请求超时，请稍后重试”，其他连接失败仍返回通用脱敏错误，不输出密码、验证码或响应体。
+- **隔离 rootfs DNS 配置**：暂存 `wrapper-v2` rootfs 时安全复制非空常规文件 `/etc/resolv.conf` 与 `/etc/hosts` 到 `rootfs/etc/`（权限 `0644`），并为已暂存且校验一致的 rootfs 补写缺失 DNS 配置，避免 `apple-music-worker` 在隔离环境内 DNS 解析失败；不改动会话 `data/` 与 APK 标记。
+- **回归与验证**：`go test ./internal/applemusicwrapper ./internal/app -run 'TestAppleMusicWrapper|TestWrapperV2'` 通过；版本升至 `1.1.12`。
+
 MusicOps 1.1.11
 
 - **缺 APK 文案与上传热切换修复**：内置轻量 wrapper 在缺少 Apple Music APK 时统一返回清晰指引“尚未上传 Apple Music APK（需 Apple Music 3.6.0-beta build 1109 x86_64 单 APK 或含 base.apk + split_config.x86_64.apk 的 APKM），请先在 /am_auth 发送 APK 文件或上传至持久化目录后重试”，不再只显示“未配置真实 Apple 登录组件”；`POST /api/applemusic/wrapper/apk` 保存并校验成功后自动安全关闭旧 stub/旧 wrapperd，拉起真实 `wrapperd` 并轮询 `/health` 复测健康；持久化目录中手动放入的 APK 也会在下一次探测时自动暂存并热切换，无需 SSH 重启容器。将核心 HTTP 读写超时放宽至 10 分钟，匹配 256 MiB APK 上传与校验耗时。

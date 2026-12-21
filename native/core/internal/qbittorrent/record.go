@@ -462,10 +462,11 @@ func (c *Client) ReconcileAdd(ctx context.Context, rec *Record) (RecordState, er
 	if row == nil {
 		return StateAddUnknown, nil
 	}
-	waiting := waitingStates[row.State]
-	requireStopped := !waiting && rec.StartRequestedAt.IsZero() &&
-		rec.State != StateStartRequested && rec.State != StateDownloading && rec.State != StateComplete
-	if reason := c.CheckOwnership(row, *rec, requireStopped); reason != "" {
+	// The torrent was just added stopped, but an operator control (resume)
+	// may legitimately start it between Add and this reconciliation. Ownership
+	// only needs every creation field to match; the returned state reports
+	// whether the client now holds it stopped or downloading.
+	if reason := c.CheckOwnership(row, *rec, false); reason != "" {
 		return "", &OwnershipError{Reason: reason}
 	}
 	if rec.TaskTag != ProjectTag || rec.LegacyTaskTag != "" {

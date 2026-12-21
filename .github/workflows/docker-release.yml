@@ -63,11 +63,17 @@ jobs:
           cache-to: type=gha,mode=max,scope=musicops-linux-amd64
       - name: Build and smoke-test the Apple Music wrapper sidecar image
         shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          if ! [[ "$VERSION_INPUT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid version: $VERSION_INPUT (want strict X.Y.Z)" >&2
+            exit 1
+          fi
           docker build --platform linux/amd64 \
             -f services/apple-music-wrapper/Dockerfile \
-            --build-arg VERSION="${{ inputs.version }}" \
+            --build-arg VERSION="$VERSION_INPUT" \
             --build-arg REVISION="${{ github.sha }}" \
             -t musicops-wrapper-ci:tested .
           cid="$(docker run -d --name musicops-wrapper-ci musicops-wrapper-ci:tested)"

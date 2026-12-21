@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/testutil/gamdlfake"
 )
 
 func TestBuildArgsUsesHighestQualityAndPrivateCookiePath(t *testing.T) {
@@ -80,13 +82,9 @@ func TestRunInvokesFakeGamdlAndFindsAudio(t *testing.T) {
 	if err := os.WriteFile(cookie, []byte("cookie"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	script := filepath.Join(dir, "gamdl")
-	body := "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in --output-path) out=\"$2\"; shift 2;; *) shift;; esac; done\nmkdir -p \"$out/Artist/Album\"\nprintf 'fLaC' > \"$out/Artist/Album/track.flac\"\n"
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv(gamdlfake.ModeEnv, gamdlfake.ModeStage)
 	result, err := Run(context.Background(), Config{
-		Bin: script, CookiePath: cookie, OutputDir: out, TempDir: filepath.Join(dir, "work"),
+		Bin: fakeGamdlExecutable(t), CookiePath: cookie, OutputDir: out, TempDir: filepath.Join(dir, "work"),
 	}, "https://music.apple.com/cn/album/x/1?i=2", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -102,13 +100,10 @@ func TestRunRedactsSecretsFromFailureOutput(t *testing.T) {
 	if err := os.WriteFile(cookie, []byte("cookie"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	script := filepath.Join(dir, "gamdl")
-	body := "#!/bin/sh\necho 'cookies expired: secret-token-value'\nexit 1\n"
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv(gamdlfake.ModeEnv, gamdlfake.ModeAuthFail)
+	t.Setenv(gamdlfake.OutputEnv, "cookies expired: secret-token-value")
 	result, err := Run(context.Background(), Config{
-		Bin: script, CookiePath: cookie, OutputDir: filepath.Join(dir, "out"), TempDir: dir,
+		Bin: fakeGamdlExecutable(t), CookiePath: cookie, OutputDir: filepath.Join(dir, "out"), TempDir: dir,
 	}, "https://music.apple.com/cn/album/x/1?i=2", []string{"secret-token-value"})
 	if !errors.Is(err, ErrAuthExpired) {
 		t.Fatalf("err=%v", err)
@@ -159,13 +154,10 @@ func TestRunPassesWrapperEnvToSubprocess(t *testing.T) {
 		t.Fatal(err)
 	}
 	envFile := filepath.Join(dir, "env.txt")
-	script := filepath.Join(dir, "gamdl")
-	body := "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in --output-path) out=\"$2\"; shift 2;; *) shift;; esac; done\nprintf '%s\\n' \"$MUSICOPS_GAMDL_WRAPPER_URL\" \"$MUSICOPS_WRAPPER_ACCOUNT_URL\" \"$MUSICOPS_GAMDL_CODEC_PRIORITY\" > \"" + envFile + "\"\nmkdir -p \"$out/Artist/Album\"\nprintf 'fLaC' > \"$out/Artist/Album/track.flac\"\n"
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv(gamdlfake.ModeEnv, gamdlfake.ModeStage)
+	t.Setenv(gamdlfake.EnvFileEnv, envFile)
 	_, err := Run(context.Background(), Config{
-		Bin: script, CookiePath: cookie, OutputDir: out, TempDir: filepath.Join(dir, "work"),
+		Bin: fakeGamdlExecutable(t), CookiePath: cookie, OutputDir: out, TempDir: filepath.Join(dir, "work"),
 		WrapperURL: "http://127.0.0.1:8090", WrapperAccountURL: "https://account.example.test/me",
 		CodecPriority: "alac,aac-web",
 	}, "https://music.apple.com/cn/album/x/1?i=2", nil)

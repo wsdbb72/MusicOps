@@ -1307,3 +1307,21 @@ func TestLoginAcceptsQBittorrent5Session(t *testing.T) {
 		t.Fatalf("version=%v cookie=%q", version, sawCookie)
 	}
 }
+
+// A resume control can start a torrent between Add and ReconcileAdd. That is
+// not an ownership failure: the add must reconcile as downloading instead of
+// surfacing as ADD_FAILED in the download executor.
+func TestReconcileAddAcceptsTorrentStartedByControl(t *testing.T) {
+	fake := newFakeQBT(t, "5.0.4")
+	client := loggedInClient(t, fake)
+	rec := addStoppedRecord(t, client, buildV1Single())
+	fake.setState(rec.ClientID, "downloading", 0.1)
+	rec.State = StateAddUnknown
+	state, err := client.ReconcileAdd(context.Background(), &rec)
+	if err != nil {
+		t.Fatalf("ReconcileAdd after concurrent start: %v", err)
+	}
+	if state != StateDownloading || rec.State != StateDownloading {
+		t.Fatalf("state = %q rec.State = %q, want DOWNLOADING", state, rec.State)
+	}
+}

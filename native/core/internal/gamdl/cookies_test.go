@@ -3,6 +3,7 @@ package gamdl
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -61,7 +62,9 @@ func TestWriteTempCookieFileIsPrivateAndRemovable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	// Windows has no POSIX mode bits; the file still must exist and be
+	// removable, and os.CreateTemp already keeps it in the private temp dir.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode=%o", info.Mode().Perm())
 	}
 	if filepath.Dir(path) != dir {

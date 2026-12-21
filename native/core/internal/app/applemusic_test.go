@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/gamdl"
+	"github.com/wsdbb72/MusicOps/native/core/internal/testutil/gamdlfake"
 )
 
 const appleMusicTestCookie = `[
@@ -163,12 +164,10 @@ func TestGamdlStreamStagesHiResFLAC(t *testing.T) {
 	if err := os.WriteFile(fixture, append(syntheticFLACAtRate(t, 96000, 24, 96000*5), make([]byte, 4096)...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	script := filepath.Join(t.TempDir(), "gamdl")
-	body := "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in --output-path) out=\"$2\"; shift 2;; *) shift;; esac; done\nmkdir -p \"$out/Artist/Album\"\ncp \"" + fixture + "\" \"$out/Artist/Album/01 Track.flac\"\n"
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("MUSICOPS_GAMDL_BIN", script)
+	t.Setenv(gamdlfake.ModeEnv, gamdlfake.ModeStage)
+	t.Setenv(gamdlfake.FixtureEnv, fixture)
+	t.Setenv(gamdlfake.FileEnv, "Artist/Album/01 Track.flac")
+	t.Setenv("MUSICOPS_GAMDL_BIN", fakeGamdlExecutable(t))
 
 	itunes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/search" {
@@ -217,11 +216,9 @@ func TestGamdlAuthFailureMarksCookieInvalid(t *testing.T) {
 	setAppleMusicTestCookieFile(t)
 	enableAppleMusicTestSource(t, application)
 
-	script := filepath.Join(t.TempDir(), "gamdl")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'cookies expired: 401'\nexit 1\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("MUSICOPS_GAMDL_BIN", script)
+	t.Setenv(gamdlfake.ModeEnv, gamdlfake.ModeAuthFail)
+	t.Setenv(gamdlfake.OutputEnv, "cookies expired: 401")
+	t.Setenv("MUSICOPS_GAMDL_BIN", fakeGamdlExecutable(t))
 
 	itunes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -406,13 +403,11 @@ func TestGamdlStreamPassesWrapperEnvAndFallsBackWhenUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	envFile := filepath.Join(t.TempDir(), "gamdl-env.txt")
-	t.Setenv("WRAPPER_TEST_ENV_FILE", envFile)
-	script := filepath.Join(t.TempDir(), "gamdl")
-	body := "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in --output-path) out=\"$2\"; shift 2;; *) shift;; esac; done\nprintf '%s\\n' \"$MUSICOPS_GAMDL_WRAPPER_URL\" \"$MUSICOPS_WRAPPER_ACCOUNT_URL\" \"$MUSICOPS_GAMDL_CODEC_PRIORITY\" > \"$WRAPPER_TEST_ENV_FILE\"\nmkdir -p \"$out/Artist/Album\"\ncp \"" + fixture + "\" \"$out/Artist/Album/01 Track.flac\"\n"
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("MUSICOPS_GAMDL_BIN", script)
+	t.Setenv(gamdlfake.ModeEnv, gamdlfake.ModeStage)
+	t.Setenv(gamdlfake.FixtureEnv, fixture)
+	t.Setenv(gamdlfake.FileEnv, "Artist/Album/01 Track.flac")
+	t.Setenv(gamdlfake.EnvFileEnv, envFile)
+	t.Setenv("MUSICOPS_GAMDL_BIN", fakeGamdlExecutable(t))
 
 	itunes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

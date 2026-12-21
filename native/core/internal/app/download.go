@@ -802,6 +802,11 @@ func (a *App) fallbackDownloadToStreaming(execution *scheduler.Execution, jobID,
 // be retried with fresh credentials through POST /v1/jobs/{id}/download.
 func (a *App) failDownload(execution *scheduler.Execution, class, message string) (scheduler.Outcome, error) {
 	token := execution.Token()
+	// An operator cancel wins over a step failure it caused (for example the
+	// torrent disappearing from the client while a checkpoint was starting).
+	if a.downloadCancelRequested(execution) {
+		return a.cancelDownload(execution)
+	}
 	if downloadFailureCanFallback(class) {
 		if task, taskErr := a.tasks.Get(token.ID); taskErr == nil && task != nil {
 			if outcome, done, fallbackErr := a.fallbackDownloadToStreaming(execution, task.WorkflowJobID, message); done || fallbackErr != nil {
@@ -1098,6 +1103,9 @@ func (a *App) cancelDownload(execution *scheduler.Execution) (scheduler.Outcome,
 // a retry never adds the same torrent twice. It returns done=true with a
 // failDownload outcome when the step cannot proceed.
 func (a *App) ensureTorrent(ctx context.Context, execution *scheduler.Execution, client *qbittorrent.Client, rec *qbittorrent.Record, torrent []byte, requiredBytes int64, evidence qbittorrent.FreeEvidence) (scheduler.Outcome, bool, error) {
+	if a.downloadCancelRequested(execution) {
+		return scheduler.Outcome{}, true, scheduler.ErrCancelled
+	}
 	row, err := client.Query(ctx, *rec)
 	if err != nil {
 		return a.failDownloadStep(execution, "QBITTORENT_UNAVAILABLE", "qBittorrent 查询失败")
@@ -1127,9 +1135,19 @@ func (a *App) ensureTorrent(ctx context.Context, execution *scheduler.Execution,
 				// fall through to the resume path below.
 			} else if errors.Is(err, qbittorrent.ErrFreeEvidenceMismatch) {
 				return a.failDownloadStep(execution, "FREE_EVIDENCE_MISMATCH", "免费证据与种子不一致，无法下载")
+			} else if a.downloadCancelRequested(execution) {
+				return scheduler.Outcome{}, true, scheduler.ErrCancelled
 			} else {
 				return a.failDownloadStep(execution, "ADD_FAILED", "qBittorrent 加种失败")
 			}
+		}
+		// A cancel that removed the torrent before our Add landed must not
+		// leave a fresh torrent behind in the client.
+		if a.downloadCancelRequested(execution) {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = client.Delete(cleanupCtx, rec.ClientID, false)
+			cancel()
+			return scheduler.Outcome{}, true, scheduler.ErrCancelled
 		}
 		// AddStopped already reconciled the add; re-read the live row so
 		// the start decision below is made on fresh client state.
@@ -1150,6 +1168,9 @@ func (a *App) startIfStopped(ctx context.Context, execution *scheduler.Execution
 	var row *qbittorrent.TorrentRow
 	var err error
 	for attempt := 0; attempt < 8; attempt++ {
+		if a.downloadCancelRequested(execution) {
+			return scheduler.Outcome{}, true, scheduler.ErrCancelled
+		}
 		row, err = client.Query(ctx, *rec)
 		if err != nil {
 			return a.failDownloadStep(execution, "QBITTORENT_UNAVAILABLE", "qBittorrent 查询失败")
@@ -1162,7 +1183,13 @@ func (a *App) startIfStopped(ctx context.Context, execution *scheduler.Execution
 		}
 	}
 	if row == nil {
+		if a.downloadCancelRequested(execution) {
+			return scheduler.Outcome{}, true, scheduler.ErrCancelled
+		}
 		return a.failDownloadStep(execution, "ADD_UNKNOWN", "qBittorrent 加种未确认，请重试")
+	}
+	if a.downloadCancelRequested(execution) {
+		return scheduler.Outcome{}, true, scheduler.ErrCancelled
 	}
 	if reason := client.CheckOwnership(row, *rec, false); reason != "" {
 		return a.failDownloadStep(execution, "OWNERSHIP_FAILED", "qBittorrent 已有该种子，但归属校验未通过："+reason)

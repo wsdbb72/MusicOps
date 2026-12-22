@@ -963,10 +963,10 @@ func desiredTags(view *catalogReleaseView, track catalogReleaseTrack) map[string
 		desired["MOOD"] = []string{v}
 	}
 	if v := strings.TrimSpace(view.AlbumDescription); v != "" {
-		desired["DESCRIPTION"] = []string{v}
+		desired["DESCRIPTION"] = []string{lrc.AppendMusicOpsTextAttribution(v)}
 	}
 	if v := strings.TrimSpace(view.ArtistBio); v != "" {
-		desired["ARTISTDESCRIPTION"] = []string{v}
+		desired["ARTISTDESCRIPTION"] = []string{lrc.AppendMusicOpsTextAttribution(v)}
 	}
 	if v := strings.TrimSpace(view.Comment); v != "" {
 		desired["COMMENT"] = []string{v}

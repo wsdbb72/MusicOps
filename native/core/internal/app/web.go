@@ -1197,7 +1197,7 @@ const appJS = `(function () {
     var healthText = health.invalid ? ("登录态失效" + (health.reason ? "（" + health.reason + "）" : "") + "，请更新 Cookie") : "登录态正常";
     var wrapperText = st.wrapper_configured ? (st.wrapper_healthy ? ("已连接 · ALAC " + (st.alac_ready ? "就绪" : "未就绪（检查账号）")) : "不可用（已降级直连 gamdl）") : "未配置（可选，设置 MUSICOPS_GAMDL_WRAPPER_URL）";
     return '<article><h2>Apple Music gamdl（无损 / Hi-Res 优先）</h2>' +
-      '<p class="meta">配置 gamdl 与 Apple Music Cookie 后，Apple Music 会作为流媒体选源与全库音质升级的优先来源：优先请求 ALAC（最高 24-bit/192kHz），输出无损 FLAC 并走统一刮削、去序号命名与歌词署名（来自:MusicOps）。未配置时静默跳过，不影响其他来源。</p>' +
+      '<p class="meta">配置 gamdl 与 Apple Music Cookie 后，Apple Music 会作为流媒体选源与全库音质升级的优先来源：优先请求 ALAC（最高 24-bit/192kHz），输出无损 FLAC 并走统一刮削、去序号命名与歌词署名（Present by MusicOps）。未配置时静默跳过，不影响其他来源。</p>' +
       '<p class="meta">当前：' + escapeText(summary) + ' · ' + escapeText(healthText) + ' · wrapper：' + escapeText(wrapperText) + '</p>' +
       '<label><input type="checkbox" id="applemusic-enabled"' + (st.enabled ? " checked" : "") + '> 启用 Apple Music gamdl 优先下载</label>' +
       '<label>编码优先级<select id="applemusic-codec">' +

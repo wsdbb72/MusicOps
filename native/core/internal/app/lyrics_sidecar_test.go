@@ -23,8 +23,8 @@ func TestWriteLyricsSidecarUsesTheStandardName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 统一署名：非空歌词末尾必须带「来自:MusicOps」且不重复。
-	if string(body) != "[00:01.00]hello\n[00:02.00]来自:MusicOps\n" {
+	// 统一署名：非空歌词末尾必须带「Present by MusicOps」且不重复。
+	if string(body) != "[00:01.00]hello\n[00:02.00]Present by MusicOps\n" {
 		t.Fatalf("%q", body)
 	}
 	if _, err := os.Stat(audio + ".lrc"); err == nil {

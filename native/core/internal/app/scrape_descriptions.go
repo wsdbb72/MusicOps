@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 	"github.com/wsdbb72/MusicOps/native/core/internal/media/sources"
 )
 
@@ -50,10 +51,10 @@ func (a *App) bioInPreferredLanguage(ctx context.Context, fetch func(lang string
 		}
 		text := strings.TrimSpace(bio.Text)
 		if zh := a.translateMetadataText(ctx, text, contextText, instruction); zh != "" {
-			return zh + "\n（简介由 " + bio.Source + " 提供，MusicOps AI 译为简体中文；" + bio.SourceURL + "）"
+			return lrc.AppendMusicOpsTextAttribution(zh + "\n（简介由 " + bio.Source + " 提供，MusicOps AI 译为简体中文；" + bio.SourceURL + "）")
 		}
 		if textLooksChinese(text) || lang == "en" {
-			return text + "\n（简介来源：" + bio.Source + "，" + bio.SourceURL + "）"
+			return lrc.AppendMusicOpsTextAttribution(text + "\n（简介来源：" + bio.Source + "，" + bio.SourceURL + "）")
 		}
 	}
 	return ""

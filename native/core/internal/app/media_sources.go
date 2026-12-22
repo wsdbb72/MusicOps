@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 	"github.com/wsdbb72/MusicOps/native/core/internal/media/catalog/artwork"
 	"github.com/wsdbb72/MusicOps/native/core/internal/media/library/parser"
 	"github.com/wsdbb72/MusicOps/native/core/internal/media/platform/egress"
@@ -695,7 +696,7 @@ func (a *App) mediaBioViewWithTranslation(ctx context.Context, artist string, bi
 	view := mediaBioView(bio)
 	if zh := a.translateMetadataText(ctx, bio.Text, "音乐艺人简介："+strings.TrimSpace(artist),
 		"这是音乐艺人简介，请忠实翻译并概括为简体中文（约30-120字），保留人名、乐队名、专辑名、曲名等专有名词，不添加原文没有的信息。"); zh != "" {
-		view["text_zh"] = zh
+		view["text_zh"] = lrc.AppendMusicOpsTextAttribution(zh)
 		view["lang_zh"] = "zh-CN"
 	}
 	return view

@@ -67,7 +67,7 @@ sidecar 只通过 Docker 内网 `expose: 18080` 暴露，**不要**加 `ports:` 
 
 ## 署名规范
 
-经 MusicOps 下载、刮削或翻译写出的非空歌词（`.lrc` 侧车、内嵌 `LYRICS`、AI 双语与写回提案）以及专辑简介（`DESCRIPTION`）、歌手简介（`ARTISTDESCRIPTION`）末尾统一追加 `Present by MusicOps`；重复写入幂等，历史旧署名自动替换，带时间轴歌词在最后一条有效时间戳 +1 秒处追加。
+经 MusicOps 下载、刮削或翻译写出的非空歌词（`.lrc` 侧车、内嵌 `LYRICS`、AI 双语与写回提案）末尾统一追加 `- Present by MusicOps -`，专辑简介（`DESCRIPTION`）、歌手简介（`ARTISTDESCRIPTION`）末尾统一追加 `- Present by MusicOps`；重复写入幂等，兼容旧署名自动替换，带时间轴歌词在最后一条有效时间戳 +1 秒处追加。
 
 ## 核心探测与告警
 

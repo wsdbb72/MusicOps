@@ -109,7 +109,7 @@ func TestArtworkKeepsLyricsWhenCoverEndpointReturnsText(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 歌词漏斗统一带 MusicOps 署名；封面占位文本仍不算图片。
-	if lyrics != "[00:01.00]hello\n[00:02.00]Present by MusicOps" || len(cover) != 0 {
+	if lyrics != "[00:01.00]hello\n[00:02.00]- Present by MusicOps -" || len(cover) != 0 {
 		t.Fatalf("lyrics=%q cover_bytes=%d", lyrics, len(cover))
 	}
 }

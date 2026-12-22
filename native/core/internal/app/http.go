@@ -263,6 +263,8 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/settings/streaming/applemusic/test", a.appleMusicCheckView)
 	mux.HandleFunc("GET /api/applemusic/wrapper/status", a.appleMusicWrapperStatusAPI)
 	mux.HandleFunc("POST /api/applemusic/wrapper/apk", a.appleMusicWrapperUploadAPK)
+	mux.HandleFunc("POST /api/applemusic/wrapper/credentials", a.appleMusicWrapperCredentialsSaveAPI)
+	mux.HandleFunc("DELETE /api/applemusic/wrapper/credentials", a.appleMusicWrapperCredentialsDeleteAPI)
 	mux.HandleFunc("POST /api/applemusic/wrapper/login/start", a.appleMusicWrapperLoginStart)
 	mux.HandleFunc("POST /api/applemusic/wrapper/login/select-phone", a.appleMusicWrapperLoginSelectPhone)
 	mux.HandleFunc("POST /api/applemusic/wrapper/login/verify", a.appleMusicWrapperLoginVerify)

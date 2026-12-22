@@ -60,14 +60,16 @@ type appleMusicLoginSessionView struct {
 }
 
 type appleMusicWrapperStatusPayload struct {
-	Configured    bool                          `json:"configured"`
-	Healthy       bool                          `json:"healthy"`
-	ALACReady     bool                          `json:"alac_ready"`
-	LoggedIn      bool                          `json:"logged_in"`
-	APKReady      bool                          `json:"apk_ready"`
-	AccountMasked string                        `json:"account_masked"`
-	LoginSession  appleMusicLoginSessionView    `json:"login_session"`
-	CookieStatus  appleMusicCookieStatusPayload `json:"cookie_status"`
+	Configured                 bool                          `json:"configured"`
+	Healthy                    bool                          `json:"healthy"`
+	ALACReady                  bool                          `json:"alac_ready"`
+	LoggedIn                   bool                          `json:"logged_in"`
+	APKReady                   bool                          `json:"apk_ready"`
+	AccountMasked              string                        `json:"account_masked"`
+	SavedCredentialsConfigured bool                          `json:"saved_credentials_configured"`
+	SavedAccountMasked         string                        `json:"saved_account_masked"`
+	LoginSession               appleMusicLoginSessionView    `json:"login_session"`
+	CookieStatus               appleMusicCookieStatusPayload `json:"cookie_status"`
 }
 
 type appleMusicCookieStatusPayload struct {
@@ -344,36 +346,56 @@ func (a *App) appleMusicWrapperStatusAPI(w http.ResponseWriter, r *http.Request)
 		accountMasked = a.appleMusicAccountMasked()
 	}
 	cookieStatus := a.appleMusicCookieStatusForStatus()
+	savedConfigured, savedMasked := a.appleMusicWrapperCredentialsStatus()
 	payload := appleMusicWrapperStatusPayload{
-		Configured:    wrapper.Configured || a.appleMusicWrapperConfigured(),
-		Healthy:       wrapper.Healthy,
-		ALACReady:     alacReady,
-		LoggedIn:      wrapper.LoggedIn,
-		APKReady:      apkReady,
-		AccountMasked: accountMasked,
-		LoginSession:  a.appleMusicLoginStatusView(a.currentNow()),
-		CookieStatus:  cookieStatus,
+		Configured:                 wrapper.Configured || a.appleMusicWrapperConfigured(),
+		Healthy:                    wrapper.Healthy,
+		ALACReady:                  alacReady,
+		LoggedIn:                   wrapper.LoggedIn,
+		APKReady:                   apkReady,
+		AccountMasked:              accountMasked,
+		SavedCredentialsConfigured: savedConfigured,
+		SavedAccountMasked:         savedMasked,
+		LoginSession:               a.appleMusicLoginStatusView(a.currentNow()),
+		CookieStatus:               cookieStatus,
 	}
 	writeJSON(w, http.StatusOK, payload)
 }
 
 func (a *App) appleMusicWrapperLoginStart(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Email     string `json:"email"`
-		Password  string `json:"password"`
-		PreferSMS bool   `json:"prefer_sms"`
+		Email           string `json:"email"`
+		Password        string `json:"password"`
+		PreferSMS       bool   `json:"prefer_sms"`
+		UseSaved        bool   `json:"use_saved"`
+		SaveCredentials *bool  `json:"save_credentials"`
 	}
-	if err := decodeLimit(r, &body, appleMusicWrapperMaxLogin); err != nil {
+	if err := decodeLimit(r, &body, appleMusicWrapperMaxLogin); err != nil && !errors.Is(err, io.EOF) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
 	email := strings.TrimSpace(body.Email)
 	password := body.Password
-	if email == "" || !strings.Contains(email, "@") || len(email) > 254 {
+	if body.UseSaved || (email == "" && password == "") {
+		creds, found, err := a.loadAppleMusicWrapperCredentials()
+		if err == nil && found {
+			email = creds.Email
+			password = creds.Password
+		} else if email == "" && password == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"ok":      false,
+				"code":    "SAVED_CREDENTIALS_MISSING",
+				"error":   appleMusicSavedCredentialsMissingMessage,
+				"message": appleMusicSavedCredentialsMissingMessage,
+			})
+			return
+		}
+	}
+	if !validAppleMusicWrapperAccount(email) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "邮箱格式无效"})
 		return
 	}
-	if password == "" || len(password) > 4096 {
+	if !validAppleMusicWrapperPassword(password) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "密码不能为空"})
 		return
 	}
@@ -465,6 +487,10 @@ func (a *App) appleMusicWrapperLoginStart(w http.ResponseWriter, r *http.Request
 			session.Message = appleMusicLoginStateMessage(session.State)
 		}
 	}
+	saveCredentials := body.SaveCredentials == nil || *body.SaveCredentials
+	if saveCredentials && appleMusicLoginStateAccepted(session.State) {
+		_ = a.saveAppleMusicWrapperCredentials(email, password)
+	}
 	if session.State == applemusicwrapper.LoginStateAuthenticated {
 		session.clearSecrets()
 		_ = a.recordAppleMusicAccountMasked(applemusicwrapper.MaskEmail(email))
@@ -509,6 +535,19 @@ func appleMusicLoginStateMessage(state string) string {
 		return "Apple Music 登录失败"
 	default:
 		return ""
+	}
+}
+
+func appleMusicLoginStateAccepted(state string) bool {
+	switch state {
+	case applemusicwrapper.LoginStateAwaitingCode,
+		applemusicwrapper.LoginStateAwaitingPhoneSelection,
+		applemusicwrapper.LoginStateAwaitingSMSCode,
+		applemusicwrapper.LoginStateAwaitingTwoFactor,
+		applemusicwrapper.LoginStateAuthenticated:
+		return true
+	default:
+		return false
 	}
 }
 

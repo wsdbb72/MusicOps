@@ -60,11 +60,13 @@ Linux amd64 主镜像已直接打包真实开源 `glomatico/wrapper-v2 1.0.1`（
 
 ## 密码、权限和备份
 
+> **容器内手动安装的额外包不会保留**：`docker compose up -d` 重建 `musicops` 容器时会基于镜像重新创建运行层，在容器里手动 `apt install` / `pip install` 的包（例如 `python3.11`）都会丢失。需要额外依赖时请自行编写派生镜像或在宿主机处理，不要依赖在运行容器内安装；私有 APK、Cookie 与配置应放在持久化的 `/config` 中。
+
 默认以 UID/GID `1000:1000` 运行，可通过 Compose 的 `PUID`、`PGID` 指定现有用户；不会自动递归修改你的音乐库权限。出现只读/权限错误时，先确认挂载路径属于正确设备并允许该 UID/GID 读写。
 
 网页密码可停机后修改 `config/web-password`，要求 16 字符以上的单行文本（Go 核心与 entrypoint 都按 16 字符校验），文件权限设为 `600`，再启动。也可以挂载一个已存在的只读密码文件，并把 `MUSICOPS_WEB_PASSWORD_FILE` 设为它的容器内路径；该文件不存在时容器会直接报错退出，不会在只读挂载点里新建密码。不要把密码写进仓库。
 
-Linux 凭据采用 AES-GCM 加密；主密钥在 `/config/keys/vault.key`，权限 `600`，与档案分目录保存。**备份整个 `/config`，尤其保留密钥。** 密钥丢失无法恢复旧凭据；同时获得档案和密钥的人能够解密，因此限制宿主机备份与目录访问权限。不要直接复制仍在写入的 SQLite 数据库，先停容器。
+Linux 凭据采用 AES-GCM 加密；主密钥在 `/config/keys/vault.key`，权限 `600`，与档案分目录保存。**备份整个 `/config`，尤其保留密钥。** 密钥丢失无法恢复旧凭据；同时获得档案和密钥的人能够解密，因此限制宿主机备份与目录访问权限。不要直接复制仍在写入的 Pebble 状态目录或旧版 SQLite 数据库，先停容器。
 
 ```bash
 docker compose stop
@@ -74,7 +76,7 @@ docker compose start
 
 ## 更新与日志
 
-Compose 默认使用 `latest`，跟随已通过完整发布验收的新版。需要锁定版本时，可把 image 改为对应已发布的桌面发行版本号（例如 `wsdbb72/muiscops:1.0.76`）。保留原来的配置和媒体挂载，执行以下命令更新：
+Compose 默认使用 `latest`，跟随已通过完整发布验收的新版。需要锁定版本时，可把 image 改为对应已发布的桌面发行版本号（例如 `wsdbb72/muiscops:1.1.12`）。保留原来的配置和媒体挂载，执行以下命令更新：
 
 ```bash
 docker compose pull

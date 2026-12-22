@@ -68,7 +68,7 @@ MusicOps 是一个纯 Go 单核心（零 Python 运行时依赖）的自托管�
 | **Qobuz 直连无损下载** | 纯 Go 实现，支持浏览器 `user_auth_token`（推荐）与账号密码配置；单曲入库与整专逐轨补全均享有最高优先级；音质升级自动读取本地 FLAC 真实位深，避免同规格重复替换。 |
 | **多平台歌单与歌手订阅** | 支持网易云、QQ 音乐、酷狗、酷我、汽水、咪咕、Apple Music、Spotify、YouTube 公开歌单及 `.m3u` / `.csv` / `.json` / `.xlsx` 导入；**所有已接入平台的公开歌单均支持周期自动订阅、刷新与增量入库**，同时支持网易云歌手订阅与无需 Apple 凭据的 Apple Music 美区/日区 Top Albums 每周/每月排行榜自动订阅。 |
 | **AI 自动核对与安全队列** | 后台持续自动核对候选与历史证据，支持单条与跨页批量「AI 核对」；所有队列阶段通过 Pebble 原子条件批写推进，限流与短暂故障按 10/30/60 分钟有界退避重试，永不伪造成功。 |
-| **整库刮削与双语歌词** | MusicBrainz 识别发行身份 + Discogs 补充候选；补写原始日期、厂牌、目录号、条码、ISRC、演职员、MOOD、次级流派与 MBID，专辑/歌手简介经 AI 译为简体中文；抓取歌词并与原文逐行配对生成 AI 双语歌词（保留时间轴），所有写出歌词末尾统一追加 `Present by MusicOps` 署名，同步写入音频 `LYRICS` 标签及同名 `.lrc` 侧车文件；后台扫描按目录签名与边车增量复用并在 Linux 上降低线程 I/O 优先级。 |
+| **整库刮削与双语歌词** | MusicBrainz 识别发行身份 + Discogs 补充候选；补写原始日期、厂牌、目录号、条码、ISRC、演职员、MOOD、次级流派与 MBID，专辑/歌手简介经 AI 译为简体中文；抓取歌词并与原文逐行配对生成 AI 双语歌词（保留时间轴），所有写出歌词以及补充/翻译后的专辑简介、歌手简介末尾统一追加 `Present by MusicOps` 署名，同步写入音频 `LYRICS` 标签及同名 `.lrc` 侧车文件；后台扫描按目录签名与边车增量复用并在 Linux 上降低线程 I/O 优先级。 |
 | **可恢复标签批量写回** | 提供预览、批量执行、账本查询与撤销接口（`/v1/library/tag-writeback/*`），每条变更经旧编码乱码还原与原文引文/版本关键词校验，写入前落 `Before/After` 快照，支持启动中断恢复、外部修改冲突保护与扫描缓存同步失效。 |
 | **媒体资料与整理引擎** | 内置 MusicBrainz、LRCLIB、Cover Art Archive、Fanart.tv、TheAudioDB、Wikidata、Wikipedia、Commons 与 AcoustID 检索（统一限流、来源冷却、磁盘缓存与出站代理）；支持艺人资料/头像、封面校验与内容寻址缓存、歌词、音频标签/容器解析、响度/峰值/波形分析与 ReplayGain 建议、Chromaprint 指纹、整理分组预览、标签差异预览与字段多层解析；提供声学向量/标签相似检索与每日混合推荐、名称近似与错字修正、离线内容指纹、元数据规范化与歌曲版本冲突判定，以及 Last.fm / ListenBrainz 听歌记录提交。 |
 | **去重合并与音质升级** | 基于真实音频解码与声学指纹区分不同发行、母带与声道；旧副本移入可恢复隔离区，自动保护做种中文件；流媒体选源严格遵循 Hi-Res > 无损 > 有损优先回退，自动扫描有损、低规格与 16-bit FLAC 并发起无损/Hi-Res 升级；标题与专辑版本限定词（Live、Remix、语言版本等）参与冲突拦截。 |
@@ -231,7 +231,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 
 ## 安全、隐私与发布保障
 
-- **凭据加密**：Qobuz Token、站点 Cookie、API Key、qBittorrent 密码与 Roon 注册码全部加密保存在 `profile/state/native/vault`（Windows DPAPI / macOS Keychain / Linux 权限隔离密钥），API 与页面永不回显明文。
+- **凭据加密**：Qobuz Token、站点 Cookie、API Key、qBittorrent 密码与 Roon 注册码全部加密保存在 `profile/vault`（Windows DPAPI、macOS Keychain、Linux AES-GCM 主密钥文件），API 与页面永不回显明文。
 - **出站与回环防护**：封面/资料抓取与重定向逐跳执行公网地址校验（含 DNS 解析后的 IPv4/IPv6 判定，禁用环境代理绕过）。本机 MusicBrainz 目录须先在曲库设置中保存「允许的本机 MusicBrainz 地址」（或设置环境变量 `MUSICOPS_CATALOG_BASE_URL`，多个地址逗号分隔），请求体 `catalog_base_url` 必须与白名单一致，HTTP 仅允许本机/内网；Discogs 地址覆盖仅限测试环境且覆盖地址绝不发送 Vault Token。
 - **原子发布与回滚**：媒体/音频发布按名称加锁、原子链接或临时文件提交并校验摘要；失败回滚保留旧版本并在必要时清理孤儿文件，避免索引与文件不一致。 路径组件在全部平台统一拒绝反斜杠与 ASCII 控制字符，兼容 Windows/SMB 导出；歌词服务鉴权按 `host:port` 绑定，修改地址或同主机换端口需重新填写鉴权值。
 - **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器与便携包、macOS Apple Silicon arm64 原生三件套（PKG/DMG/ZIP）、源码 ZIP 与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
@@ -245,7 +245,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 
 ## 更新日志
 
-- 1.1.12：将 wrapper-v2 `/session/login` 与 `/session/challenge` 请求超时由 45 秒提高到 120 秒，区分超时并返回脱敏提示“Apple Music 登录请求超时，请稍后重试”，其他连接失败保持通用脱敏提示；暂存 rootfs 时安全复制非空 `/etc/resolv.conf` 与 `/etc/hosts`（`0644`）并修复已暂存 rootfs 缺失的 DNS 配置，避免隔离 worker DNS 解析失败。
+- 1.1.12：将 wrapper-v2 `/session/login` 与 `/session/challenge` 请求超时由 45 秒提高到 120 秒，区分超时并返回脱敏提示“Apple Music 登录请求超时，请稍后重试”，其他连接失败保持通用脱敏提示；暂存 rootfs 时安全复制非空 `/etc/resolv.conf` 与 `/etc/hosts`（`0644`）并修复已暂存 rootfs 缺失的 DNS 配置，避免隔离 worker DNS 解析失败；统一署名规范：非空歌词、专辑简介与歌手简介末尾统一为 `Present by MusicOps`，旧署名自动替换且幂等。
 - 1.1.11：缺少 Apple Music APK 时明确提示需上传 Apple Music 3.6.0-beta build 1109 x86_64 单 APK 或含 base.apk + split_config.x86_64.apk 的 APKM（在 /am_auth 发送或上传至持久化目录），上传成功后自动安全关闭旧 stub 并热切换真实 wrapper-v2、轮询健康，无需手动重启容器；手动放入持久化目录的 APK 也会自动探测热切换；放宽 HTTP 读写超时至 10 分钟（上传上限仍 256 MiB）；修复 macOS CI 冒烟中不存在嵌套 WorkDir 时打开 core-stderr.log 失败的问题并补充回归测试。
 - 1.1.10：修复 Windows 发布作业 `TestBundle` 打包冒烟收尾时，内置 `apple-music-wrapper` 继承 stderr 管道且未被清理导致 `cmd.Wait` 阻塞至 10 分钟超时的问题；wrapper 纳入托管清理组整组终止，冒烟改用 `--parent-pipe` 优雅停止与普通日志文件。
 - 1.1.9：修复 Windows 发布作业 `go test ./...` 的 8 分钟超时导致 `v1.1.8` 发布中断的问题（与 native-core 对齐提高至 15 分钟），其余功能与 1.1.8 一致。
@@ -258,7 +258,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 - 1.1.2：Apple Music 可选 `wrapper` 打包集成（Go wrapper 服务 + `services/apple-music-wrapper/` Dockerfile/entrypoint/README，主镜像内置默认回环关闭，`docker/compose.yaml` 可选 `apple-music-wrapper` 仅内网 sidecar，Docker CI 构建与健康检查）；新增 `MUSICOPS_GAMDL_WRAPPER_URL`、`MUSICOPS_GAMDL_CODEC_PRIORITY`、`MUSICOPS_WRAPPER_ACCOUNT_URL` 等环境变量，设置页与状态返回 `wrapper_configured` / `wrapper_healthy` / `alac_ready`；wrapper 不可用或认证失效发出 `streaming.applemusic.wrapper_unavailable`（6 小时冷却）并自动降级直连 gamdl，恢复发出 `wrapper_recovered`；gamdl 子进程环境变量白名单透传并剥离密钥，日志与接口不回显 token/cookie。
 - 1.1.1：Apple Music `gamdl` 高音质下载接入（ALAC/Hi-Res 优先、JSON Cookie 自动转 0600 Netscape 临时文件、全链路脱敏、输出无损 FLAC 并走统一刮削/去序号/歌词署名）；Apple Music Cookie 登录态检测（`media-user-token` + 受保护接口）与管理员告警事件 `streaming.applemusic.cookie_invalid` / `cookie_recovered`（`GET /v1/events`，6 小时冷却防刷屏，恢复自动清除）；修复 v1.1.0 CI 的 4 个回归测试。
 - 1.1.0：最详尽刮削（原始日期/厂牌/目录号/条码/ISRC/演职员/MOOD/简介 AI 中文翻译）；歌手搜索三源确定性合并排序与高确信度摘要、HoneyWorks 精确身份去重、网易云大陆音乐人与订阅分页补全；Apple Music 美区/日区每周/每月 Top Albums 排行榜自动订阅；流媒体选源与回退严格 Hi-Res > 无损 > 有损优先，库内 16-bit FLAC 可自动追升 Hi-Res；未入库曲目入库后按账本插回歌单原始位置并同步 Navidrome/Plex；入库文件名去掉专辑序号前缀；新增版本号逢 100 进位脚本并升至 1.1.0。
-- 1.0.106：歌词统一署名——所有 MusicOps 写出的非空歌词（侧车 .lrc、内嵌 LYRICS、AI 双语翻译、刮削补全、写回提案）末尾都追加 `Present by MusicOps`，带时间轴时追加在最后一条时间戳 +1 秒处并保持幂等；刮削数据增强——目录确认后补写 MusicBrainz 发行/版本组/录音/艺人 MBID、次级分类 STYLE 与专辑/歌手简介（DESCRIPTION / ARTISTDESCRIPTION，AI 自动译为简体中文），后台自动维护同样补齐缺失字段。
+- 1.0.106：歌词与简介统一署名——所有 MusicOps 写出的非空歌词（侧车 .lrc、内嵌 LYRICS、AI 双语翻译、刮削补全、写回提案）以及补充/翻译后的专辑简介与歌手简介末尾都追加 `Present by MusicOps`，带时间轴时追加在最后一条时间戳 +1 秒处并保持幂等，旧署名自动替换；刮削数据增强——目录确认后补写 MusicBrainz 发行/版本组/录音/艺人 MBID、次级分类 STYLE 与专辑/歌手简介（DESCRIPTION / ARTISTDESCRIPTION，AI 自动译为简体中文），后台自动维护同样补齐缺失字段。
 - 1.0.105：修复选源加固误伤的合法恢复路径：网易云内置目录按目录信用匹配（歌单省略的合作艺人不再误杀，带翻唱/致敬/DJ 限定词的额外信用仍拒绝）；备用流媒体恢复携带网易云锚点时长作为门禁证据；已知候选不再误比不同发行名。
 - 1.0.104：选源加固艺人信用全集匹配、翻唱/致敬/魔改版本与时长门禁；高翻唱风险源缺少时长证据不自动入库，已知候选也不绕过校验；同步保留 Apple Music 下载优先级、标签写回校验与 Web UI 面板。
 - 1.0.103：Apple Music 公开歌单网页兜底解析与同域安全重定向；多区域 storefront 订阅持久化与周期刷新；歌单平台 401/403 鉴权错误提示细化。

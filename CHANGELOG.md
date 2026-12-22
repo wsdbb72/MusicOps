@@ -2,7 +2,8 @@ MusicOps 1.1.12
 
 - **wrapper-v2 登录超时修复**：`POST /session/login` 与 `POST /session/challenge` 的请求超时由 45 秒提高到 120 秒，匹配真实 worker 启动与 Apple 认证耗时；分离 `context.DeadlineExceeded`/网络超时并返回脱敏提示“Apple Music 登录请求超时，请稍后重试”，其他连接失败仍返回通用脱敏错误，不输出密码、验证码或响应体。
 - **隔离 rootfs DNS 配置**：暂存 `wrapper-v2` rootfs 时安全复制非空常规文件 `/etc/resolv.conf` 与 `/etc/hosts` 到 `rootfs/etc/`（权限 `0644`），并为已暂存且校验一致的 rootfs 补写缺失 DNS 配置，避免 `apple-music-worker` 在隔离环境内 DNS 解析失败；不改动会话 `data/` 与 APK 标记。
-- **回归与验证**：`go test ./internal/applemusicwrapper ./internal/app -run 'TestAppleMusicWrapper|TestWrapperV2'` 通过；版本升至 `1.1.12`。
+- **统一署名规范**：MusicOps 写出的非空歌词、补充或翻译后的专辑简介（`DESCRIPTION`）与歌手简介（`ARTISTDESCRIPTION`）末尾统一为 `Present by MusicOps`；重复写入幂等，历史旧署名自动替换，纯文本与带时间轴歌词分别按纯文本末尾或最后时间戳 +1 秒追加。
+- **回归与验证**：`go test ./internal/applemusicwrapper ./internal/app -run 'TestAppleMusicWrapper|TestWrapperV2'` 通过；署名相关回归覆盖歌词、简介、旧署名替换与幂等；版本升至 `1.1.12`。
 
 MusicOps 1.1.11
 
@@ -56,7 +57,7 @@ MusicOps 1.1.3
 
 MusicOps 1.1.2
 
-- **Apple Music `wrapper` 打包集成**：新增可审计的 Go wrapper 服务（`native/core/cmd/apple-music-wrapper`、`native/core/internal/applemusicwrapper`）与 `services/apple-music-wrapper/`（Dockerfile、entrypoint、中文 README）；主镜像内置 wrapper 二进制，默认关闭，仅在 `MUSICOPS_WRAPPER_ENABLED=1` 或配置上游账号/解密地址时于容器回环 `127.0.0.1:8090` 启动；`docker/compose.yaml` 提供可选 `apple-music-wrapper` profile sidecar，仅内网 `expose: 8090`、不发布宿主机端口；Docker 发布工作流增加 wrapper 镜像构建与健康检查。
+- **Apple Music `wrapper` 打包集成**：新增可审计的 Go wrapper 服务（`native/core/cmd/apple-music-wrapper`、`native/core/internal/applemusicwrapper`）与 `services/apple-music-wrapper/`（Dockerfile、entrypoint、中文 README）；主镜像内置 wrapper 二进制，默认关闭，仅在 `MUSICOPS_WRAPPER_ENABLED=1` 或配置上游账号/解密地址时于容器回环 `127.0.0.1:8090` 启动（1.1.4 起统一改为默认 `18080` 并由核心管理）；`docker/compose.yaml` 提供可选 `apple-music-wrapper` profile sidecar，仅内网 `expose: 8090`（后续版本为 `18080`）、不发布宿主机端口；Docker 发布工作流增加 wrapper 镜像构建与健康检查。
 - **Wrapper 探活、状态字段与降级**：新增 `MUSICOPS_GAMDL_WRAPPER_URL`、`MUSICOPS_GAMDL_CODEC_PRIORITY`、`MUSICOPS_WRAPPER_ACCOUNT_URL`（及可选 `MUSICOPS_WRAPPER_DECRYPT_URL`、`MUSICOPS_WRAPPER_ACCOUNT_TOKEN`）；核心仅接受回环/私有/内网 Docker 服务名 wrapper 地址，子进程环境变量白名单透传并剥离其他 `MUSICOPS_` 凭据；日志与接口不回显账号密码/token/cookie；设置页、状态与 `/v1/events` 返回 `wrapper_configured`、`wrapper_healthy`、`alac_ready`；wrapper 不可用或账号认证失效时发出 `streaming.applemusic.wrapper_unavailable`（6 小时冷却防刷屏），恢复后自动清除并发出 `streaming.applemusic.wrapper_recovered`，同时自动降级直连 gamdl，不阻塞主流程。
 - **CI 跨平台回归修复**：Windows 测试改用与 Unix 一致的 Go 探测 helper 进程（经测试二进制自执行模拟 gamdl），不再依赖 `#!/bin/sh` 脚本与 POSIX 权限位断言；修复下载控制测试中 qBittorrent 加种与暂停/恢复/删除并发时 `ReconcileAdd` 误报归属失败（`ADD_FAILED`）的竞态，取消请求优先于步骤失败；Docker 发布工作流的 wrapper 构建步骤改经环境变量传递版本号。
 - **回归与验证**：新增 wrapper 配置/监听地址校验、账号与解密代理脱敏、健康检查、gamdl 子进程环境变量透传与密钥剥离、wrapper 告警冷却/恢复、Apple Music 状态字段与不可用自动降级测试；补充并发恢复后加种归属回归测试；`go vet ./...`、`go test ./...`、Windows 交叉编译测试与重点包 `-race` 通过；版本升至 `1.1.2`。
@@ -1564,4 +1565,4 @@ MusicOps 0.4.34：0.4.33 的干净重发（tag、资产、Docker latest 三者�
 
 注意：Docker 容器里，之前用 12–15 字符密码的用户升级后会看到明文启动错误而非静默复用（有意为之，否则核心会无明确原因退出）。本版 tag 的源码树仍包含旧 Python 源码（构建时仍需用到其中的图标与版本文件），删除放在同步到 main 时进行；安装包与镜像内已无 Python 运行时。
 
-提供 Windows 安装版与便携版、macOS Apple Silicon PKG/DMG/ZIP，以及 Linux amd64 原生 HTML WebUI 镜像 `wsdbb72/muiscops:latest`。macOS 使用 ad-hoc 签名，尚无 Developer ID 公证。详见[性能与临时目录](性能与临时目录.md)。
+提供 Windows 安装版与便携版、macOS Apple Silicon PKG/DMG/ZIP，以及 Linux amd64 原生 HTML WebUI 镜像 `wsdbb72/muiscops:latest`。macOS 使用 ad-hoc 签名，尚无 Developer ID 公证。详见[性能与临时目录](docs/性能与临时目录.md)。

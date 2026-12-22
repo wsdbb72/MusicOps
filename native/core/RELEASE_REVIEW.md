@@ -1,5 +1,7 @@
 # MusicOps 全量 Go 迁移 — Muse Wonder 终审档案
 
+> 历史归档：本文件记录迁移阶段的评审材料与旧分支状态，不是当前 1.1.12 的发布状态；当前发布门禁见 [desktop-release.yml](../../.github/workflows/desktop-release.yml) 与 [发布说明](../../docs/发布说明.md)。
+
 > **状态：NOT YET REVIEWED（尚未评审）**。本文档只准备评审材料，不代替评审、不伪造评审结论。
 > 终审与复审通过前，不创建 Release、不打 tag、不推进 `latest`（`MIGRATION_PLAN.md` §1）。
 >

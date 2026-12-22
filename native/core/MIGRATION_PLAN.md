@@ -1,5 +1,7 @@
 # MusicOps 全量 Go 迁移计划
 
+> 历史迁移记录：本计划已完成，Go 核心已作为 1.1.12 正式实现发布；文中分支、版本与缺口为迁移当时状态，不代表当前仓库。
+
 > 分支：`refactor/go-desktop`（从 `refactor/go-core` @ `453804ed` 切出）。
 > 依据：`native/core/ARCHITECTURE.md`（迁移契约）、`AGENTS.md`、三路盘点（Python 桌面端、Go 核心、打包/CI/桌面壳）。
 > 铁律（用户最初的 Cursor 提示词）：全 Go、桌面/Web 双端形态、工作流两端真实可用；不许跳过、占位、TODO、模拟替代真实业务；不回归原有功能；不要未实现就标完成；报告只写真实通过数据与真实剩余缺口。

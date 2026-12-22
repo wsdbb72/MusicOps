@@ -56,6 +56,13 @@ docs/packaging-*.json
 
 # Local OS / editor files
 .DS_Store
+.AppleDouble
+._*
 Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+*.tmp
 .idea/
 .vscode/

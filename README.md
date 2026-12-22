@@ -236,7 +236,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 - **原子发布与回滚**：媒体/音频发布按名称加锁、原子链接或临时文件提交并校验摘要；失败回滚保留旧版本并在必要时清理孤儿文件，避免索引与文件不一致。 路径组件在全部平台统一拒绝反斜杠与 ASCII 控制字符，兼容 Windows/SMB 导出；歌词服务鉴权按 `host:port` 绑定，修改地址或同主机换端口需重新填写鉴权值。
 - **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器与便携包、macOS Apple Silicon arm64 原生三件套（PKG/DMG/ZIP）、源码 ZIP 与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
 
-当前版本：**1.1.12** · 版本号采用三段式 `X.Y.Z`，修订号逢 100 进位（如 `1.0.99` → `1.1.0`），由 [packaging/bump_version.py](packaging/bump_version.py) 维护；详细变更记录见 [发布说明](docs/发布说明.md)。
+当前版本：**1.1.13** · 版本号采用三段式 `X.Y.Z`，修订号逢 100 进位（如 `1.0.99` → `1.1.0`），由 [packaging/bump_version.py](packaging/bump_version.py) 维护；详细变更记录见 [发布说明](docs/发布说明.md)。
 
 
 ## 配套 Telegram Bot 联动
@@ -245,6 +245,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 
 ## 更新日志
 
+- 1.1.13：统一歌词末尾署名为 `- Present by MusicOps -`、专辑/歌手简介末尾署名统一为 `- Present by MusicOps` 并幂等替换旧署名；Apple Music Wrapper 支持 Vault 加密保存账号密码（`POST`/`DELETE /api/applemusic/wrapper/credentials`，`status` 返回 `saved_credentials_configured` 与脱敏 `saved_account_masked`，`POST /api/applemusic/wrapper/login/start` 支持空参或 `use_saved: true` 直接发起 2FA）；真实 `wrapper-v2` 就绪时 `gamdl` 优先使用原生 `--auth-mode wrapper --wrapper-url` 免手动 Cookie，默认音质优先级提升为 `alac-hires,alac-lossless,alac`。
 - 1.1.12：将 wrapper-v2 `/session/login` 与 `/session/challenge` 请求超时由 45 秒提高到 120 秒，区分超时并返回脱敏提示“Apple Music 登录请求超时，请稍后重试”，其他连接失败保持通用脱敏提示；暂存 rootfs 时安全复制非空 `/etc/resolv.conf` 与 `/etc/hosts`（`0644`）并修复已暂存 rootfs 缺失的 DNS 配置，避免隔离 worker DNS 解析失败；统一署名规范：非空歌词末尾统一为 `- Present by MusicOps -`，专辑简介与歌手简介末尾统一为 `- Present by MusicOps`，兼容旧署名自动替换且幂等。
 - 1.1.11：缺少 Apple Music APK 时明确提示需上传 Apple Music 3.6.0-beta build 1109 x86_64 单 APK 或含 base.apk + split_config.x86_64.apk 的 APKM（在 /am_auth 发送或上传至持久化目录），上传成功后自动安全关闭旧 stub 并热切换真实 wrapper-v2、轮询健康，无需手动重启容器；手动放入持久化目录的 APK 也会自动探测热切换；放宽 HTTP 读写超时至 10 分钟（上传上限仍 256 MiB）；修复 macOS CI 冒烟中不存在嵌套 WorkDir 时打开 core-stderr.log 失败的问题并补充回归测试。
 - 1.1.10：修复 Windows 发布作业 `TestBundle` 打包冒烟收尾时，内置 `apple-music-wrapper` 继承 stderr 管道且未被清理导致 `cmd.Wait` 阻塞至 10 分钟超时的问题；wrapper 纳入托管清理组整组终止，冒烟改用 `--parent-pipe` 优雅停止与普通日志文件。

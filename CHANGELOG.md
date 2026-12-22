@@ -1,3 +1,10 @@
+MusicOps 1.1.13
+
+- **统一署名规范**：MusicOps 写出的非空歌词末尾统一为 `- Present by MusicOps -`，补充或翻译后的专辑简介（`DESCRIPTION`）与歌手简介（`ARTISTDESCRIPTION`）末尾统一为 `- Present by MusicOps`；重复写入幂等，兼容旧署名自动替换。
+- **Apple Music Wrapper 加密保存凭据**：支持将账号密码加密保存到 Vault，新增 `POST`/`DELETE /api/applemusic/wrapper/credentials`；`status` 返回 `saved_credentials_configured` 与脱敏的 `saved_account_masked`，`POST /api/applemusic/wrapper/login/start` 支持空参或 `use_saved: true` 复用已保存凭据直接发起 2FA，接口不返回密码或 Cookie/Token。
+- **wrapper-v2 原生鉴权与音质优先级**：真实 `wrapper-v2` 就绪时，`gamdl` 优先使用原生 `--auth-mode wrapper --wrapper-url`，无需手动抓取 Cookie；默认编码优先级提升为 `alac-hires,alac-lossless,alac`。
+- **回归与验证**：`go test ./internal/lrc ./internal/gamdl ./internal/vault ./internal/applemusicwrapper` 通过；版本升至 `1.1.13`。
+
 MusicOps 1.1.12
 
 - **wrapper-v2 登录超时修复**：`POST /session/login` 与 `POST /session/challenge` 的请求超时由 45 秒提高到 120 秒，匹配真实 worker 启动与 Apple 认证耗时；分离 `context.DeadlineExceeded`/网络超时并返回脱敏提示“Apple Music 登录请求超时，请稍后重试”，其他连接失败仍返回通用脱敏错误，不输出密码、验证码或响应体。

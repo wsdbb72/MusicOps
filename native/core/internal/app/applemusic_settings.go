@@ -374,10 +374,14 @@ func (a *App) appleMusicGamdlCookieFile() (path string, secrets []string, cleanu
 	return tempPath, secrets, func() { _ = os.Remove(tempPath) }, nil
 }
 
-// appleMusicGamdlReady is true only when gamdl, a cookie and the enabled
-// switch are all present. Every other source keeps working when it is false.
+// appleMusicGamdlReady is true when gamdl is available, the source is enabled,
+// and either a real wrapper-v2 endpoint or a Cookie is configured. Every other
+// source keeps working when it is false.
 func (a *App) appleMusicGamdlReady() bool {
-	if a == nil || a.appleMusicGamdlBin() == "" || a.appleMusicCookieSource() == "" {
+	if a == nil || a.appleMusicGamdlBin() == "" {
+		return false
+	}
+	if a.appleMusicCookieSource() == "" && !a.appleMusicWrapperV2Configured() {
 		return false
 	}
 	settings, err := a.loadAppleMusicSettings()

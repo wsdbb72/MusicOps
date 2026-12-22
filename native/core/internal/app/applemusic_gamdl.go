@@ -169,25 +169,31 @@ func (a *App) tryGamdlStream(ctx context.Context, plan SearchPlan) (path, note, 
 	}
 	wrapper := a.observeAppleMusicWrapper(ctx)
 	wrapperURL, wrapperAccountURL, wrapperNote := "", "", ""
+	wrapperV2Auth := false
 	if wrapper.Configured {
 		wrapperReady := wrapper.Healthy && wrapper.ALACReady && (!wrapper.AccountConfigured || wrapper.LoggedIn)
 		if wrapperReady {
 			wrapperURL = a.appleMusicWrapperURL()
 			wrapperAccountURL = a.appleMusicWrapperAccountURL()
+			wrapperV2Auth = wrapper.Protocol == gamdl.WrapperProtocolV2
 		} else {
 			wrapperNote = "wrapper 不可用或账号未就绪，已降级直连 gamdl"
 		}
 	}
 	bin := a.appleMusicGamdlBin()
-	cookiePath, secrets, cleanup, err := a.appleMusicGamdlCookieFile()
-	if err != nil {
-		if errors.Is(err, gamdl.ErrAuthExpired) {
-			a.recordAppleMusicCookieInvalid(gamdl.CodeCookieExpired, "Cookie 缺少 media-user-token 或已失效")
-			return "", "applemusic 登录态失效：" + err.Error(), downloadpolicy.ClassAuth, true
+	cookiePath, secrets, cleanup := "", []string(nil), func() {}
+	if !wrapperV2Auth {
+		var err error
+		cookiePath, secrets, cleanup, err = a.appleMusicGamdlCookieFile()
+		if err != nil {
+			if errors.Is(err, gamdl.ErrAuthExpired) {
+				a.recordAppleMusicCookieInvalid(gamdl.CodeCookieExpired, "Cookie 缺少 media-user-token 或已失效")
+				return "", "applemusic 登录态失效：" + err.Error(), downloadpolicy.ClassAuth, true
+			}
+			return "", "applemusic 未准备 Cookie：" + err.Error(), downloadpolicy.ClassAuth, true
 		}
-		return "", "applemusic 未准备 Cookie：" + err.Error(), downloadpolicy.ClassAuth, true
+		defer cleanup()
 	}
-	defer cleanup()
 
 	candidates, searchErr := a.appleMusicSearchCandidates(ctx, plan)
 	if searchErr != nil {
@@ -219,7 +225,7 @@ func (a *App) tryGamdlStream(ctx context.Context, plan SearchPlan) (path, note, 
 		cfg := gamdl.Config{
 			Bin: bin, CookiePath: cookiePath, OutputDir: dir, TempDir: dir,
 			CodecPriority: codecPriority, Storefront: a.appleMusicStorefront(),
-			WrapperURL: wrapperURL, WrapperAccountURL: wrapperAccountURL,
+			WrapperURL: wrapperURL, WrapperV2: wrapperV2Auth, WrapperAccountURL: wrapperAccountURL,
 		}
 		result, runErr := gamdl.Run(ctx, cfg, candidate.url, secrets)
 		if runErr != nil {

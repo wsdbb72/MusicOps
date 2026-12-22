@@ -13,12 +13,18 @@ import (
 	"time"
 )
 
+const (
+	WrapperProtocolBuiltin = "builtin"
+	WrapperProtocolV2      = "v2"
+)
+
 // WrapperStatus is the secret-free result of probing the optional Apple
 // Music wrapper sidecar. Configured means a wrapper URL is set; Healthy
 // means /healthz answered; ALACReady means the wrapper reported a valid
 // account (or, without account probing, an account endpoint was configured).
 type WrapperStatus struct {
 	Configured        bool   `json:"configured"`
+	Protocol          string `json:"protocol,omitempty"`
 	Healthy           bool   `json:"healthy"`
 	AccountConfigured bool   `json:"account_configured,omitempty"`
 	APKReady          bool   `json:"apk_ready"`
@@ -117,7 +123,7 @@ func ProbeWrapper(ctx context.Context, baseURL string, client *http.Client) (Wra
 	if client == nil {
 		client = &http.Client{Timeout: 3 * time.Second}
 	}
-	status := WrapperStatus{Configured: true}
+	status := WrapperStatus{Configured: true, Protocol: WrapperProtocolBuiltin}
 	var health struct {
 		OK                bool   `json:"ok"`
 		Configured        bool   `json:"configured"`
@@ -203,7 +209,7 @@ func (e *wrapperHTTPError) Error() string {
 // (/health, /info, /session). It is detected when /healthz is absent so the
 // built-in wrapper contract remains unchanged.
 func probeWrapperV2(ctx context.Context, client *http.Client, baseURL string) (WrapperStatus, error) {
-	status := WrapperStatus{Configured: true, AccountConfigured: true}
+	status := WrapperStatus{Configured: true, Protocol: WrapperProtocolV2, AccountConfigured: true}
 	var health struct {
 		Status  string `json:"status"`
 		Version string `json:"version"`

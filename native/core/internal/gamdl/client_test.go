@@ -25,6 +25,7 @@ func TestBuildArgsUsesHighestQualityAndPrivateCookiePath(t *testing.T) {
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"--no-config-file",
+		"--auth-mode cookies",
 		"--cookies-path /tmp/cookies.txt",
 		"--output-path /tmp/out",
 		"--temp-path /tmp/work",
@@ -45,11 +46,37 @@ func TestBuildArgsUsesHighestQualityAndPrivateCookiePath(t *testing.T) {
 }
 
 func TestNormalizeCodecPriorityFallsBackToALAC(t *testing.T) {
-	if got := NormalizeCodecPriority(""); got != "alac" {
+	if got := NormalizeCodecPriority(""); got != "alac-hires,alac-lossless,alac" {
 		t.Fatalf("empty=%q", got)
+	}
+	if got := NormalizeCodecPriority("alac"); got != "alac-hires,alac-lossless,alac" {
+		t.Fatalf("legacy default=%q", got)
 	}
 	if got := NormalizeCodecPriority("bogus, aac-web , alac,alac"); got != "aac-web,alac" {
 		t.Fatalf("got=%q", got)
+	}
+}
+
+func TestBuildArgsWrapperV2UsesNativeWrapperAuthWithoutCookie(t *testing.T) {
+	args := BuildArgs(Config{
+		WrapperURL:    "http://127.0.0.1:18080",
+		WrapperV2:     true,
+		OutputDir:     "/tmp/out",
+		TempDir:       "/tmp/work",
+		CodecPriority: "",
+	}, "https://music.apple.com/cn/album/x/1?i=2")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--auth-mode wrapper",
+		"--wrapper-url http://127.0.0.1:18080",
+		"--song-codec-priority alac-hires,alac-lossless,alac",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "cookies-path") || strings.Contains(joined, "auth-mode cookies") {
+		t.Fatalf("wrapper mode must not require cookies: %s", joined)
 	}
 }
 
@@ -91,6 +118,35 @@ func TestRunInvokesFakeGamdlAndFindsAudio(t *testing.T) {
 	}
 	if len(result.Files) != 1 || !strings.HasSuffix(result.Files[0], "track.flac") {
 		t.Fatalf("files=%v", result.Files)
+	}
+}
+
+func TestRunWrapperV2SucceedsWithoutCookieFile(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out")
+	argsFile := filepath.Join(dir, "args.txt")
+	t.Setenv(gamdlfake.ModeEnv, gamdlfake.ModeStage)
+	t.Setenv(gamdlfake.ArgsFileEnv, argsFile)
+	result, err := Run(context.Background(), Config{
+		Bin: fakeGamdlExecutable(t), WrapperURL: "http://127.0.0.1:18080", WrapperV2: true,
+		OutputDir: out, TempDir: filepath.Join(dir, "work"),
+	}, "https://music.apple.com/cn/album/x/1?i=2", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Files) != 1 {
+		t.Fatalf("files=%v", result.Files)
+	}
+	raw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(strings.Fields(string(raw)), " ")
+	if !strings.Contains(joined, "--auth-mode wrapper") || !strings.Contains(joined, "--wrapper-url http://127.0.0.1:18080") {
+		t.Fatalf("args=%s", joined)
+	}
+	if strings.Contains(joined, "--cookies-path") {
+		t.Fatalf("wrapper run passed cookies-path: %s", joined)
 	}
 }
 
@@ -141,7 +197,7 @@ func TestWrapperEnvPassesOnlyConfiguredSettings(t *testing.T) {
 		}
 	}
 	empty := WrapperEnv(Config{})
-	if len(empty) != 1 || empty[0] != "MUSICOPS_GAMDL_CODEC_PRIORITY=alac" {
+	if len(empty) != 1 || empty[0] != "MUSICOPS_GAMDL_CODEC_PRIORITY=alac-hires,alac-lossless,alac" {
 		t.Fatalf("empty wrapper env=%v", empty)
 	}
 }

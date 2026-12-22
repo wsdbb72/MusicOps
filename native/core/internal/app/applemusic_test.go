@@ -369,6 +369,65 @@ func TestAppleMusicWrapperStatusFieldsAlertsAndRecovers(t *testing.T) {
 	wrapperHealthy.Store(false)
 }
 
+func TestGamdlStreamUsesWrapperV2AuthWithoutCookie(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	enableAppleMusicTestSource(t, application)
+
+	wrapper := newFakeWrapperV2(t)
+	wrapper.loggedIn = true
+	t.Setenv("MUSICOPS_GAMDL_WRAPPER_URL", wrapper.server.URL)
+	t.Setenv("MUSICOPS_GAMDL_COOKIES_PATH", "")
+	t.Setenv("MUSICOPS_GAMDL_CODEC_PRIORITY", "")
+
+	fixture := filepath.Join(t.TempDir(), "fixture.flac")
+	if err := os.WriteFile(fixture, append(syntheticFLACAtRate(t, 96000, 24, 96000*5), make([]byte, 4096)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	argsFile := filepath.Join(t.TempDir(), "gamdl-args.txt")
+	t.Setenv(gamdlfake.ModeEnv, gamdlfake.ModeStage)
+	t.Setenv(gamdlfake.ArgsFileEnv, argsFile)
+	t.Setenv(gamdlfake.FixtureEnv, fixture)
+	t.Setenv(gamdlfake.FileEnv, "Artist/Album/01 Track.flac")
+	t.Setenv("MUSICOPS_GAMDL_BIN", fakeGamdlExecutable(t))
+
+	itunes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"trackId":42,"trackName":"Test Track","artistName":"Test Artist","collectionName":"Test Album","trackTimeMillis":200000,"trackViewUrl":"https://music.apple.com/cn/album/test/1?i=42"}]}`))
+	}))
+	defer itunes.Close()
+	application.appleMusicBases = map[string]string{"itunes": itunes.URL}
+
+	previousDecoder := streamAudioDecoder
+	streamAudioDecoder = func([]byte) error { return nil }
+	t.Cleanup(func() { streamAudioDecoder = previousDecoder })
+
+	path, note, class, handled := application.tryGamdlStream(context.Background(), SearchPlan{
+		RootJobID: "root-wrapper-v2", Query: "Test Artist Test Track",
+		ExpectedTitle: "Test Track", ExpectedArtist: "Test Artist",
+	})
+	if !handled || path == "" || class != "download" || !strings.Contains(note, "经 wrapper") {
+		t.Fatalf("handled=%v path=%q class=%q note=%q", handled, path, class, note)
+	}
+	raw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(strings.Fields(string(raw)), " ")
+	for _, want := range []string{
+		"--auth-mode wrapper",
+		"--wrapper-url " + wrapper.server.URL,
+		"--song-codec-priority alac-hires,alac-lossless,alac",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("wrapper-v2 args missing %q: %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "--cookies-path") || strings.Contains(joined, "--auth-mode cookies") {
+		t.Fatalf("wrapper-v2 must not require cookies: %s", joined)
+	}
+}
+
 func TestGamdlStreamPassesWrapperEnvAndFallsBackWhenUnavailable(t *testing.T) {
 	vaultKey(t)
 	application := newApp(t)

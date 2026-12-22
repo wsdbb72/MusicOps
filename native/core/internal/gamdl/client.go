@@ -18,7 +18,9 @@ import (
 var ErrAuthExpired = errors.New("Apple Music 登录态失效")
 
 // Config is one gamdl invocation. Bin is resolved by the caller; CookiePath
-// must point at a 0600 Netscape file.
+// must point at a 0600 Netscape file when cookies authentication is used.
+// WrapperV2 selects gamdl's native --auth-mode wrapper authentication and
+// does not require a CookiePath.
 type Config struct {
 	Bin               string
 	CookiePath        string
@@ -27,6 +29,7 @@ type Config struct {
 	CodecPriority     string
 	Storefront        string
 	WrapperURL        string
+	WrapperV2         bool
 	WrapperAccountURL string
 	ExtraArgs         []string
 }
@@ -37,20 +40,22 @@ type Result struct {
 	Output string
 }
 
-// DefaultCodecPriority asks for ALAC first. Apple Music has no lossless codec
-// other than ALAC, so a later entry is only a deliberate user choice.
-const DefaultCodecPriority = "alac"
+// DefaultCodecPriority asks for Hi-Res ALAC first and never downgrades to a
+// lower lossless tier unless the requested Hi-Res track is unavailable.
+const DefaultCodecPriority = "alac-hires,alac-lossless,alac"
 
 var allowedCodecs = map[string]bool{
-	"alac":         true,
-	"aac-web":      true,
-	"aac":          true,
-	"aac-he":       true,
-	"aac-he-web":   true,
-	"aac-binaural": true,
-	"aac-downmix":  true,
-	"atmos":        true,
-	"ac3":          true,
+	"alac-hires":    true,
+	"alac-lossless": true,
+	"alac":          true,
+	"aac-web":       true,
+	"aac":           true,
+	"aac-he":        true,
+	"aac-he-web":    true,
+	"aac-binaural":  true,
+	"aac-downmix":   true,
+	"atmos":         true,
+	"ac3":           true,
 }
 
 // NormalizeCodecPriority keeps the known gamdl codec names in caller order
@@ -70,16 +75,35 @@ func NormalizeCodecPriority(raw string) string {
 	if len(out) == 0 {
 		return DefaultCodecPriority
 	}
+	// Older profiles may persist the legacy default "alac". Expand it to the
+	// full Hi-Res-first chain so existing configurations never downgrade.
+	if len(out) == 1 && out[0] == "alac" {
+		return DefaultCodecPriority
+	}
 	return strings.Join(out, ",")
 }
 
 // BuildArgs renders the gamdl command line. The URL is always last so a
 // leading dash in a catalogue id can never be read as an option.
+func wrapperAuthEnabled(cfg Config) bool {
+	return cfg.WrapperV2 && strings.TrimSpace(cfg.WrapperURL) != ""
+}
+
 func BuildArgs(cfg Config, url string) []string {
 	codec := NormalizeCodecPriority(cfg.CodecPriority)
-	args := []string{
-		"--no-config-file",
-		"--cookies-path", cfg.CookiePath,
+	args := []string{"--no-config-file"}
+	if wrapperAuthEnabled(cfg) {
+		args = append(args,
+			"--auth-mode", "wrapper",
+			"--wrapper-url", strings.TrimSpace(cfg.WrapperURL),
+		)
+	} else {
+		args = append(args,
+			"--auth-mode", "cookies",
+			"--cookies-path", cfg.CookiePath,
+		)
+	}
+	args = append(args,
 		"--output-path", cfg.OutputDir,
 		"--temp-path", cfg.TempDir,
 		"--song-codec-priority", codec,
@@ -87,7 +111,7 @@ func BuildArgs(cfg Config, url string) []string {
 		"--cover-size", "3000",
 		"--overwrite",
 		"--log-level", "ERROR",
-	}
+	)
 	args = append(args, cfg.ExtraArgs...)
 	args = append(args, url)
 	return args
@@ -176,7 +200,11 @@ func Run(ctx context.Context, cfg Config, url string, secrets []string) (Result,
 	if strings.TrimSpace(cfg.Bin) == "" {
 		return Result{}, errors.New("未配置 gamdl 可执行程序")
 	}
-	if strings.TrimSpace(cfg.CookiePath) == "" {
+	if wrapperAuthEnabled(cfg) {
+		if err := ValidateWrapperURL(cfg.WrapperURL); err != nil {
+			return Result{}, errors.New("Apple Music wrapper 地址无效")
+		}
+	} else if strings.TrimSpace(cfg.CookiePath) == "" {
 		return Result{}, errors.New("未准备 gamdl Cookie 文件")
 	}
 	if strings.TrimSpace(cfg.OutputDir) == "" || strings.TrimSpace(cfg.TempDir) == "" {

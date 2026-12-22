@@ -1192,7 +1192,7 @@ const appJS = `(function () {
   function appleMusicCard() {
     var st = appleMusicStatus || {};
     var summary = st.ready ? "已就绪（gamdl 与 Cookie 已配置并启用）" : (st.saved ? (st.gamdl_available ? "已保存 Cookie · gamdl 已发现" + (st.enabled ? "" : "（未启用）") : "已保存 Cookie，但未找到 gamdl（设置 MUSICOPS_GAMDL_BIN 或安装到 PATH）") : "未保存 Cookie（保存后自动启用 gamdl）");
-    var codec = String(st.codec_priority || "alac");
+    var codec = String(st.codec_priority || "alac-hires,alac-lossless,alac");
     var health = st.health || {};
     var healthText = health.invalid ? ("登录态失效" + (health.reason ? "（" + health.reason + "）" : "") + "，请更新 Cookie") : "登录态正常";
     var wrapperText = st.wrapper_configured ? (st.wrapper_healthy ? ("已连接 · ALAC " + (st.alac_ready ? "就绪" : "未就绪（检查账号）")) : "不可用（已降级直连 gamdl）") : "未配置（可选，设置 MUSICOPS_GAMDL_WRAPPER_URL）";
@@ -1201,7 +1201,7 @@ const appJS = `(function () {
       '<p class="meta">当前：' + escapeText(summary) + ' · ' + escapeText(healthText) + ' · wrapper：' + escapeText(wrapperText) + '</p>' +
       '<label><input type="checkbox" id="applemusic-enabled"' + (st.enabled ? " checked" : "") + '> 启用 Apple Music gamdl 优先下载</label>' +
       '<label>编码优先级<select id="applemusic-codec">' +
-      '<option value="alac"' + (codec === "alac" ? " selected" : "") + '>ALAC 无损优先（推荐）</option>' +
+      '<option value="alac-hires,alac-lossless,alac"' + (codec === "alac-hires,alac-lossless,alac" || codec === "alac" ? " selected" : "") + '>ALAC Hi-Res 无损优先（推荐）</option>' +
       '<option value="alac,aac-web"' + (codec === "alac,aac-web" ? " selected" : "") + '>ALAC 优先，回退 AAC</option>' +
       '</select></label>' +
       '<label>Storefront（默认 cn）<input type="text" id="applemusic-storefront" value="' + escapeText(st.storefront || "cn") + '" autocomplete="off"></label>' +
@@ -1215,7 +1215,7 @@ const appJS = `(function () {
     if (result) result.textContent = "正在保存 Apple Music 设置…";
     var payload = {
       enabled: !!(document.getElementById("applemusic-enabled") && document.getElementById("applemusic-enabled").checked),
-      codec_priority: (document.getElementById("applemusic-codec") && document.getElementById("applemusic-codec").value) || "alac",
+      codec_priority: (document.getElementById("applemusic-codec") && document.getElementById("applemusic-codec").value) || "alac-hires,alac-lossless,alac",
       storefront: (document.getElementById("applemusic-storefront") && document.getElementById("applemusic-storefront").value.trim()) || "cn"
     };
     var cookie = (document.getElementById("applemusic-cookie") && document.getElementById("applemusic-cookie").value.trim()) || "";

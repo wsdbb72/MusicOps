@@ -14,11 +14,12 @@ import (
 // Environment variables read by Run. None start with MUSICOPS_, so
 // gamdl.SanitizeEnv keeps them when the child process is launched.
 const (
-	ModeEnv    = "GAMDL_TEST_HELPER_MODE"
-	OutputEnv  = "GAMDL_TEST_HELPER_OUTPUT"
-	FixtureEnv = "GAMDL_TEST_HELPER_FIXTURE"
-	FileEnv    = "GAMDL_TEST_HELPER_FILE"
-	EnvFileEnv = "GAMDL_TEST_HELPER_ENVFILE"
+	ModeEnv     = "GAMDL_TEST_HELPER_MODE"
+	OutputEnv   = "GAMDL_TEST_HELPER_OUTPUT"
+	FixtureEnv  = "GAMDL_TEST_HELPER_FIXTURE"
+	FileEnv     = "GAMDL_TEST_HELPER_FILE"
+	EnvFileEnv  = "GAMDL_TEST_HELPER_ENVFILE"
+	ArgsFileEnv = "GAMDL_TEST_HELPER_ARGSFILE"
 )
 
 const (
@@ -34,6 +35,12 @@ func Run() (code int, ok bool) {
 	mode := strings.TrimSpace(os.Getenv(ModeEnv))
 	if mode == "" {
 		return 0, false
+	}
+	if argsFile := os.Getenv(ArgsFileEnv); argsFile != "" {
+		if err := os.WriteFile(argsFile, []byte(strings.Join(os.Args[1:], "\n")+"\n"), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1, true
+		}
 	}
 	if envFile := os.Getenv(EnvFileEnv); envFile != "" {
 		content := strings.Join([]string{

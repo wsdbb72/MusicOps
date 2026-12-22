@@ -168,6 +168,19 @@ func (a *App) appleMusicWrapperBuiltinListen() (string, error) {
 	return listen, nil
 }
 
+// appleMusicWrapperV2Configured reports whether a real wrapper-v2 endpoint is
+// configured (external URL or bundled runtime with a verified APK). It does
+// not start the wrapper or probe its health.
+func (a *App) appleMusicWrapperV2Configured() bool {
+	if a.appleMusicWrapperExternalURL() != "" {
+		return true
+	}
+	if !a.appleMusicWrapperBuiltinEnabled() || !a.appleMusicWrapperAPKReady() {
+		return false
+	}
+	return applemusicwrapper.WrapperV2RuntimeReady(applemusicwrapper.WrapperV2AssetsDir())
+}
+
 // appleMusicWrapperConfigured reports whether a wrapper endpoint exists or is
 // expected. It never starts the process.
 func (a *App) appleMusicWrapperConfigured() bool {

@@ -243,3 +243,65 @@ func TestAppendMusicOpsTextAttributionIdempotentAndLegacyReplace(t *testing.T) {
 		t.Fatalf("description body rewritten: %q", got)
 	}
 }
+
+func TestInstrumentalLyricsFixedTwoLinesAndPlaceholderMigration(t *testing.T) {
+	want := "纯音乐,敬请欣赏\n- Presented by : MusicOps -"
+	if InstrumentalLyricsText != want || InstrumentalLyricsLine != "纯音乐,敬请欣赏" {
+		t.Fatalf("instrumental template = %q / %q", InstrumentalLyricsText, InstrumentalLyricsLine)
+	}
+	for _, title := range []string{
+		"Song (Instrumental)", "纯音乐", "夜的钢琴曲（器乐版）",
+		"Song (伴奏)", "Song (Off Vocal)", "曲目（純音樂）",
+	} {
+		if !IsInstrumentalTitle(title) {
+			t.Fatalf("title %q not detected as instrumental", title)
+		}
+		if got := NormalizeLyricsForTrack("", title); got != want {
+			t.Fatalf("empty instrumental %q got %q", title, got)
+		}
+		if got := NormalizeLyricsForTrack("should be replaced\nsecond line", title); got != want {
+			t.Fatalf("instrumental title %q kept placeholder lyrics: %q", title, got)
+		}
+		if again := NormalizeLyricsForTrack(want, title); again != want {
+			t.Fatalf("instrumental normalization not idempotent for %q: %q", title, again)
+		}
+	}
+	for _, placeholder := range []string{
+		"纯音乐",
+		"純音樂",
+		"Instrumental",
+		"[00:00.00]Instrumental",
+		"纯音乐,敬请欣赏",
+		"纯音乐，敬请欣赏",
+		"此歌曲为纯音乐，请欣赏",
+		"纯音乐\n- Present by : MusicOps -",
+		"纯音乐,敬请欣赏\r\n- Presented by : MusicOps -",
+		want,
+	} {
+		if got := AppendMusicOpsLyricsAttribution(placeholder); got != want {
+			t.Fatalf("placeholder %q got %q", placeholder, got)
+		}
+		if again := AppendMusicOpsLyricsAttribution(want); again != want {
+			t.Fatalf("instrumental template not idempotent: %q", again)
+		}
+		if !IsInstrumentalLyrics(want) || !IsInstrumentalPlaceholderLyrics(want) {
+			t.Fatalf("instrumental template classification failed for %q", placeholder)
+		}
+	}
+	if got := NormalizeLyricsForTrack("Instrumental", "普通歌曲"); got != want {
+		t.Fatalf("placeholder lyrics for normal title got %q", got)
+	}
+	for _, text := range []string{
+		"第一行\n第二行",
+		"This instrumental song has real lyrics",
+		"纯音乐\n真正的第二句歌词",
+	} {
+		if IsInstrumentalPlaceholderLyrics(text) {
+			t.Fatalf("real lyrics misclassified as placeholder: %q", text)
+		}
+	}
+	normal := NormalizeLyricsForTrack("第一行", "普通歌曲")
+	if normal != "第一行\n- Presented by : MusicOps -" {
+		t.Fatalf("normal lyrics changed unexpectedly: %q", normal)
+	}
+}

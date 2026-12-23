@@ -1562,7 +1562,10 @@ func (a *App) fetchArtworkContext(ctx context.Context, lyricsBase, coverBase, ar
 	}
 	query := url.Values{"artist": {artist}, "title": {title}, "album": {album}}
 	var lyrics string
-	if lyricsTarget.configured() {
+	instrumental := lrc.IsInstrumentalTitle(title)
+	if instrumental {
+		lyrics = lrc.InstrumentalLyricsText
+	} else if lyricsTarget.configured() {
 		body, found, err := artworkGET(ctx, lyricsTarget, query)
 		if err != nil {
 			return "", nil, err
@@ -1589,11 +1592,18 @@ func (a *App) fetchArtworkContext(ctx context.Context, lyricsBase, coverBase, ar
 	if len(cover) == 0 && coverTarget.configured() && strings.TrimSpace(coverBase) == "" && !loopbackURL(coverTarget.URL) {
 		cover = a.fallbackExternalCoverBytes(ctx, artist, title)
 	}
-	lyrics = a.cleanFetchedLyrics(ctx, artist, album, title, lyrics)
-	lyrics = a.translateLyricsForScrape(ctx, lyrics, artist, album, title)
+	if !instrumental {
+		lyrics = a.cleanFetchedLyrics(ctx, artist, album, title, lyrics)
+	}
+	// 纯音乐/器乐固定写入两行；旧占位也在这里统一迁移，跳过无谓的 AI 翻译。
+	normalized := lrc.NormalizeLyricsForTrack(lyrics, title)
+	if normalized != lrc.InstrumentalLyricsText {
+		lyrics = a.translateLyricsForScrape(ctx, lyrics, artist, album, title)
+		normalized = lrc.NormalizeLyricsForTrack(lyrics, title)
+	}
 	// 统一署名：这条漏斗是所有歌词抓取的必经之路，后续 sidecar / 内嵌写盘
 	// 再走各自的幂等追加也不会重复。
-	lyrics = lrc.AppendMusicOpsLyricsAttribution(lyrics)
+	lyrics = normalized
 	return lyrics, cover, nil
 }
 

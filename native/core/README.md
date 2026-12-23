@@ -15,7 +15,7 @@ MusicOps 的核心、桌面外壳、本地 WebUI 与 Linux 容器均由本目录
 
 ## 署名规范
 
-MusicOps 写出的非空歌词（`.lrc` 侧车、内嵌 `LYRICS`、AI 双语、刮削补全与写回提案）末尾统一追加 `- Presented by : MusicOps -`，补充或翻译后的专辑简介（`DESCRIPTION`）、歌手简介（`ARTISTDESCRIPTION`）末尾统一追加 `- Presented by : MusicOps`；重复写入幂等，兼容旧署名自动替换，带时间轴歌词在最后一条有效时间戳 +1 秒处追加。
+MusicOps 写出的非空歌词（`.lrc` 侧车、内嵌 `LYRICS`、AI 双语、刮削补全与写回提案）末尾统一追加 `- Presented by : MusicOps -`，补充或翻译后的专辑简介（`DESCRIPTION`）、歌手简介（`ARTISTDESCRIPTION`）末尾统一追加 `- Presented by : MusicOps`；重复写入幂等，兼容旧署名自动替换，带时间轴歌词在最后一条有效时间戳 +1 秒处追加；纯音乐/器乐/Instrumental 曲目固定写入 `纯音乐,敬请欣赏` 与 `- Presented by : MusicOps -` 两行，旧占位统一迁移。
 
 ## 本机验证
 

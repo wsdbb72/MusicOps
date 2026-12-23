@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
+	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 )
 
 const defaultLyricsFallbackURL = "https://lrclib.net/api/search"
@@ -35,7 +36,16 @@ func hasMaskedLyrics(text string) bool {
 }
 
 func lyricsTextUsable(text string) bool {
-	return strings.TrimSpace(text) != "" && !hasMaskedLyrics(text)
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || hasMaskedLyrics(trimmed) {
+		return false
+	}
+	// 旧占位（纯音乐 / Instrumental 等）视为缺失，便于统一修复为固定两行；
+	// 已规范化的固定两行本身仍是可用歌词。
+	if lrc.IsInstrumentalPlaceholderLyrics(trimmed) && !lrc.IsInstrumentalLyrics(trimmed) {
+		return false
+	}
+	return true
 }
 
 // embeddedLyricsUsable 判断内嵌歌词标签是否已有可用的非占位内容。
@@ -190,8 +200,11 @@ func (a *App) fetchLRCLIBCleanLyrics(ctx context.Context, artist, album, title s
 	wantAlbum := foldTagText(album)
 	var fallback string
 	for _, result := range results {
-		if result.Instrumental || foldTagText(result.TrackName) != wantTitle || !artistCreditEquivalent(result.ArtistName, artist) {
+		if foldTagText(result.TrackName) != wantTitle || !artistCreditEquivalent(result.ArtistName, artist) {
 			continue
+		}
+		if result.Instrumental {
+			return lrc.InstrumentalLyricsText, nil
 		}
 		text := strings.TrimSpace(result.SyncedLyrics)
 		if !lyricsTextUsable(text) {

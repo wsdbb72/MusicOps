@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/songversion"
 )
 
 // LyricsAttributionText is the signature every non-empty lyric document
@@ -17,6 +19,76 @@ const AttributionText = LyricsAttributionText
 // TextAttributionText is the signature every non-empty album/artist
 // description MusicOps writes must end with.
 const TextAttributionText = "- Presented by : MusicOps"
+
+// InstrumentalLyricsLine is the fixed first line MusicOps writes for
+// instrumental / pure-music tracks, followed by LyricsAttributionText.
+const InstrumentalLyricsLine = "纯音乐,敬请欣赏"
+
+// InstrumentalLyricsText is the exact two-line lyric document MusicOps writes
+// for instrumental / pure-music tracks.
+const InstrumentalLyricsText = InstrumentalLyricsLine + "\n" + LyricsAttributionText
+
+var instrumentalTitleRe = regexp.MustCompile(`(?i)\binstrumental\b|纯音乐|純音樂|器乐|器樂|off[- ]?vocal|伴奏|无人声|無人聲|インスト`)
+
+// instrumentalPlaceholderLineRe matches catalogue placeholder lines that only
+// say the track is instrumental/pure music, optionally with 请欣赏 wording.
+var instrumentalPlaceholderLineRe = regexp.MustCompile(`(?i)^[\s\p{P}\p{S}]*(?:(?:此歌曲|本歌曲|这首歌|這首歌)?[\s\p{P}\p{S}]*(?:为|為|是)?[\s\p{P}\p{S}]*)?(?:纯音乐|純音樂|器乐|器樂|instrumental|inst\.?|伴奏|off[- ]?vocal)[\s\p{P}\p{S}]*(?:(?:敬请欣赏|敬請欣賞|请欣赏|請欣賞)[\s\p{P}\p{S}]*)?$`)
+
+// IsInstrumentalTitle reports whether a track title identifies an
+// instrumental / pure-music recording (Instrumental, 纯音乐, 器乐, 伴奏,
+// off vocal and similar version qualifiers).
+func IsInstrumentalTitle(title string) bool {
+	if strings.TrimSpace(title) == "" {
+		return false
+	}
+	for _, token := range songversion.Tokens(title) {
+		if token == "instrumental" {
+			return true
+		}
+	}
+	return instrumentalTitleRe.MatchString(title)
+}
+
+// IsInstrumentalLyrics reports whether text is exactly the fixed two-line
+// instrumental lyric document (ignoring CRLF and surrounding whitespace).
+func IsInstrumentalLyrics(text string) bool {
+	normalized := strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
+	return normalized == InstrumentalLyricsText
+}
+
+// IsInstrumentalPlaceholderLyrics reports whether every visible line is an
+// instrumental placeholder (纯音乐 / Instrumental / 请欣赏 etc.) and optional
+// attribution, with no real lyric content.
+func IsInstrumentalPlaceholderLyrics(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	sawPlaceholder := false
+	for _, raw := range strings.Split(text, "\n") {
+		content := strings.TrimSpace(attributionBracketRe.ReplaceAllString(raw, " "))
+		if content == "" {
+			continue
+		}
+		if content == LyricsAttributionText || content == TextAttributionText || legacyAttributionLineRe.MatchString(content) {
+			continue
+		}
+		if !instrumentalPlaceholderLineRe.MatchString(content) {
+			return false
+		}
+		sawPlaceholder = true
+	}
+	return sawPlaceholder
+}
+
+// NormalizeLyricsForTrack returns the fixed two-line instrumental lyric
+// document for instrumental titles or placeholder-only lyrics, otherwise the
+// regular attributed lyrics. It is idempotent.
+func NormalizeLyricsForTrack(lyrics, title string) string {
+	if IsInstrumentalTitle(title) || IsInstrumentalPlaceholderLyrics(lyrics) {
+		return InstrumentalLyricsText
+	}
+	return AppendMusicOpsLyricsAttribution(lyrics)
+}
 
 // legacyAttributionRe matches current and earlier MusicOps signatures
 // ("来自:MusicOps"/"来自：MusicOps"/"Present by MusicOps"/
@@ -63,6 +135,9 @@ const maxAttributionTimestampSeconds = 99*60 + 58
 func AppendMusicOpsLyricsAttribution(lyrics string) string {
 	if strings.TrimSpace(lyrics) == "" {
 		return lyrics
+	}
+	if IsInstrumentalPlaceholderLyrics(lyrics) {
+		return InstrumentalLyricsText
 	}
 	lyrics = normalizeLegacyLyricAttribution(lyrics)
 	if ContainsAttribution(lyrics) {

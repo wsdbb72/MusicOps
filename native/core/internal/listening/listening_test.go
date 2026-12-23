@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -33,8 +34,10 @@ func TestTokenStoreOnlyPersistsHashAndRotates(t *testing.T) {
 	if !strings.Contains(string(raw), HashToken(tok)) {
 		t.Fatal("SHA-256 digest missing")
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("unexpected token file mode: %v %v", info, err)
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("unexpected token file mode: %v %v", info, err)
+		}
 	}
 	prof, uid, ok := store.Authenticate(tok)
 	if !ok || uid != "u_1" || prof.Username != "alice" {

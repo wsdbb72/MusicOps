@@ -344,6 +344,48 @@ func TestProbeWrapperV2HealthInfoSession(t *testing.T) {
 	}
 }
 
+func TestProbeWrapperV2RetriesTransientSessionBusy(t *testing.T) {
+	var attempts atomic.Int32
+	busyForever := atomic.Bool{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"status":"ok","version":"1.0.1"}`))
+		case "/info":
+			_, _ = w.Write([]byte(`{"version":"1.0.1","protocol_version":1,"profile":"apple-music-1109-x86_64","architecture":"x86_64","decryption":"client_side","context_supported":true}`))
+		case "/session":
+			if attempts.Add(1) < 3 || busyForever.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"code":"worker_busy"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"state":"authenticated","storefront":"143441"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	status, err := ProbeWrapper(context.Background(), server.URL, server.Client())
+	if err != nil || !status.Healthy || !status.LoggedIn || !status.ALACReady || status.Code != "WRAPPER_READY" {
+		t.Fatalf("retry succeeded status=%+v err=%v attempts=%d", status, err, attempts.Load())
+	}
+	if attempts.Load() != 3 {
+		t.Fatalf("expected 3 /session attempts, got %d", attempts.Load())
+	}
+
+	busyForever.Store(true)
+	attempts.Store(0)
+	status, err = ProbeWrapper(context.Background(), server.URL, server.Client())
+	if err != nil || !status.Healthy || status.LoggedIn || status.ALACReady || status.Code != CodeWrapperWorkerBusy {
+		t.Fatalf("persistent busy status=%+v err=%v attempts=%d", status, err, attempts.Load())
+	}
+	if attempts.Load() != 3 {
+		t.Fatalf("expected 3 /session attempts on persistent busy, got %d", attempts.Load())
+	}
+}
+
 func TestProbeWrapperV2RejectsIncompatibleInfo(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

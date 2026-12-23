@@ -43,6 +43,7 @@ const (
 	CodeCookieRecovered    = "APPLEMUSIC_COOKIE_RECOVERED"
 	CodeWrapperUnavailable = "APPLEMUSIC_WRAPPER_UNAVAILABLE"
 	CodeWrapperAuthFailed  = "APPLEMUSIC_WRAPPER_AUTH_FAILED"
+	CodeWrapperWorkerBusy  = "APPLEMUSIC_WRAPPER_WORKER_BUSY"
 	CodeWrapperRecovered   = "APPLEMUSIC_WRAPPER_RECOVERED"
 )
 

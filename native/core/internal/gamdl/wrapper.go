@@ -246,13 +246,42 @@ func probeWrapperV2(ctx context.Context, client *http.Client, baseURL string) (W
 	}
 	// A validated wrapper-v2 image embeds the pinned Apple Music runtime.
 	status.APKReady = true
+	// The native worker recycles itself periodically; /session briefly returns
+	// 503 worker_busy while the replacement restores the cached session. Retry
+	// with backoff and treat a still-busy wrapper as transient, never as an
+	// expired Apple ID login.
 	var session struct {
 		State      string `json:"state"`
 		Storefront string `json:"storefront"`
 	}
-	if err := wrapperGetJSON(ctx, client, baseURL+"/session", &session); err != nil {
+	var sessionErr error
+	canceled := false
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			backoff := time.Duration(attempt+1) * time.Second
+			select {
+			case <-ctx.Done():
+				sessionErr = ctx.Err()
+				canceled = true
+			case <-time.After(backoff):
+			}
+			if canceled {
+				break
+			}
+		}
+		sessionErr = wrapperGetJSON(ctx, client, baseURL+"/session", &session)
+		if sessionErr == nil || !wrapperSessionTransient(sessionErr) {
+			break
+		}
+	}
+	if sessionErr != nil {
+		if wrapperSessionTransient(sessionErr) || errors.Is(sessionErr, context.DeadlineExceeded) {
+			status.Code = CodeWrapperWorkerBusy
+			status.Message = "wrapper 会话恢复中（临时繁忙），请稍后重试"
+			return status, nil
+		}
 		status.Code = "APPLEMUSIC_WRAPPER_AUTH_UNVERIFIED"
-		status.Message = "wrapper 会话状态读取失败：" + firstLine(err.Error())
+		status.Message = "wrapper 会话状态读取失败：" + firstLine(sessionErr.Error())
 		return status, nil
 	}
 	status.LoggedIn = session.State == "authenticated"
@@ -265,6 +294,22 @@ func probeWrapperV2(ctx context.Context, client *http.Client, baseURL string) (W
 		status.Message = "wrapper 账号未登录"
 	}
 	return status, nil
+}
+
+func wrapperSessionTransient(err error) bool {
+	var httpErr *wrapperHTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.Status == http.StatusServiceUnavailable ||
+			httpErr.Status == http.StatusBadGateway ||
+			httpErr.Status == http.StatusGatewayTimeout ||
+			httpErr.Status == http.StatusTooManyRequests
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 func wrapperGetJSON(ctx context.Context, client *http.Client, endpoint string, out any) error {

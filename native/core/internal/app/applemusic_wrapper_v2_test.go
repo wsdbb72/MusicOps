@@ -95,6 +95,41 @@ func (f *fakeWrapperV2) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func TestAppleMusicWrapperV2TransientBusyDoesNotAlert(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/healthz":
+			http.NotFound(w, r)
+		case "/health":
+			_, _ = io.WriteString(w, `{"status":"ok","version":"1.0.1"}`)
+		case "/info":
+			_, _ = io.WriteString(w, `{"version":"1.0.1","protocol_version":1,"profile":"apple-music-1109-x86_64","architecture":"x86_64","decryption":"client_side","context_supported":true}`)
+		case "/session":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":{"code":"worker_busy"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("MUSICOPS_GAMDL_WRAPPER_URL", server.URL)
+
+	status := decodeBody(t, getAuth(t, application, "/api/applemusic/wrapper/status"))
+	if status["healthy"] != true || status["logged_in"] != false || status["alac_ready"] != false {
+		t.Fatalf("transient busy status=%v", status)
+	}
+	doc, err := application.appleMusicHealthSnapshot()
+	if err != nil {
+		t.Fatalf("health snapshot: %v", err)
+	}
+	if len(doc.Events) != 0 {
+		t.Fatalf("transient worker_busy emitted health events: %+v", doc.Events)
+	}
+}
+
 func TestAppleMusicWrapperV2StatusAndTwoFactorLogin(t *testing.T) {
 	vaultKey(t)
 	application := newApp(t)

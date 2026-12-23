@@ -168,6 +168,11 @@ func (a *App) observeAppleMusicWrapper(ctx context.Context) gamdl.WrapperStatus 
 		a.recordAppleMusicWrapperValid()
 		return status
 	}
+	if status.Code == gamdl.CodeWrapperWorkerBusy {
+		// A brief native worker recycle is transient: keep the previous health
+		// state and never emit a "session expired / please re-login" alert.
+		return status
+	}
 	code := status.Code
 	reason := status.Message
 	switch {

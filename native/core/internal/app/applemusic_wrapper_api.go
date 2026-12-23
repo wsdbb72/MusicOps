@@ -359,7 +359,27 @@ func (a *App) appleMusicWrapperStatusAPI(w http.ResponseWriter, r *http.Request)
 		LoginSession:               a.appleMusicLoginStatusView(a.currentNow()),
 		CookieStatus:               cookieStatus,
 	}
-	writeJSON(w, http.StatusOK, payload)
+	unified := a.appleMusicUnifiedStatus(r.Context())
+	payload.LoggedIn = unified.WrapperLoggedIn
+	payload.ALACReady = unified.ALACReady
+	payload.Healthy = unified.Healthy
+	payload.SavedCredentialsConfigured = unified.SavedCredentialsConfigured
+	payload.CookieStatus.Valid = unified.CookieValid
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true,
+		"configured": payload.Configured,
+		"healthy": payload.Healthy,
+		"alac_ready": payload.ALACReady,
+		"wrapper_logged_in": payload.LoggedIn,
+		"logged_in": payload.LoggedIn,
+		"cookie_valid": unified.CookieValid,
+		"saved_credentials_configured": payload.SavedCredentialsConfigured,
+		"apk_ready": payload.APKReady,
+		"account_masked": payload.AccountMasked,
+		"saved_account_masked": payload.SavedAccountMasked,
+		"login_session": payload.LoginSession,
+		"cookie_status": payload.CookieStatus,
+	})
 }
 
 func (a *App) appleMusicWrapperLoginStart(w http.ResponseWriter, r *http.Request) {
@@ -749,16 +769,25 @@ func (a *App) appleMusicWrapperLoginVerify(w http.ResponseWriter, r *http.Reques
 	if a.appleMusicWrapperExternalURL() == "" && !a.appleMusicWrapperAPKReady() {
 		alacReady = false
 	}
+	cookieSynced, cookieValid, cookieMessage := a.syncAppleMusicCookieFromWrapper(r.Context())
+	unified := a.appleMusicUnifiedStatus(r.Context())
 	message := sanitizeAppleMusicMessage(reply.Message, password, code)
 	if message == "" {
 		message = "Apple Music 登录成功"
 	}
+	if !cookieSynced {
+		message = message + "；" + cookieMessage
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"session_id": id,
-		"state":      applemusicwrapper.LoginStateAuthenticated,
-		"healthy":    healthy,
-		"alac_ready": alacReady,
-		"message":    message,
+		"session_id":                   id,
+		"state":                        applemusicwrapper.LoginStateAuthenticated,
+		"healthy":                      unified.Healthy || healthy,
+		"alac_ready":                   unified.ALACReady || alacReady,
+		"wrapper_logged_in":            unified.WrapperLoggedIn,
+		"cookie_valid":                 unified.CookieValid || cookieValid,
+		"saved_credentials_configured": unified.SavedCredentialsConfigured,
+		"cookie_synced":                cookieSynced,
+		"message":                      sanitizeAppleMusicMessage(message, password, code),
 	})
 }
 

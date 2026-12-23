@@ -1,14 +1,18 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type fakeWrapperV2 struct {
@@ -253,5 +257,59 @@ func TestAppleMusicWrapperLoginNotConfiguredNeverFakesSuccess(t *testing.T) {
 	}
 	if !strings.Contains(fmt.Sprint(body["message"]), "尚未上传 Apple Music APK") || !strings.Contains(fmt.Sprint(body["message"]), "/am_auth") {
 		t.Fatalf("not-configured message=%v", body)
+	}
+}
+
+func TestAppleMusicWrapperV2LoginTransportErrorsAreRedactedAndClassified(t *testing.T) {
+	if appleMusicWrapperLoginTimeout != 120*time.Second {
+		t.Fatalf("login timeout=%s want 120s", appleMusicWrapperLoginTimeout)
+	}
+	cases := []struct {
+		name   string
+		err    error
+		want   string
+		forbid string
+	}{
+		{
+			name:   "deadline",
+			err:    fmt.Errorf("post http://secret-token@wrapper/session/login: %w", context.DeadlineExceeded),
+			want:   "Apple Music 登录请求超时，请稍后重试",
+			forbid: "secret-token",
+		},
+		{
+			name:   "dns",
+			err:    &net.DNSError{Err: "no such host", Name: "private-wrapper.internal"},
+			want:   "地址解析失败",
+			forbid: "private-wrapper.internal",
+		},
+		{
+			name:   "dial",
+			err:    &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("raw dial detail")},
+			want:   "无法连接 Apple Music wrapper 服务",
+			forbid: "raw dial detail",
+		},
+		{
+			name:   "read",
+			err:    &net.OpError{Op: "read", Net: "tcp", Err: io.ErrUnexpectedEOF},
+			want:   "Apple Music wrapper 连接中断",
+			forbid: "unexpected EOF",
+		},
+		{
+			name:   "generic",
+			err:    errors.New("raw transport detail secret-token"),
+			want:   "网络异常",
+			forbid: "secret-token",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := appleMusicWrapperV2LoginError(tc.err)
+			if got == nil || !strings.Contains(got.Error(), tc.want) {
+				t.Fatalf("got %v want message containing %q", got, tc.want)
+			}
+			if tc.forbid != "" && strings.Contains(got.Error(), tc.forbid) {
+				t.Fatalf("error leaked %q: %v", tc.forbid, got)
+			}
+		})
 	}
 }

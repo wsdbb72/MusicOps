@@ -22,6 +22,7 @@ import (
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
+	"github.com/wsdbb72/MusicOps/native/core/internal/listening"
 	"github.com/wsdbb72/MusicOps/native/core/internal/sqlitemigrate"
 	"github.com/wsdbb72/MusicOps/native/core/internal/taskrepo"
 	"github.com/wsdbb72/MusicOps/native/core/internal/version"
@@ -116,6 +117,14 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/open/roon/disconnect", a.roonDisconnect)
 	mux.HandleFunc("GET /v1/open/library/tags", a.libraryTags)
 	mux.HandleFunc("POST /v1/open/library/tags", a.saveLibraryTags)
+	personal := a.listeningService()
+	mux.HandleFunc("GET /v1/open/listening/me", personal.Me)
+	mux.HandleFunc("GET /v1/open/listening/me/days", personal.Days)
+	mux.HandleFunc("GET /v1/open/listening/me/history", personal.History)
+	mux.HandleFunc("POST /v1/open/listening/tokens", personal.IssueToken)
+	mux.HandleFunc("DELETE /v1/open/listening/tokens/{user_id}", func(w http.ResponseWriter, r *http.Request) {
+		personal.RevokeToken(w, r.PathValue("user_id"))
+	})
 	mux.HandleFunc("GET /{$}", a.home)
 	mux.HandleFunc("GET /app.css", cssAsset.serve)
 	mux.HandleFunc("GET /app.js", jsAsset.serve)
@@ -312,10 +321,21 @@ func (a *App) Handler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
-		if r.URL.Path != "/healthz" && !a.authorized(r) {
-			w.Header().Set("WWW-Authenticate", `Basic realm="MusicOps", charset="UTF-8"`)
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "code": "AUTH_REQUIRED"})
-			return
+		if r.URL.Path != "/healthz" {
+			if profile, ok := a.listeningBearerAuthorized(r); ok {
+				if allowed, retry := personal.Limit.Allow(profile.UserID); !allowed {
+					w.Header().Set("Retry-After", strconv.Itoa(retry))
+					writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "code": "RATE_LIMITED"})
+					return
+				}
+				mux.ServeHTTP(w, listening.WithProfile(r, profile))
+				return
+			}
+			if !a.authorized(r) {
+				w.Header().Set("WWW-Authenticate", `Basic realm="MusicOps", charset="UTF-8"`)
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "code": "AUTH_REQUIRED"})
+				return
+			}
 		}
 		if !sameOriginMutationAllowed(r) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "code": "FORBIDDEN_ORIGIN"})

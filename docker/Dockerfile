@@ -105,13 +105,40 @@ RUN git init -q \
 # The native worker is compiled against NDK r23b's ABI-compatible libc++.
 # Runtime rootfs staging still verifies and ships the APK's exact pinned
 # libc++_shared.so; the profile pins used by the worker remain unchanged.
+#
+# NDK r23b's libc++_shared.so does not export the unwinder symbols, so clang
+# would statically link libunwind.a into apple-music-worker. At runtime the
+# worker loads the APK's libc++_shared.so, whose __gxx_personality_v0 then
+# mixes with that static unwinder and crashes on C++ exceptions. Link a
+# link-only shim with the same SONAME that reserves the unwinder symbols; the
+# runtime libc++_shared.so in the staged rootfs provides the real unwinder.
+RUN set -eu; \
+    for f in _Unwind_Backtrace _Unwind_DeleteException _Unwind_FindEnclosingFunction \
+      _Unwind_Find_FDE _Unwind_ForcedUnwind _Unwind_GetCFA _Unwind_GetDataRelBase \
+      _Unwind_GetGR _Unwind_GetIP _Unwind_GetIPInfo _Unwind_GetLanguageSpecificData \
+      _Unwind_GetRegionStart _Unwind_GetTextRelBase _Unwind_RaiseException \
+      _Unwind_Resume _Unwind_Resume_or_Rethrow _Unwind_SetGR _Unwind_SetIP \
+      __register_frame __register_frame_info __register_frame_info_bases \
+      __register_frame_info_table __register_frame_info_table_bases \
+      __register_frame_table __deregister_frame __deregister_frame_info \
+      __deregister_frame_info_bases; do \
+      printf 'void %s(void) {}\n' "$f"; \
+    done > /tmp/worker_unwind_shim.c; \
+    "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android21-clang" \
+      -shared -fPIC -Wl,-soname,libc++_shared.so \
+      -o /tmp/worker_unwind_shim.so /tmp/worker_unwind_shim.c
 RUN sed -i 's/if(NOT APPLE_LIBCXX_HASH STREQUAL EXPECTED_LIBCXX)/if(FALSE)/' CMakeLists.txt \
+    && sed -i 's#target_link_libraries(apple-music-worker PRIVATE worker_common dobby dl log)#target_link_libraries(apple-music-worker PRIVATE worker_common /tmp/worker_unwind_shim.so dobby dl log)#' CMakeLists.txt \
     && cmake -S . -B build/x86_64/android -G Ninja \
       -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
       -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-21 \
       -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release \
       -DAPPLE_LIBCXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so" \
     && cmake --build build/x86_64/android --target apple-music-worker -j2 \
+    && readelf -d build/x86_64/android/apple-music-worker | grep -q 'NEEDED.*libc++_shared.so' \
+    && ! readelf -sW build/x86_64/android/apple-music-worker | grep -q 'libunwind' \
+    && ! readelf -sW build/x86_64/android/apple-music-worker | grep -Eq 'LOCAL[[:space:]]+.*_Unwind_Resume$' \
+    && readelf --dyn-syms -W build/x86_64/android/apple-music-worker | grep -Eq 'UND[[:space:]]+_Unwind_' \
     && cmake -S . -B build/x86_64/host -G Ninja \
       -DCMAKE_BUILD_TYPE=Release -DWORKER_ARCH=x86_64 \
     && cmake --build build/x86_64/host -j2

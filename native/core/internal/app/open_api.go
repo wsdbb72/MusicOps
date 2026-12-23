@@ -26,11 +26,12 @@ const openAPIDocument = `{
     "description": "供其他软件调用的稳定接口：解析歌单、检索、核对、下载、入库。与页面共用同一套任务与工作流；本文件描述的是 /v1/open/* 别名，页面用的 /v1/* 不在此承诺之内。默认只监听 127.0.0.1；跨机调用需自行把监听地址改到局域网，并设置 MUSICOPS_API_KEY。"
   },
   "servers": [{ "url": "http://127.0.0.1:8080", "description": "本机核心" }],
-  "security": [{ "basicAuth": [] }, { "apiKey": [] }],
+  "security": [{ "basicAuth": [] }, { "apiKey": [] }, { "personalToken": [] }],
   "components": {
     "securitySchemes": {
       "basicAuth": { "type": "http", "scheme": "basic", "description": "用户名固定 musicops，密码是启动时的 MUSICOPS_APP_PASSWORD" },
-      "apiKey": { "type": "apiKey", "in": "header", "name": "X-API-Key", "description": "仅当宿主设置了 MUSICOPS_API_KEY 时有效；权限与密码相同" }
+      "apiKey": { "type": "apiKey", "in": "header", "name": "X-API-Key", "description": "仅当宿主设置了 MUSICOPS_API_KEY 时有效；权限与密码相同" },
+      "personalToken": { "type": "http", "scheme": "bearer", "description": "个人只读统计令牌，由配套 Telegram Bot 自助签发/轮换/吊销；仅可访问本人 /v1/open/listening/me*" }
     },
     "schemas": {
       "Error": {
@@ -235,6 +236,52 @@ const openAPIDocument = `{
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "properties": { "path": { "type": "string" }, "tags": { "type": "object" } }, "required": ["path", "tags"] } } } },
         "responses": { "200": { "description": "已写入并回读" }, "422": { "description": "写入或回读失败，已恢复" } }
       }
+    },
+    "/v1/open/listening/me": {
+      "get": {
+        "summary": "校验个人只读统计令牌并获取当前绑定用户资料",
+        "security": [{ "personalToken": [] }],
+        "responses": { "200": { "description": "用户资料" }, "401": { "description": "AUTH_REQUIRED" }, "429": { "description": "RATE_LIMITED" } }
+      }
+    },
+    "/v1/open/listening/me/days": {
+      "get": {
+        "summary": "查询本人每日累计听歌秒数",
+        "security": [{ "personalToken": [] }],
+        "parameters": [
+          { "name": "from", "in": "query", "required": true, "schema": { "type": "string", "format": "date" } },
+          { "name": "to", "in": "query", "required": true, "schema": { "type": "string", "format": "date" } },
+          { "name": "tz", "in": "query", "schema": { "type": "string", "default": "Asia/Shanghai" } }
+        ],
+        "responses": { "200": { "description": "自然日统计" }, "400": { "description": "INVALID_REQUEST" }, "401": { "description": "AUTH_REQUIRED" }, "429": { "description": "RATE_LIMITED" }, "503": { "description": "UPSTREAM_UNAVAILABLE" } }
+      }
+    },
+    "/v1/open/listening/me/history": {
+      "get": {
+        "summary": "分页查询本人近期收听曲目与安全封面路径",
+        "security": [{ "personalToken": [] }],
+        "parameters": [
+          { "name": "from", "in": "query", "schema": { "type": "string", "format": "date" } },
+          { "name": "to", "in": "query", "schema": { "type": "string", "format": "date" } },
+          { "name": "tz", "in": "query", "schema": { "type": "string", "default": "Asia/Shanghai" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 50, "minimum": 1, "maximum": 200 } },
+          { "name": "cursor", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "曲目明细" }, "400": { "description": "INVALID_REQUEST" }, "401": { "description": "AUTH_REQUIRED" }, "429": { "description": "RATE_LIMITED" }, "503": { "description": "UPSTREAM_UNAVAILABLE" } }
+      }
+    },
+    "/v1/open/listening/tokens": {
+      "post": {
+        "summary": "管理员接口：签发或轮换用户个人只读统计令牌（仅返回一次明文）",
+        "responses": { "200": { "description": "明文令牌" }, "409": { "description": "TOKEN_ALREADY_EXISTS" } }
+      }
+    },
+    "/v1/open/listening/tokens/{user_id}": {
+      "delete": {
+        "summary": "管理员接口：吊销用户个人只读统计令牌",
+        "parameters": [{ "name": "user_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "已吊销" } }
+      }
     }
   }
 }
@@ -261,7 +308,7 @@ func (a *App) openInfo(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "application": "musicops", "version": version.Version,
 		"data_schema":            dataengine.SchemaVersion,
-		"auth":                   []string{"basic", "api_key"},
+		"auth":                   []string{"basic", "api_key", "personal_token"},
 		"qbittorrent_configured": qbConfigured,
 		"token_sites":            []string{"dicmusic", "orpheus", "redacted"},
 		"endpoints": []string{
@@ -276,6 +323,11 @@ func (a *App) openInfo(w http.ResponseWriter, _ *http.Request) {
 			"POST /v1/open/library/import",
 			"GET /v1/open/library/tags",
 			"POST /v1/open/library/tags",
+			"GET /v1/open/listening/me",
+			"GET /v1/open/listening/me/days",
+			"GET /v1/open/listening/me/history",
+			"POST /v1/open/listening/tokens",
+			"DELETE /v1/open/listening/tokens/{user_id}",
 		},
 		"note": "GET /v1/openapi.json 是机器可读的同一份契约。检索任务默认停在待核对身份，不会在没有证据时去读站点。",
 	})

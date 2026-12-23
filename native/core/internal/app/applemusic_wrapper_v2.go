@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -21,7 +22,9 @@ const (
 )
 
 // appleMusicWrapperV2LoginError returns a redacted error for login/challenge
-// transport failures, distinguishing client-side timeouts from other failures.
+// transport failures. It distinguishes client-side timeouts and common
+// network failure classes without echoing URLs, headers, credentials or raw
+// transport error text.
 func appleMusicWrapperV2LoginError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return errors.New("Apple Music 登录请求超时，请稍后重试")
@@ -30,7 +33,24 @@ func appleMusicWrapperV2LoginError(err error) error {
 	if errors.As(err, &timeout) && timeout.Timeout() {
 		return errors.New("Apple Music 登录请求超时，请稍后重试")
 	}
-	return errors.New("Apple Music wrapper 请求失败")
+	if errors.Is(err, context.Canceled) {
+		return errors.New("Apple Music 登录请求已取消，请重试")
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return errors.New("Apple Music wrapper 地址解析失败，请检查网络或 DNS 配置")
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		if opErr.Op == "dial" {
+			return errors.New("无法连接 Apple Music wrapper 服务，请确认服务已启动")
+		}
+		return errors.New("Apple Music wrapper 连接中断，请稍后重试")
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return errors.New("Apple Music wrapper 连接中断，请稍后重试")
+	}
+	return errors.New("Apple Music wrapper 网络异常，请稍后重试")
 }
 
 // appleMusicWrapperV2Request issues one bounded JSON request to the upstream

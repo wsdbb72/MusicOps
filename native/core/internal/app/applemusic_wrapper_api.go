@@ -260,6 +260,9 @@ func (a *App) callAppleMusicWrapperLogin(ctx context.Context, path string, paylo
 			}
 			reply, err := callAppleMusicWrapperV2LoginStart(ctx, base, body.Email, body.Password, body.PreferSMS)
 			if err != nil {
+				if errors.Is(err, errAppleMusicWrapperAlreadyAuthenticated) {
+					return reply, errAppleMusicWrapperAlreadyAuthenticated
+				}
 				return reply, errors.New(sanitizeAppleMusicMessage(err.Error(), secrets...))
 			}
 			return reply, nil
@@ -334,6 +337,27 @@ func (a *App) callAppleMusicWrapperLogin(ctx context.Context, path string, paylo
 	return reply, nil
 }
 
+// resetAppleMusicWrapperSession closes an already-authenticated wrapper-v2
+// session so the unified /am_auth flow can perform one fresh 2FA login and
+// refresh both wrapper/ALAC and the exported web/media Cookie together.
+func (a *App) resetAppleMusicWrapperSession(ctx context.Context) error {
+	base := strings.TrimRight(strings.TrimSpace(a.appleMusicWrapperURL()), "/")
+	if base == "" {
+		return errors.New("Apple Music wrapper 未配置")
+	}
+	if err := gamdl.ValidateWrapperURL(base); err != nil {
+		return errors.New("Apple Music wrapper 地址无效")
+	}
+	protocol, err := detectAppleMusicWrapperProtocol(ctx, base)
+	if err != nil {
+		return errors.New("Apple Music wrapper 请求失败")
+	}
+	if protocol != appleMusicWrapperProtocolV2 {
+		return errors.New("当前 Apple Music wrapper 不支持重置登录会话")
+	}
+	return callAppleMusicWrapperV2Close(ctx, base)
+}
+
 func (a *App) appleMusicWrapperStatusAPI(w http.ResponseWriter, r *http.Request) {
 	wrapper := a.observeAppleMusicWrapper(r.Context())
 	apkReady := wrapper.APKReady
@@ -366,19 +390,19 @@ func (a *App) appleMusicWrapperStatusAPI(w http.ResponseWriter, r *http.Request)
 	payload.SavedCredentialsConfigured = unified.SavedCredentialsConfigured
 	payload.CookieStatus.Valid = unified.CookieValid
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true,
-		"configured": payload.Configured,
-		"healthy": payload.Healthy,
-		"alac_ready": payload.ALACReady,
-		"wrapper_logged_in": payload.LoggedIn,
-		"logged_in": payload.LoggedIn,
-		"cookie_valid": unified.CookieValid,
+		"ok":                           true,
+		"configured":                   payload.Configured,
+		"healthy":                      payload.Healthy,
+		"alac_ready":                   payload.ALACReady,
+		"wrapper_logged_in":            payload.LoggedIn,
+		"logged_in":                    payload.LoggedIn,
+		"cookie_valid":                 unified.CookieValid,
 		"saved_credentials_configured": payload.SavedCredentialsConfigured,
-		"apk_ready": payload.APKReady,
-		"account_masked": payload.AccountMasked,
-		"saved_account_masked": payload.SavedAccountMasked,
-		"login_session": payload.LoginSession,
-		"cookie_status": payload.CookieStatus,
+		"apk_ready":                    payload.APKReady,
+		"account_masked":               payload.AccountMasked,
+		"saved_account_masked":         payload.SavedAccountMasked,
+		"login_session":                payload.LoginSession,
+		"cookie_status":                payload.CookieStatus,
 	})
 }
 
@@ -433,6 +457,27 @@ func (a *App) appleMusicWrapperLoginStart(w http.ResponseWriter, r *http.Request
 	reply, callErr := a.callAppleMusicWrapperLogin(r.Context(), "/v1/login/start", map[string]any{
 		"email": email, "password": password, "prefer_sms": body.PreferSMS,
 	}, password)
+	cookieSynced := false
+	cookieValid := false
+	cookieMessage := ""
+	if callErr != nil && errors.Is(callErr, errAppleMusicWrapperAlreadyAuthenticated) {
+		// wrapper-v2 已登录时不再直接报错中断：先复用现有会话导出 Cookie；
+		// 若导出或校验失败，则关闭旧会话后用同一套凭据重新发起一次 2FA 登录。
+		cookieSynced, cookieValid, cookieMessage = a.syncAppleMusicCookieFromWrapper(r.Context())
+		if cookieSynced && cookieValid {
+			callErr = nil
+			reply = appleMusicWrapperLoginReply{
+				State:   applemusicwrapper.LoginStateAuthenticated,
+				Message: "wrapper 已处于登录状态，已导出并同步刷新 Cookie",
+			}
+		} else if resetErr := a.resetAppleMusicWrapperSession(r.Context()); resetErr != nil {
+			callErr = errors.New("wrapper 已处于登录状态，重置旧会话失败，请稍后重试")
+		} else {
+			reply, callErr = a.callAppleMusicWrapperLogin(r.Context(), "/v1/login/start", map[string]any{
+				"email": email, "password": password, "prefer_sms": body.PreferSMS,
+			}, password)
+		}
+	}
 	if callErr != nil {
 		session.ID = newAppleMusicLoginSessionID()
 		session.State = applemusicwrapper.LoginStateFailed
@@ -514,12 +559,29 @@ func (a *App) appleMusicWrapperLoginStart(w http.ResponseWriter, r *http.Request
 	if session.State == applemusicwrapper.LoginStateAuthenticated {
 		session.clearSecrets()
 		_ = a.recordAppleMusicAccountMasked(applemusicwrapper.MaskEmail(email))
-		_ = a.observeAppleMusicWrapper(r.Context())
+		if !cookieSynced && !cookieValid {
+			cookieSynced, cookieValid, cookieMessage = a.syncAppleMusicCookieFromWrapper(r.Context())
+		}
+		wrapperStatus := a.observeAppleMusicWrapper(r.Context())
+		unified := a.appleMusicUnifiedStatus(r.Context())
+		message := sanitizeAppleMusicMessage(session.Message, password)
+		if message == "" {
+			message = "Apple Music 登录成功"
+		}
+		if (!cookieSynced || !cookieValid) && strings.TrimSpace(cookieMessage) != "" {
+			message += "；" + cookieMessage
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"session_id":    session.ID,
-			"state":         session.State,
-			"phone_options": []applemusicwrapper.PhoneOption{},
-			"message":       session.Message,
+			"session_id":                   session.ID,
+			"state":                        session.State,
+			"phone_options":                []applemusicwrapper.PhoneOption{},
+			"message":                      sanitizeAppleMusicMessage(message, password),
+			"healthy":                      unified.Healthy || wrapperStatus.Healthy,
+			"alac_ready":                   unified.ALACReady || wrapperStatus.ALACReady,
+			"wrapper_logged_in":            unified.WrapperLoggedIn,
+			"cookie_valid":                 unified.CookieValid || cookieValid,
+			"saved_credentials_configured": unified.SavedCredentialsConfigured,
+			"cookie_synced":                cookieSynced,
 		})
 		return
 	}
@@ -533,11 +595,13 @@ func (a *App) appleMusicWrapperLoginStart(w http.ResponseWriter, r *http.Request
 	_ = a.recordAppleMusicAccountMasked(applemusicwrapper.MaskEmail(email))
 	options := make([]applemusicwrapper.PhoneOption, len(session.PhoneOptions))
 	copy(options, session.PhoneOptions)
+	savedConfigured, _ := a.appleMusicWrapperCredentialsStatus()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"session_id":    session.ID,
-		"state":         session.State,
-		"phone_options": options,
-		"message":       session.Message,
+		"session_id":                   session.ID,
+		"state":                        session.State,
+		"phone_options":                options,
+		"message":                      session.Message,
+		"saved_credentials_configured": savedConfigured,
 	})
 }
 
@@ -775,8 +839,10 @@ func (a *App) appleMusicWrapperLoginVerify(w http.ResponseWriter, r *http.Reques
 	if message == "" {
 		message = "Apple Music 登录成功"
 	}
-	if !cookieSynced {
-		message = message + "；" + cookieMessage
+	if !cookieSynced || !cookieValid {
+		if trimmed := strings.TrimSpace(cookieMessage); trimmed != "" {
+			message = message + "；" + trimmed
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"session_id":                   id,

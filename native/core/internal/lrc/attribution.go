@@ -8,7 +8,7 @@ import (
 
 // LyricsAttributionText is the signature every non-empty lyric document
 // MusicOps writes must end with.
-const LyricsAttributionText = "- Present by : MusicOps -"
+const LyricsAttributionText = "- Presented by : MusicOps -"
 
 // AttributionText is kept as an alias of the lyric signature for callers of
 // the previous single exported constant.
@@ -16,18 +16,20 @@ const AttributionText = LyricsAttributionText
 
 // TextAttributionText is the signature every non-empty album/artist
 // description MusicOps writes must end with.
-const TextAttributionText = "- Present by : MusicOps"
+const TextAttributionText = "- Presented by : MusicOps"
 
 // legacyAttributionRe matches current and earlier MusicOps signatures
 // ("来自:MusicOps"/"来自：MusicOps"/"Present by MusicOps"/
-// "- Present by MusicOps -"/"- Present by MusicOps"/"Present by : MusicOps"
-// with colon variants), case-insensitively, so existing documents are
-// normalized in place instead of duplicated.
-var legacyAttributionRe = regexp.MustCompile(`(?i)(?:来自[ \t]*[:：][ \t]*musicops|(?:-[ \t]*)?present[ \t]+by[ \t]*(?::[ \t]*)?musicops(?:[ \t]*-)?)`)
+// "- Present by MusicOps -"/"- Present by MusicOps"/"Present by : MusicOps"/
+// "Presented by MusicOps" with colon variants), case-insensitively, so
+// existing documents are normalized in place instead of duplicated. The
+// "present(?:ed)?" form matches "Present" only on a word boundary and never
+// double-rewrites an already normal "Presented" signature.
+var legacyAttributionRe = regexp.MustCompile(`(?i)(?:来自[ \t]*[:：][ \t]*musicops|(?:-[ \t]*)?\bpresent(?:ed)?\b[ \t]+by[ \t]*(?::[ \t]*)?musicops(?:[ \t]*-)?)`)
 
 // legacyAttributionLineRe matches a line whose visible text is only an
 // attribution signature, ignoring surrounding whitespace.
-var legacyAttributionLineRe = regexp.MustCompile(`(?i)^(?:来自[ \t]*[:：][ \t]*musicops|(?:-[ \t]*)?present[ \t]+by[ \t]*(?::[ \t]*)?musicops(?:[ \t]*-)?)$`)
+var legacyAttributionLineRe = regexp.MustCompile(`(?i)^(?:来自[ \t]*[:：][ \t]*musicops|(?:-[ \t]*)?\bpresent(?:ed)?\b[ \t]+by[ \t]*(?::[ \t]*)?musicops(?:[ \t]*-)?)$`)
 
 // attributionBracketRe strips bracket groups so a line's visible text can be
 // checked for the attribution without confusing a timestamp or metadata

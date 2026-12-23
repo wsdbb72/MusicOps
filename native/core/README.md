@@ -1,6 +1,6 @@
 # MusicOps Go 核心
 
-MusicOps 的核心、桌面外壳、本地 WebUI 与 Linux 容器均由本目录的 Go 代码实现，运行时不需要 Python。当前正式版本见根目录 `VERSION`（**1.1.15**），用户与开发说明见 [中文 README](../../README.md) 和 [开发与验证](../../docs/开发与验证.md)。
+MusicOps 的核心、桌面外壳、本地 WebUI 与 Linux 容器均由本目录的 Go 代码实现，运行时不需要 Python。当前正式版本见根目录 `VERSION`（**1.1.16**），用户与开发说明见 [中文 README](../../README.md) 和 [开发与验证](../../docs/开发与验证.md)。
 
 ## 目录与入口
 
@@ -15,7 +15,7 @@ MusicOps 的核心、桌面外壳、本地 WebUI 与 Linux 容器均由本目录
 
 ## 署名规范
 
-MusicOps 写出的非空歌词（`.lrc` 侧车、内嵌 `LYRICS`、AI 双语、刮削补全与写回提案）末尾统一追加 `- Present by : MusicOps -`，补充或翻译后的专辑简介（`DESCRIPTION`）、歌手简介（`ARTISTDESCRIPTION`）末尾统一追加 `- Present by : MusicOps`；重复写入幂等，兼容旧署名自动替换，带时间轴歌词在最后一条有效时间戳 +1 秒处追加。
+MusicOps 写出的非空歌词（`.lrc` 侧车、内嵌 `LYRICS`、AI 双语、刮削补全与写回提案）末尾统一追加 `- Presented by : MusicOps -`，补充或翻译后的专辑简介（`DESCRIPTION`）、歌手简介（`ARTISTDESCRIPTION`）末尾统一追加 `- Presented by : MusicOps`；重复写入幂等，兼容旧署名自动替换，带时间轴歌词在最后一条有效时间戳 +1 秒处追加。
 
 ## 本机验证
 

@@ -21,6 +21,12 @@ const (
 	appleMusicWrapperLoginTimeout    = 120 * time.Second
 )
 
+// errAppleMusicWrapperAlreadyAuthenticated marks wrapper-v2's
+// already_authenticated response so the unified auth flow can export the
+// existing session's credentials or reset it and continue with 2FA instead
+// of aborting the Cookie refresh.
+var errAppleMusicWrapperAlreadyAuthenticated = errors.New("wrapper 已处于登录状态")
+
 // appleMusicWrapperV2LoginError returns a redacted error for login/challenge
 // transport failures. It distinguishes client-side timeouts and common
 // network failure classes without echoing URLs, headers, credentials or raw
@@ -148,7 +154,7 @@ func appleMusicWrapperV2HTTPError(status int, raw []byte) error {
 	case "invalid_auth_continuation":
 		return errors.New("验证码会话已失效，请重新开始登录")
 	case "already_authenticated":
-		return errors.New("wrapper 已处于登录状态")
+		return errAppleMusicWrapperAlreadyAuthenticated
 	case "authentication_required", "session_expired":
 		return errors.New("登录会话已过期，请重新开始登录")
 	case "worker_busy":
@@ -234,6 +240,20 @@ func callAppleMusicWrapperV2LoginVerify(ctx context.Context, base, challengeID, 
 		Message: "Apple Music 登录成功",
 		OK:      &ok,
 	}, nil
+}
+
+// callAppleMusicWrapperV2Close closes the current wrapper-v2 session so a
+// fresh 2FA login can replace stale credentials while the unified flow keeps
+// refreshing the web/media Cookie in the same operation.
+func callAppleMusicWrapperV2Close(ctx context.Context, base string) error {
+	status, raw, err := appleMusicWrapperV2Request(ctx, base, http.MethodPost, "/session/close", nil, 15*time.Second)
+	if err != nil {
+		return appleMusicWrapperV2LoginError(err)
+	}
+	if status < 200 || status >= 300 {
+		return appleMusicWrapperV2HTTPError(status, raw)
+	}
+	return nil
 }
 
 func callAppleMusicWrapperV2Cancel(ctx context.Context, base, challengeID string) {

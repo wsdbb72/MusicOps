@@ -1,12 +1,18 @@
+MusicOps 1.1.16
+
+- **修复 /am_auth 在 wrapper 已登录时中断**：wrapper-v2 返回已登录时不再直接报错；统一登录优先通过 `GET /session/credentials` 导出 `music_user_token` 生成 `media-user-token` Cookie 并原子写入 Vault 与 `0600` Cookie 文件；若现有会话无法导出或校验失败，自动 `POST /session/close` 后用 Vault 加密凭据重新发起 2FA，一次 6 位验证码同时刷新 wrapper/ALAC 与 Cookie。登录/验证响应如实返回 `wrapper_logged_in`、`alac_ready`、`cookie_valid`、`saved_credentials_configured`、`cookie_synced`，不输出账号密码、验证码、Cookie 或 Token。
+- **署名升级为 Presented by**：歌词末尾统一为 `- Presented by : MusicOps -`，专辑简介与歌手简介末尾统一为 `- Presented by : MusicOps`；幂等替换旧变体 `- Present by : MusicOps -`、`- Present by : MusicOps`、`Present by MusicOps`、`- Present by MusicOps`、`来自:MusicOps`、`来自：MusicOps` 等，词边界匹配避免重复叠加。
+- **回归与验证**：新增 wrapper 已登录复用现有会话导出 Cookie、以及关闭旧会话后一次 2FA 刷新 wrapper 与 Cookie 的回归测试；署名幂等与旧变体迁移测试、`go test ./...` 与 `go vet ./...` 通过；版本升至 `1.1.16`。
+
 MusicOps 1.1.15
 
-- **统一署名冒号格式**：歌词末尾统一为 `- Present by : MusicOps -`，专辑简介与歌手简介末尾统一为 `- Present by : MusicOps`；重复写入幂等，自动替换 `Present by MusicOps`、`- Present by MusicOps -`、`- Present by MusicOps`、`来自:MusicOps`、`来自：MusicOps` 等旧签名，保留原有时间戳、空行与正文内容。
+- **统一署名冒号格式**：歌词末尾统一为 `- Presented by : MusicOps -`，专辑简介与歌手简介末尾统一为 `- Presented by : MusicOps`；重复写入幂等，自动替换 `Presented by MusicOps`、`- Presented by MusicOps -`、`- Presented by MusicOps`、`来自:MusicOps`、`来自：MusicOps` 等旧签名，保留原有时间戳、空行与正文内容。
 - **有损源转码封顶 16-bit**：流媒体有损源（`*-lossy`）转封装 FLAC 固定 16-bit S16 并保留原采样率，严禁升采样/升位深成 24-bit 假 Hi-Res，也不得被 Hi-Res 升级逻辑当作无损/Hi-Res 升级目标；输出校验 STREAMINFO 位深上限。
 - **回归与验证**：`go test ./internal/lrc ./internal/app ./internal/tagwriteback ./internal/media/curation/fillverify` 与 `go vet ./...` 通过；版本升至 `1.1.15`。
 
 MusicOps 1.1.13
 
-- **统一署名规范**：MusicOps 写出的非空歌词末尾统一为 `- Present by : MusicOps -`，补充或翻译后的专辑简介（`DESCRIPTION`）与歌手简介（`ARTISTDESCRIPTION`）末尾统一为 `- Present by : MusicOps`；重复写入幂等，兼容旧署名自动替换。
+- **统一署名规范**：MusicOps 写出的非空歌词末尾统一为 `- Presented by : MusicOps -`，补充或翻译后的专辑简介（`DESCRIPTION`）与歌手简介（`ARTISTDESCRIPTION`）末尾统一为 `- Presented by : MusicOps`；重复写入幂等，兼容旧署名自动替换。
 - **Apple Music Wrapper 加密保存凭据**：支持将账号密码加密保存到 Vault，新增 `POST`/`DELETE /api/applemusic/wrapper/credentials`；`status` 返回 `saved_credentials_configured` 与脱敏的 `saved_account_masked`，`POST /api/applemusic/wrapper/login/start` 支持空参或 `use_saved: true` 复用已保存凭据直接发起 2FA，接口不返回密码或 Cookie/Token。
 - **wrapper-v2 原生鉴权与音质优先级**：真实 `wrapper-v2` 就绪时，`gamdl` 优先使用原生 `--auth-mode wrapper --wrapper-url`，无需手动抓取 Cookie；默认编码优先级提升为 `alac-hires,alac-lossless,alac`。
 - **回归与验证**：`go test ./internal/lrc ./internal/gamdl ./internal/vault ./internal/applemusicwrapper` 通过；版本升至 `1.1.13`。
@@ -15,7 +21,7 @@ MusicOps 1.1.12
 
 - **wrapper-v2 登录超时修复**：`POST /session/login` 与 `POST /session/challenge` 的请求超时由 45 秒提高到 120 秒，匹配真实 worker 启动与 Apple 认证耗时；分离 `context.DeadlineExceeded`/网络超时并返回脱敏提示“Apple Music 登录请求超时，请稍后重试”，其他连接失败仍返回通用脱敏错误，不输出密码、验证码或响应体。
 - **隔离 rootfs DNS 配置**：暂存 `wrapper-v2` rootfs 时安全复制非空常规文件 `/etc/resolv.conf` 与 `/etc/hosts` 到 `rootfs/etc/`（权限 `0644`），并为已暂存且校验一致的 rootfs 补写缺失 DNS 配置，避免 `apple-music-worker` 在隔离环境内 DNS 解析失败；不改动会话 `data/` 与 APK 标记。
-- **统一署名规范**：MusicOps 写出的非空歌词末尾统一为 `- Present by : MusicOps -`，补充或翻译后的专辑简介（`DESCRIPTION`）与歌手简介（`ARTISTDESCRIPTION`）末尾统一为 `- Present by : MusicOps`；重复写入幂等，兼容旧署名自动替换，纯文本与带时间轴歌词分别按纯文本末尾或最后时间戳 +1 秒追加。
+- **统一署名规范**：MusicOps 写出的非空歌词末尾统一为 `- Presented by : MusicOps -`，补充或翻译后的专辑简介（`DESCRIPTION`）与歌手简介（`ARTISTDESCRIPTION`）末尾统一为 `- Presented by : MusicOps`；重复写入幂等，兼容旧署名自动替换，纯文本与带时间轴歌词分别按纯文本末尾或最后时间戳 +1 秒追加。
 - **回归与验证**：`go test ./internal/applemusicwrapper ./internal/app -run 'TestAppleMusicWrapper|TestWrapperV2'` 通过；署名相关回归覆盖歌词、简介、旧署名替换与幂等；版本升至 `1.1.12`。
 
 MusicOps 1.1.11
@@ -77,7 +83,7 @@ MusicOps 1.1.2
 
 MusicOps 1.1.1
 
-- **Apple Music gamdl 高音质下载接入**：新增 `internal/gamdl` 包装 gamdl CLI（`--song-codec-priority alac` 优先 Hi-Res 无损 ALAC），支持 `MUSICOPS_GAMDL_BIN`、`MUSICOPS_GAMDL_COOKIES_PATH`、`MUSICOPS_APPLE_STOREFRONT`；Cookie-Editor JSON / Netscape Cookie 自动转换为 0600 临时 Netscape `cookies.txt`，子进程输出全量脱敏，绝不输出 cookie/token。ALAC 输出经 ffmpeg 转为无损 FLAC 并校验，统一走刮削、去序号命名与歌词 `- Present by : MusicOps -` 署名；已接入 Qobuz 之后、四站之前的高音质优先检索、流媒体回退 Hi-Res 探测与全库音质升级链路，未配置时静默跳过。
+- **Apple Music gamdl 高音质下载接入**：新增 `internal/gamdl` 包装 gamdl CLI（`--song-codec-priority alac` 优先 Hi-Res 无损 ALAC），支持 `MUSICOPS_GAMDL_BIN`、`MUSICOPS_GAMDL_COOKIES_PATH`、`MUSICOPS_APPLE_STOREFRONT`；Cookie-Editor JSON / Netscape Cookie 自动转换为 0600 临时 Netscape `cookies.txt`，子进程输出全量脱敏，绝不输出 cookie/token。ALAC 输出经 ffmpeg 转为无损 FLAC 并校验，统一走刮削、去序号命名与歌词 `- Presented by : MusicOps -` 署名；已接入 Qobuz 之后、四站之前的高音质优先检索、流媒体回退 Hi-Res 探测与全库音质升级链路，未配置时静默跳过。
 - **Apple Music Cookie 登录态检测与管理员告警事件**：新增 `GET/POST /v1/settings/streaming/applemusic`、`GET /v1/settings/streaming/applemusic/status`、`POST /v1/settings/streaming/applemusic/test` 与持久化管理员事件 `GET /v1/events`（支持 `since`）。探活检查 `media-user-token` 存在性并通过受保护账号接口验证有效性；gamdl 返回登录失效/401/403/cookies expired 时立即标记失效，发出 `streaming.applemusic.cookie_invalid`（error，code `APPLEMUSIC_COOKIE_EXPIRED`）事件，6 小时冷却防刷屏；Cookie 恢复有效或更新后自动清除告警并发出 `streaming.applemusic.cookie_recovered`（info）事件。
 - **CI 回归修复**：修复网易云 Hi-Res 优先探测导致的高音质层级回归、exclusive 网易云歌单回退越界探测 tidal/applemusic、库维护扫描缓存中已转为无损的过期有损候选重复建升级任务、以及标签路径去序号命名清理 `- ` / `. ` / 空白与索引测试预期。
 - **回归与验证**：新增 `internal/gamdl` 与 `internal/app/applemusic_test.go` 覆盖 JSON→Netscape 转换、gamdl 命令构建/失败识别、Cookie 健康状态机与告警冷却/恢复；`go test ./...` 与重点包 `-race` 通过。
@@ -94,7 +100,7 @@ MusicOps 1.1.0
 
 MusicOps 1.0.106
 
-- **歌词统一署名**：所有 MusicOps 写出的非空歌词（侧车、内嵌 LYRICS、AI 双语、刮削补全、写回提案）末尾统一追加 `- Present by : MusicOps -`；带时间轴在最后一条时间戳 +1 秒处追加并幂等，兼容旧署名自动替换，纯文本换行追加，校验与双语结构不受影响；专辑简介与歌手简介在补充或翻译后末尾统一追加 `- Present by : MusicOps`。
+- **歌词统一署名**：所有 MusicOps 写出的非空歌词（侧车、内嵌 LYRICS、AI 双语、刮削补全、写回提案）末尾统一追加 `- Presented by : MusicOps -`；带时间轴在最后一条时间戳 +1 秒处追加并幂等，兼容旧署名自动替换，纯文本换行追加，校验与双语结构不受影响；专辑简介与歌手简介在补充或翻译后末尾统一追加 `- Presented by : MusicOps`。
 - **刮削数据增强**：补写 MusicBrainz 发行/版本组/录音/艺人 MBID、次级流派 STYLE，以及专辑/歌手简介（DESCRIPTION / ARTISTDESCRIPTION，AI 译为简体中文，缺失才写）；后台自动维护同步补齐。
 - **校验兼容**：fillverify 对 lyrics 逐字校验先剥离统一署名，署名歌词不被拦截，篡改内容仍拦截。
 - **回归与验证**：署名/简介/MBID 回归新增；`go vet`、交叉构建与关键包 `-race` 通过。

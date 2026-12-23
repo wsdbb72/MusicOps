@@ -21,7 +21,7 @@ func TestAppendAttributionEmptyAndWhitespaceUnchanged(t *testing.T) {
 
 func TestAppendAttributionPlainTextInput(t *testing.T) {
 	got := AppendMusicOpsLyricsAttribution("第一行\n第二行")
-	if got != "第一行\n第二行\n- Present by : MusicOps -" {
+	if got != "第一行\n第二行\n- Presented by : MusicOps -" {
 		t.Fatalf("plain text got %q", got)
 	}
 }
@@ -29,7 +29,7 @@ func TestAppendAttributionPlainTextInput(t *testing.T) {
 func TestAppendAttributionTimedLRCAdvancesOneSecond(t *testing.T) {
 	input := "[ti:Song]\n[00:10.00]第一句\n[04:12.34]最后一句"
 	got := AppendMusicOpsLyricsAttribution(input)
-	if got != input+"\n[04:13.34]- Present by : MusicOps -" {
+	if got != input+"\n[04:13.34]- Presented by : MusicOps -" {
 		t.Fatalf("timed LRC got %q", got)
 	}
 	parsed, err := Parse(got)
@@ -46,20 +46,20 @@ func TestAppendAttributionTimedLRCAdvancesOneSecond(t *testing.T) {
 
 func TestAppendAttributionTimedLRCCarriesMinuteBoundary(t *testing.T) {
 	got := AppendMusicOpsLyricsAttribution("[03:59.50]末句")
-	if got != "[03:59.50]末句\n[04:00.50]- Present by : MusicOps -" {
+	if got != "[03:59.50]末句\n[04:00.50]- Presented by : MusicOps -" {
 		t.Fatalf("minute rollover got %q", got)
 	}
 }
 
 func TestAppendAttributionFallsBackWithoutTimelineOrAtCeiling(t *testing.T) {
-	if got := AppendMusicOpsLyricsAttribution("纯文本歌词"); got != "纯文本歌词\n- Present by : MusicOps -" {
+	if got := AppendMusicOpsLyricsAttribution("纯文本歌词"); got != "纯文本歌词\n- Presented by : MusicOps -" {
 		t.Fatalf("plain fallback got %q", got)
 	}
-	if got := AppendMusicOpsLyricsAttribution("[99:58.20]尾声"); got != "[99:58.20]尾声\n- Present by : MusicOps -" {
+	if got := AppendMusicOpsLyricsAttribution("[99:58.20]尾声"); got != "[99:58.20]尾声\n- Presented by : MusicOps -" {
 		t.Fatalf("ceiling fallback got %q", got)
 	}
 	// Just under the ceiling still gets a timestamp.
-	if got := AppendMusicOpsLyricsAttribution("[99:57.00]尾声"); got != "[99:57.00]尾声\n[99:58.00]- Present by : MusicOps -" {
+	if got := AppendMusicOpsLyricsAttribution("[99:57.00]尾声"); got != "[99:57.00]尾声\n[99:58.00]- Presented by : MusicOps -" {
 		t.Fatalf("near-ceiling stamp got %q", got)
 	}
 }
@@ -70,11 +70,11 @@ func TestAppendAttributionIsIdempotent(t *testing.T) {
 	if twice != once {
 		t.Fatalf("second append changed the document: %q -> %q", once, twice)
 	}
-	alreadyPlain := "第一段\n- Present by : MusicOps -"
+	alreadyPlain := "第一段\n- Presented by : MusicOps -"
 	if got := AppendMusicOpsLyricsAttribution(alreadyPlain); got != alreadyPlain {
 		t.Fatalf("plain signature duplicated: %q", got)
 	}
-	alreadyStamped := "[04:13.34]- Present by : MusicOps -\n[04:14.00]补一句"
+	alreadyStamped := "[04:13.34]- Presented by : MusicOps -\n[04:14.00]补一句"
 	if got := AppendMusicOpsLyricsAttribution(alreadyStamped); got != alreadyStamped {
 		t.Fatalf("mid-document signature duplicated: %q", got)
 	}
@@ -83,7 +83,7 @@ func TestAppendAttributionIsIdempotent(t *testing.T) {
 func TestAppendAttributionKeepsBilingualAndMultiTimestampLines(t *testing.T) {
 	input := "[ar:Artist][00:05.00][00:12.00]Hello / 你好\n[00:20.00]World / 世界"
 	got := AppendMusicOpsLyricsAttribution(input)
-	if got != input+"\n[00:21.00]- Present by : MusicOps -" {
+	if got != input+"\n[00:21.00]- Presented by : MusicOps -" {
 		t.Fatalf("bilingual got %q", got)
 	}
 	if !ContainsAttribution(got) || ContainsAttribution(input) {
@@ -101,7 +101,7 @@ func TestAppendAttributionKeepsBilingualAndMultiTimestampLines(t *testing.T) {
 func TestAppendAttributionPreservesCarriageReturnsAndOffset(t *testing.T) {
 	input := "[offset:+500]\r\n[01:00.00]一句"
 	got := AppendMusicOpsLyricsAttribution(input)
-	if got != input+"\r\n[01:01.00]- Present by : MusicOps -" {
+	if got != input+"\r\n[01:01.00]- Presented by : MusicOps -" {
 		t.Fatalf("CRLF document got %q", got)
 	}
 	parsed, err := Parse(got)
@@ -136,11 +136,11 @@ func TestFormatRoundTripWithAttribution(t *testing.T) {
 
 func TestTrimAttributionHandlesPlainAndStampedForms(t *testing.T) {
 	timed := "[00:01.00]一句\n[00:02.00]二句"
-	if got := TrimAttribution(timed + "\n[00:03.00]- Present by : MusicOps -"); got != timed {
+	if got := TrimAttribution(timed + "\n[00:03.00]- Presented by : MusicOps -"); got != timed {
 		t.Fatalf("stamped trim got %q", got)
 	}
 	plain := "第一行\n第二行"
-	if got := TrimAttribution(plain + "\n- Present by : MusicOps -"); got != plain {
+	if got := TrimAttribution(plain + "\n- Presented by : MusicOps -"); got != plain {
 		t.Fatalf("plain trim got %q", got)
 	}
 	if got := TrimAttribution(timed); got != timed {
@@ -163,6 +163,8 @@ func TestTrimAttributionHandlesPlainAndStampedForms(t *testing.T) {
 		"第一行\n第二行\n- Present by MusicOps",
 		"第一行\n第二行\n- Present by : MusicOps -",
 		"第一行\n第二行\n- Present by : MusicOps",
+		"第一行\n第二行\n- Presented by : MusicOps -",
+		"第一行\n第二行\n- Presented by : MusicOps",
 	} {
 		if got := TrimAttribution(legacy); got != "第一行\n第二行" {
 			t.Fatalf("legacy trim %q got %q", legacy, got)
@@ -172,21 +174,25 @@ func TestTrimAttributionHandlesPlainAndStampedForms(t *testing.T) {
 
 func TestAppendAttributionReplacesLegacySignatures(t *testing.T) {
 	cases := map[string]string{
-		"第一段\n来自:MusicOps":                                  "第一段\n- Present by : MusicOps -",
-		"第一段\n来自：MusicOps":                                  "第一段\n- Present by : MusicOps -",
-		"第一段\n来自:musicops":                                  "第一段\n- Present by : MusicOps -",
-		"第一段\nPresent by MusicOps":                          "第一段\n- Present by : MusicOps -",
-		"第一段\n- Present by MusicOps -":                      "第一段\n- Present by : MusicOps -",
-		"第一段\n- Present by MusicOps":                        "第一段\n- Present by : MusicOps -",
-		"第一段\n- Present by : MusicOps -":                    "第一段\n- Present by : MusicOps -",
-		"第一段\n- Present by : MusicOps":                      "第一段\n- Present by : MusicOps -",
-		"[00:10.00]一句\n[00:20.00]来自:MusicOps":               "[00:10.00]一句\n[00:20.00]- Present by : MusicOps -",
-		"[00:10.00]一句\n[00:20.00]Present by MusicOps":       "[00:10.00]一句\n[00:20.00]- Present by : MusicOps -",
-		"[00:10.00]一句\n[00:20.00]- Present by MusicOps -":   "[00:10.00]一句\n[00:20.00]- Present by : MusicOps -",
-		"[00:10.00]一句\n[00:20.00]- Present by MusicOps":     "[00:10.00]一句\n[00:20.00]- Present by : MusicOps -",
-		"[00:10.00]一句\n[00:20.00]- Present by : MusicOps -": "[00:10.00]一句\n[00:20.00]- Present by : MusicOps -",
-		"[00:10.00]一句\n[00:20.00]- Present by : MusicOps":   "[00:10.00]一句\n[00:20.00]- Present by : MusicOps -",
-		"[00:10.00]一句\n[00:20.00]- Present by: MusicOps -":  "[00:10.00]一句\n[00:20.00]- Present by : MusicOps -",
+		"第一段\n来自:MusicOps":                                    "第一段\n- Presented by : MusicOps -",
+		"第一段\n来自：MusicOps":                                    "第一段\n- Presented by : MusicOps -",
+		"第一段\n来自:musicops":                                    "第一段\n- Presented by : MusicOps -",
+		"第一段\nPresent by MusicOps":                            "第一段\n- Presented by : MusicOps -",
+		"第一段\n- Present by MusicOps -":                        "第一段\n- Presented by : MusicOps -",
+		"第一段\n- Present by MusicOps":                          "第一段\n- Presented by : MusicOps -",
+		"第一段\n- Presented by : MusicOps -":                    "第一段\n- Presented by : MusicOps -",
+		"第一段\n- Presented by : MusicOps":                      "第一段\n- Presented by : MusicOps -",
+		"第一段\n- Present by : MusicOps -":                      "第一段\n- Presented by : MusicOps -",
+		"第一段\n- Present by : MusicOps":                        "第一段\n- Presented by : MusicOps -",
+		"[00:10.00]一句\n[00:20.00]来自:MusicOps":                 "[00:10.00]一句\n[00:20.00]- Presented by : MusicOps -",
+		"[00:10.00]一句\n[00:20.00]Present by MusicOps":         "[00:10.00]一句\n[00:20.00]- Presented by : MusicOps -",
+		"[00:10.00]一句\n[00:20.00]- Present by MusicOps -":     "[00:10.00]一句\n[00:20.00]- Presented by : MusicOps -",
+		"[00:10.00]一句\n[00:20.00]- Present by MusicOps":       "[00:10.00]一句\n[00:20.00]- Presented by : MusicOps -",
+		"[00:10.00]一句\n[00:20.00]- Presented by : MusicOps -": "[00:10.00]一句\n[00:20.00]- Presented by : MusicOps -",
+		"[00:10.00]一句\n[00:20.00]- Presented by : MusicOps":   "[00:10.00]一句\n[00:20.00]- Presented by : MusicOps -",
+		"[00:10.00]一句\n[00:20.00]- Present by : MusicOps -":   "[00:10.00]一句\n[00:20.00]- Presented by : MusicOps -",
+		"[00:10.00]一句\n[00:20.00]- Present by : MusicOps":     "[00:10.00]一句\n[00:20.00]- Presented by : MusicOps -",
+		"[00:10.00]一句\n[00:20.00]- Present by: MusicOps -":    "[00:10.00]一句\n[00:20.00]- Presented by : MusicOps -",
 	}
 	for input, want := range cases {
 		if got := AppendMusicOpsLyricsAttribution(input); got != want {
@@ -200,7 +206,7 @@ func TestAppendAttributionReplacesLegacySignatures(t *testing.T) {
 	// 正文里提到旧署名文案不得改写，只规范化整行署名。
 	body := "第一行提到来自:MusicOps 的写法\n第二行"
 	got := AppendMusicOpsLyricsAttribution(body)
-	if got != body+"\n- Present by : MusicOps -" {
+	if got != body+"\n- Presented by : MusicOps -" {
 		t.Fatalf("body content rewritten: %q", got)
 	}
 }
@@ -210,7 +216,7 @@ func TestAppendMusicOpsTextAttributionIdempotentAndLegacyReplace(t *testing.T) {
 		t.Fatalf("empty text changed: %q", got)
 	}
 	once := AppendMusicOpsTextAttribution("专辑简介\n（简介来源：wikipedia）")
-	if once != "专辑简介\n（简介来源：wikipedia）\n- Present by : MusicOps" {
+	if once != "专辑简介\n（简介来源：wikipedia）\n- Presented by : MusicOps" {
 		t.Fatalf("description attribution got %q", once)
 	}
 	if twice := AppendMusicOpsTextAttribution(once); twice != once {
@@ -225,13 +231,15 @@ func TestAppendMusicOpsTextAttributionIdempotentAndLegacyReplace(t *testing.T) {
 		"简介\n- Present by MusicOps",
 		"简介\n- Present by : MusicOps",
 		"简介\n- Present by : MusicOps -",
+		"简介\n- Presented by : MusicOps",
+		"简介\n- Presented by : MusicOps -",
 	} {
-		if got := AppendMusicOpsTextAttribution(legacy); got != "简介\n- Present by : MusicOps" {
+		if got := AppendMusicOpsTextAttribution(legacy); got != "简介\n- Presented by : MusicOps" {
 			t.Fatalf("legacy description %q got %q", legacy, got)
 		}
 	}
 	body := "简介里提到 Present by MusicOps 的正文"
-	if got := AppendMusicOpsTextAttribution(body); got != body+"\n- Present by : MusicOps" {
+	if got := AppendMusicOpsTextAttribution(body); got != body+"\n- Presented by : MusicOps" {
 		t.Fatalf("description body rewritten: %q", got)
 	}
 }

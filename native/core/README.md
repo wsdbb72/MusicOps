@@ -1,6 +1,6 @@
 # MusicOps Go 核心
 
-MusicOps 的核心、桌面外壳、本地 WebUI 与 Linux 容器均由本目录的 Go 代码实现，运行时不需要 Python。当前正式版本见根目录 `VERSION`（**1.1.12**），用户与开发说明见 [中文 README](../../README.md) 和 [开发与验证](../../docs/开发与验证.md)。
+MusicOps 的核心、桌面外壳、本地 WebUI 与 Linux 容器均由本目录的 Go 代码实现，运行时不需要 Python。当前正式版本见根目录 `VERSION`（**1.1.15**），用户与开发说明见 [中文 README](../../README.md) 和 [开发与验证](../../docs/开发与验证.md)。
 
 ## 目录与入口
 

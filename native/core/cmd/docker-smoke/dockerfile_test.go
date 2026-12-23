@@ -31,6 +31,32 @@ func TestDockerfileBuildsRealWrapperV2OnLoopback(t *testing.T) {
 	}
 }
 
+// TestDockerfileUnwinderShimDoesNotShadowRealLibcxx guards the 1.1.14 Linux
+// build failure: the link-only unwinder shim must not share libc++_shared.so's
+// SONAME while linking, or lld skips the real C++ standard library (operator
+// new / std::* undefined). The shim DT_NEEDED entry is folded into
+// libc++_shared.so with patchelf before the runtime validation checks.
+func TestDockerfileUnwinderShimDoesNotShadowRealLibcxx(t *testing.T) {
+	raw, err := os.ReadFile("../../../../docker/Dockerfile")
+	if err != nil {
+		t.Fatalf("read Dockerfile: %v", err)
+	}
+	text := string(raw)
+	for _, want := range []string{
+		"-Wl,-soname,libworker_unwind_shim.so",
+		"patchelf --remove-needed libworker_unwind_shim.so",
+		"patchelf --remove-needed libc++_shared.so",
+		"patchelf --add-needed libc++_shared.so",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("Dockerfile is missing unwinder shim link marker %q", want)
+		}
+	}
+	if strings.Contains(text, "-Wl,-soname,libc++_shared.so") {
+		t.Fatal("Dockerfile unwinder shim must not reuse libc++_shared.so SONAME during linking")
+	}
+}
+
 func TestDockerfileDoesNotPrecreateStateDirChildren(t *testing.T) {
 	raw, err := os.ReadFile("../../../../docker/Dockerfile")
 	if err != nil {

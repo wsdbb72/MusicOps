@@ -88,7 +88,7 @@ ARG WRAPPER_V2_COMMIT
 ENV DEBIAN_FRONTEND=noninteractive \
     ANDROID_NDK_HOME=/opt/android-ndk-r23b
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential ca-certificates cmake curl git ninja-build python3 unzip \
+    build-essential ca-certificates cmake curl git ninja-build patchelf python3 unzip \
     && rm -rf /var/lib/apt/lists/*
 # Official Android NDK r23b with Google's published SHA-1 pin.
 RUN curl --fail --location --retry 3 --output /tmp/android-ndk.zip \
@@ -110,8 +110,12 @@ RUN git init -q \
 # would statically link libunwind.a into apple-music-worker. At runtime the
 # worker loads the APK's libc++_shared.so, whose __gxx_personality_v0 then
 # mixes with that static unwinder and crashes on C++ exceptions. Link a
-# link-only shim with the same SONAME that reserves the unwinder symbols; the
-# runtime libc++_shared.so in the staged rootfs provides the real unwinder.
+# link-only shim that reserves the unwinder symbols, and patchelf folds its
+# DT_NEEDED back into libc++_shared.so; the runtime libc++_shared.so in the
+# staged rootfs provides the real unwinder. The shim must use a distinct
+# SONAME during linking: two link inputs sharing libc++_shared.so's SONAME
+# make lld skip the real C++ standard library, leaving operator new/std::
+# symbols undefined.
 RUN set -eu; \
     for f in _Unwind_Backtrace _Unwind_DeleteException _Unwind_FindEnclosingFunction \
       _Unwind_Find_FDE _Unwind_ForcedUnwind _Unwind_GetCFA _Unwind_GetDataRelBase \
@@ -125,7 +129,7 @@ RUN set -eu; \
       printf 'void %s(void) {}\n' "$f"; \
     done > /tmp/worker_unwind_shim.c; \
     "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android21-clang" \
-      -shared -fPIC -Wl,-soname,libc++_shared.so \
+      -shared -fPIC -Wl,-soname,libworker_unwind_shim.so \
       -o /tmp/worker_unwind_shim.so /tmp/worker_unwind_shim.c
 RUN sed -i 's/if(NOT APPLE_LIBCXX_HASH STREQUAL EXPECTED_LIBCXX)/if(FALSE)/' CMakeLists.txt \
     && sed -i 's#target_link_libraries(apple-music-worker PRIVATE worker_common dobby dl log)#target_link_libraries(apple-music-worker PRIVATE worker_common /tmp/worker_unwind_shim.so dobby dl log)#' CMakeLists.txt \
@@ -135,6 +139,9 @@ RUN sed -i 's/if(NOT APPLE_LIBCXX_HASH STREQUAL EXPECTED_LIBCXX)/if(FALSE)/' CMa
       -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release \
       -DAPPLE_LIBCXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so" \
     && cmake --build build/x86_64/android --target apple-music-worker -j2 \
+    && patchelf --remove-needed libworker_unwind_shim.so build/x86_64/android/apple-music-worker \
+    && patchelf --remove-needed libc++_shared.so build/x86_64/android/apple-music-worker \
+    && patchelf --add-needed libc++_shared.so build/x86_64/android/apple-music-worker \
     && readelf -d build/x86_64/android/apple-music-worker | grep -q 'NEEDED.*libc++_shared.so' \
     && ! readelf -sW build/x86_64/android/apple-music-worker | grep -q 'libunwind' \
     && ! readelf -sW build/x86_64/android/apple-music-worker | grep -Eq 'LOCAL[[:space:]]+.*_Unwind_Resume$' \

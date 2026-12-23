@@ -621,7 +621,7 @@ func TestAppleMusicCookieRefreshFallsBackToInPlaceBindMountedFile(t *testing.T) 
 		t.Fatalf("cookie file not refreshed in place: %q", written)
 	}
 	info, err := os.Stat(cookiePath)
-	if err != nil || info == nil || info.Mode().Perm() != 0o600 {
+	if err != nil || info == nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("cookie file mode check failed: err=%v", err)
 	}
 }

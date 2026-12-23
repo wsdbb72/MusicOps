@@ -418,7 +418,9 @@ func (a *App) transcodeEngineAudio(ctx context.Context, body []byte, source stri
 	}
 	output := input.Name() + ".flac"
 	defer os.Remove(output)
-	cmd := exec.CommandContext(ctx, ffmpeg, "-y", "-v", "error", "-nostdin", "-i", input.Name(), "-map", "0:a:0", "-fs", strconv.Itoa(stopAt), "-c:a", "flac", output)
+	// 有损源转码严禁升位深/封装成 24-bit FLAC（假 Hi-Res）：固定 16-bit S16，
+	// 保持原始采样率，不升采样；输出后再校验 STREAMINFO 位深上限。
+	cmd := exec.CommandContext(ctx, ffmpeg, "-y", "-v", "error", "-nostdin", "-i", input.Name(), "-map", "0:a:0", "-fs", strconv.Itoa(stopAt), "-c:a", "flac", "-sample_fmt", "s16", "-compression_level", "8", output)
 	prepareSolverCommand(cmd)
 	if err := cmd.Run(); err != nil {
 		return nil, err
@@ -430,7 +432,36 @@ func (a *App) transcodeEngineAudio(ctx context.Context, body []byte, source stri
 	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > audiorelease.MaxStagedAudioBytes {
 		return nil, errors.New("转 FLAC 输出超过暂存上限")
 	}
-	return os.ReadFile(output)
+	converted, err := os.ReadFile(output)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateLossySourceTranscodeFLAC(converted); err != nil {
+		return nil, err
+	}
+	return converted, nil
+}
+
+// maxLossySourceFLACBitsPerSample 是流媒体有损源（*-lossy）转封装 FLAC
+// 允许的最高位深。有损源本身不包含无损位深信息，禁止升位深或升采样包装成
+// 24-bit FLAC 假 Hi-Res；统一限制为 16-bit，并保留原始采样率与正文。
+const maxLossySourceFLACBitsPerSample = 16
+
+// validateLossySourceTranscodeFLAC 校验有损源转码输出的 FLAC 位深不超过
+// 16-bit，防止 ffmpeg 默认/配置变化产出 24-bit 假 Hi-Res。
+func validateLossySourceTranscodeFLAC(body []byte) error {
+	tags, err := flactags.ReadBytes(body)
+	if err != nil {
+		return fmt.Errorf("有损源转码输出 FLAC 无法解析：%w", err)
+	}
+	bits := tags.StreamInfo.BitsPerSample
+	if bits <= 0 {
+		return errors.New("有损源转码输出 FLAC 缺少有效位深")
+	}
+	if bits > maxLossySourceFLACBitsPerSample {
+		return fmt.Errorf("有损源转码禁止封装为 %d-bit FLAC（最多 %d-bit，禁止假 Hi-Res）", bits, maxLossySourceFLACBitsPerSample)
+	}
+	return nil
 }
 
 type streamSong struct {

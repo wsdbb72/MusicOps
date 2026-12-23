@@ -21,7 +21,7 @@ func TestTagWritebackAppendsLyricsAttribution(t *testing.T) {
 		t.Fatalf("apply status = %+v", run)
 	}
 	got := backend.tags("/library/song.flac")["LYRICS"]
-	if len(got) != 1 || !strings.HasSuffix(got[0], "[00:03.00]- Present by MusicOps -") {
+	if len(got) != 1 || !strings.HasSuffix(got[0], "[00:03.00]- Present by : MusicOps -") {
 		t.Fatalf("lyrics = %v", got)
 	}
 	// 再次写回同一歌词（已含署名）不得重复追加。
@@ -35,7 +35,7 @@ func TestTagWritebackAppendsLyricsAttribution(t *testing.T) {
 		t.Fatalf("second apply = %+v", run2)
 	}
 	again := backend.tags("/library/song.flac")["LYRICS"]
-	if len(again) != 1 || strings.Count(again[0], "- Present by MusicOps -") != 1 {
+	if len(again) != 1 || strings.Count(again[0], "- Present by : MusicOps -") != 1 {
 		t.Fatalf("attribution duplicated: %v", again)
 	}
 }

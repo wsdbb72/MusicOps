@@ -264,12 +264,12 @@ func TestVerifyProposalNormalizesTraditionalJapaneseAndFullwidthVersions(t *test
 	}
 }
 
-// MusicOps 给每份歌词末尾统一署名「- Present by MusicOps -」。署名不是刮削内容：
+// MusicOps 给每份歌词末尾统一署名「- Present by : MusicOps -」。署名不是刮削内容：
 // 校验时先剥掉再逐字比对，带署名的歌词提案仍然可以对照原始标签通过。
 func TestVerifyProposalAcceptsAttributedLyrics(t *testing.T) {
 	original := "[00:01.00]第一句\n[00:02.00]第二句"
-	attributed := "[00:01.00]第一句\n[00:02.00]第二句\n[00:03.00]- Present by MusicOps -"
-	plainAttributed := original + "\n- Present by MusicOps -"
+	attributed := "[00:01.00]第一句\n[00:02.00]第二句\n[00:03.00]- Present by : MusicOps -"
+	plainAttributed := original + "\n- Present by : MusicOps -"
 	for _, value := range []string{attributed, plainAttributed} {
 		result := VerifyProposal(Proposal{
 			Field: "lyrics", Value: value,
@@ -281,7 +281,7 @@ func TestVerifyProposalAcceptsAttributedLyrics(t *testing.T) {
 	}
 	// 真正被篡改的歌词内容仍然要拦下来。
 	tampered := VerifyProposal(Proposal{
-		Field: "lyrics", Value: original + "\n[00:03.00]编造的句子\n- Present by MusicOps -",
+		Field: "lyrics", Value: original + "\n[00:03.00]编造的句子\n- Present by : MusicOps -",
 		OriginalTags: map[string][]string{"LYRICS": {original}},
 	})
 	if tampered.OK || !tampered.NeedsReview {

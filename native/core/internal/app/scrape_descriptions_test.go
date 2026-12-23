@@ -74,13 +74,13 @@ func TestScrapeDescriptionTagsWritesChineseDescriptions(t *testing.T) {
 	if !strings.Contains(description, "录音室专辑") || !strings.Contains(description, "wikipedia") {
 		t.Fatalf("album description missing or unsourced: %q", out["DESCRIPTION"])
 	}
-	if !strings.HasSuffix(description, "\n- Present by MusicOps") {
+	if !strings.HasSuffix(description, "\n- Present by : MusicOps") {
 		t.Fatalf("album description missing attribution: %q", out["DESCRIPTION"])
 	}
 	if !strings.Contains(artist, "华语流行歌手") || !strings.Contains(artist, "wikipedia") {
 		t.Fatalf("artist description missing or unsourced: %q", out["ARTISTDESCRIPTION"])
 	}
-	if !strings.HasSuffix(artist, "\n- Present by MusicOps") {
+	if !strings.HasSuffix(artist, "\n- Present by : MusicOps") {
 		t.Fatalf("artist description missing attribution: %q", out["ARTISTDESCRIPTION"])
 	}
 
@@ -138,8 +138,8 @@ func TestDesiredTagsCarriesDetailedScrapeFields(t *testing.T) {
 		"BARCODE":           "4988001000001",
 		"ISRC":              "JPABCD1900001",
 		"MOOD":              "Calm",
-		"DESCRIPTION":       "专辑简介\n- Present by MusicOps",
-		"ARTISTDESCRIPTION": "歌手简介\n- Present by MusicOps",
+		"DESCRIPTION":       "专辑简介\n- Present by : MusicOps",
+		"ARTISTDESCRIPTION": "歌手简介\n- Present by : MusicOps",
 		"CREDITS":           "Some Artist; Guest",
 	}
 	for key, want := range checks {
@@ -174,7 +174,7 @@ func TestLyricsSidecarEndsWithAttribution(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := readLyricsSidecarText(t)
-	if !strings.HasSuffix(body, "[04:13.34]- Present by MusicOps -") {
+	if !strings.HasSuffix(body, "[04:13.34]- Present by : MusicOps -") {
 		t.Fatalf("timed sidecar missing attribution: %q", body)
 	}
 	// 幂等：再次写入同一份已带署名的歌词不得重复。
@@ -188,7 +188,7 @@ func TestLyricsSidecarEndsWithAttribution(t *testing.T) {
 	if err := writeLyricsSidecar(path, plain); err != nil {
 		t.Fatal(err)
 	}
-	if body := readLyricsSidecarText(t); !strings.HasSuffix(body, "\n- Present by MusicOps -") {
+	if body := readLyricsSidecarText(t); !strings.HasSuffix(body, "\n- Present by : MusicOps -") {
 		t.Fatalf("plain sidecar missing attribution: %q", body)
 	}
 }

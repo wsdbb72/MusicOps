@@ -8,7 +8,7 @@ import (
 
 // LyricsAttributionText is the signature every non-empty lyric document
 // MusicOps writes must end with.
-const LyricsAttributionText = "- Present by MusicOps -"
+const LyricsAttributionText = "- Present by : MusicOps -"
 
 // AttributionText is kept as an alias of the lyric signature for callers of
 // the previous single exported constant.
@@ -16,17 +16,18 @@ const AttributionText = LyricsAttributionText
 
 // TextAttributionText is the signature every non-empty album/artist
 // description MusicOps writes must end with.
-const TextAttributionText = "- Present by MusicOps"
+const TextAttributionText = "- Present by : MusicOps"
 
 // legacyAttributionRe matches current and earlier MusicOps signatures
 // ("来自:MusicOps"/"来自：MusicOps"/"Present by MusicOps"/
-// "- Present by MusicOps -"/"- Present by MusicOps"), case-insensitively, so
-// existing documents are normalized in place instead of duplicated.
-var legacyAttributionRe = regexp.MustCompile(`(?i)(?:来自[ \t]*[:：][ \t]*musicops|(?:-[ \t]*)?present[ \t]+by[ \t]+musicops(?:[ \t]*-)?)`)
+// "- Present by MusicOps -"/"- Present by MusicOps"/"Present by : MusicOps"
+// with colon variants), case-insensitively, so existing documents are
+// normalized in place instead of duplicated.
+var legacyAttributionRe = regexp.MustCompile(`(?i)(?:来自[ \t]*[:：][ \t]*musicops|(?:-[ \t]*)?present[ \t]+by[ \t]*(?::[ \t]*)?musicops(?:[ \t]*-)?)`)
 
 // legacyAttributionLineRe matches a line whose visible text is only an
 // attribution signature, ignoring surrounding whitespace.
-var legacyAttributionLineRe = regexp.MustCompile(`(?i)^(?:来自[ \t]*[:：][ \t]*musicops|(?:-[ \t]*)?present[ \t]+by[ \t]+musicops(?:[ \t]*-)?)$`)
+var legacyAttributionLineRe = regexp.MustCompile(`(?i)^(?:来自[ \t]*[:：][ \t]*musicops|(?:-[ \t]*)?present[ \t]+by[ \t]*(?::[ \t]*)?musicops(?:[ \t]*-)?)$`)
 
 // attributionBracketRe strips bracket groups so a line's visible text can be
 // checked for the attribution without confusing a timestamp or metadata
@@ -84,14 +85,24 @@ func AppendMusicOpsLyricsAttribution(lyrics string) string {
 // LyricsAttributionText while leaving lyric bodies (even those mentioning the
 // old signature mid-line) untouched.
 func normalizeLegacyLyricAttribution(lyrics string) string {
-	lines := strings.Split(lyrics, "\n")
+	return normalizeLegacyAttributionLines(lyrics, LyricsAttributionText)
+}
+
+// normalizeLegacyTextAttribution rewrites legacy attribution lines to
+// TextAttributionText while leaving description bodies untouched.
+func normalizeLegacyTextAttribution(text string) string {
+	return normalizeLegacyAttributionLines(text, TextAttributionText)
+}
+
+func normalizeLegacyAttributionLines(document, target string) string {
+	lines := strings.Split(document, "\n")
 	changed := false
 	for i, raw := range lines {
 		content := strings.TrimSpace(attributionBracketRe.ReplaceAllString(raw, " "))
 		if content == "" || !legacyAttributionLineRe.MatchString(content) {
 			continue
 		}
-		rewritten := legacyAttributionRe.ReplaceAllString(raw, LyricsAttributionText)
+		rewritten := legacyAttributionRe.ReplaceAllString(raw, target)
 		if rewritten == raw {
 			continue
 		}
@@ -99,7 +110,7 @@ func normalizeLegacyLyricAttribution(lyrics string) string {
 		changed = true
 	}
 	if !changed {
-		return lyrics
+		return document
 	}
 	return strings.Join(lines, "\n")
 }
@@ -112,7 +123,7 @@ func AppendMusicOpsTextAttribution(text string) string {
 	if strings.TrimSpace(text) == "" {
 		return text
 	}
-	normalized := legacyAttributionRe.ReplaceAllString(text, TextAttributionText)
+	normalized := normalizeLegacyTextAttribution(text)
 	trimmed := strings.TrimRight(normalized, " \t\v\f\r\n")
 	if strings.HasSuffix(trimmed, TextAttributionText) {
 		return trimmed
@@ -155,8 +166,11 @@ func TrimAttribution(lyrics string) string {
 // never duplicated.
 func ContainsAttribution(lyrics string) bool {
 	for _, raw := range strings.Split(lyrics, "\n") {
-		content := attributionBracketRe.ReplaceAllString(raw, " ")
-		if strings.Contains(content, LyricsAttributionText) || strings.Contains(content, TextAttributionText) || legacyAttributionRe.MatchString(content) {
+		content := strings.TrimSpace(attributionBracketRe.ReplaceAllString(raw, " "))
+		if content == "" {
+			continue
+		}
+		if content == LyricsAttributionText || content == TextAttributionText || legacyAttributionLineRe.MatchString(content) {
 			return true
 		}
 	}

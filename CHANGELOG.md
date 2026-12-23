@@ -1,6 +1,6 @@
 MusicOps 1.1.16
 
-- **修复 /am_auth 在 wrapper 已登录时中断**：wrapper-v2 返回已登录时不再直接报错；统一登录优先通过 `GET /session/credentials` 导出 `music_user_token` 生成 `media-user-token` Cookie 并原子写入 Vault 与 `0600` Cookie 文件；若现有会话无法导出或校验失败，自动 `POST /session/close` 后用 Vault 加密凭据重新发起 2FA，一次 6 位验证码同时刷新 wrapper/ALAC 与 Cookie。登录/验证响应如实返回 `wrapper_logged_in`、`alac_ready`、`cookie_valid`、`saved_credentials_configured`、`cookie_synced`，不输出账号密码、验证码、Cookie 或 Token。
+- **修复 /am_auth 在 wrapper 已登录时中断**：wrapper-v2 返回已登录时不再直接报错；统一登录优先通过 `GET /session/credentials` 导出 `music_user_token` 生成 `media-user-token` Cookie 并原子写入 Vault 与 `0600` Cookie 文件；若现有会话无法导出或校验失败，自动 `POST /session/close` 后用 Vault 加密凭据重新发起 2FA，一次 6 位验证码同时刷新 wrapper/ALAC 与 Cookie；Cookie 文件优先原子替换，遇到容器单文件绑定挂载或只读父目录时自动回退为校验后原地写入，保证 `cookies.txt` 真实更新。登录/验证响应如实返回 `wrapper_logged_in`、`alac_ready`、`cookie_valid`、`saved_credentials_configured`、`cookie_synced`，不输出账号密码、验证码、Cookie 或 Token。
 - **署名升级为 Presented by**：歌词末尾统一为 `- Presented by : MusicOps -`，专辑简介与歌手简介末尾统一为 `- Presented by : MusicOps`；幂等替换旧变体 `- Present by : MusicOps -`、`- Present by : MusicOps`、`Present by MusicOps`、`- Present by MusicOps`、`来自:MusicOps`、`来自：MusicOps` 等，词边界匹配避免重复叠加。
 - **纯音乐/器乐固定两行歌词**：纯音乐、器乐、Instrumental、伴奏等曲目固定写入 `纯音乐,敬请欣赏` 与 `- Presented by : MusicOps -` 两行；原本无歌词或仅有 `纯音乐` / `Instrumental` 等占位歌词时统一迁移为这两行，不保留其他占位内容。
 - **回归与验证**：新增 wrapper 已登录复用现有会话导出 Cookie、以及关闭旧会话后一次 2FA 刷新 wrapper 与 Cookie 的回归测试；署名幂等与旧变体迁移测试、`go test ./...` 与 `go vet ./...` 通过；版本升至 `1.1.16`。

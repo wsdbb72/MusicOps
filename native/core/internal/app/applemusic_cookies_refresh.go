@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -262,6 +263,57 @@ func parseAppleMusicRefreshCookies(content, format string) (parsed []cookies.Coo
 	return parsed, netscape, nil
 }
 
+// atomicReplaceCookieFile is a test seam for the atomic cookie file writer.
+var atomicReplaceCookieFile = replaceFileAtomically
+
+// writeAppleMusicCookieFile persists the gamdl Netscape cookie file. Atomic
+// replace is preferred, but container deployments often mount one cookie file
+// (/opt/musicops/secrets/apple_music_cookies.txt) from a root-owned parent
+// directory. In that layout temp creation beside the target is denied and
+// rename over the bind mount returns EBUSY, while the mounted file itself is
+// writable by the container user. Fall back to an in-place overwrite of that
+// verified regular file so a fresh wrapper login really refreshes cookies.txt.
+func writeAppleMusicCookieFile(path string, data, previous []byte, fileExisted bool, previousMode os.FileMode) error {
+	atomicErr := atomicReplaceCookieFile(path, data, 0o600)
+	if atomicErr == nil {
+		return nil
+	}
+	if !fileExisted {
+		return atomicErr
+	}
+	info, statErr := os.Lstat(path)
+	if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return atomicErr
+	}
+	if err := overwriteRegularFileInPlace(path, data, info.Mode().Perm()); err != nil {
+		_ = overwriteRegularFileInPlace(path, previous, previousMode)
+		return fmt.Errorf("%v; in-place write failed: %w", atomicErr, err)
+	}
+	return nil
+}
+
+func overwriteRegularFileInPlace(path string, data []byte, mode os.FileMode) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if written, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return err
+	} else if written != len(data) {
+		_ = file.Close()
+		return fmt.Errorf("short write: %d of %d bytes", written, len(data))
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if mode != 0 {
+		_ = file.Chmod(mode)
+	}
+	return file.Close()
+}
+
 // applyAppleMusicCookieContent validates and atomically persists a media
 // cookie into both the Vault and the configured gamdl cookies.txt path, with
 // file and Vault rollback on failure. It is shared by manual refresh and the
@@ -308,7 +360,7 @@ func (a *App) applyAppleMusicCookieContent(ctx context.Context, content, format 
 		if info, dirErr := os.Lstat(parent); dirErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return false, "", "Cookie 目录不可用", "COOKIE_STORE_FAILED", http.StatusServiceUnavailable
 		}
-		if err := replaceFileAtomically(cookiePath, []byte(netscape), 0o600); err != nil {
+		if err := writeAppleMusicCookieFile(cookiePath, []byte(netscape), previousFile, fileExisted, previousFileMode); err != nil {
 			return false, "", "Cookie 文件写入失败", "COOKIE_STORE_FAILED", http.StatusServiceUnavailable
 		}
 		fileWritten = true
@@ -323,7 +375,7 @@ func (a *App) applyAppleMusicCookieContent(ctx context.Context, content, format 
 			if mode == 0 {
 				mode = 0o600
 			}
-			_ = replaceFileAtomically(cookiePath, previousFile, mode)
+			_ = writeAppleMusicCookieFile(cookiePath, previousFile, previousFile, true, mode)
 		} else {
 			_ = os.Remove(cookiePath)
 		}

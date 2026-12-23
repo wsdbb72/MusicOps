@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -571,5 +572,56 @@ func TestBuiltinWrapperListenMustBeLoopback(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("child env missing %q", want)
 		}
+	}
+}
+
+func TestAppleMusicCookieRefreshFallsBackToInPlaceBindMountedFile(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	dir := t.TempDir()
+	cookiePath := filepath.Join(dir, "cookies.txt")
+	if err := os.WriteFile(cookiePath, []byte("old-cookie-file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MUSICOPS_GAMDL_COOKIES_PATH", cookiePath)
+	t.Setenv("MUSICOPS_APPLE_DEVELOPER_TOKEN", "test-developer-token")
+	amp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/me/account" || r.Header.Get("Media-User-Token") != "fresh-refresh-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":{"attributes":{"storefront":"tr","subscription":{"active":true}}}}`)
+	}))
+	defer amp.Close()
+	application.appleMusicBases = map[string]string{"amp": amp.URL, "web": amp.URL}
+
+	previousWrite := atomicReplaceCookieFile
+	atomicReplaceCookieFile = func(string, []byte, os.FileMode) error {
+		return errors.New("simulated read-only parent / bind mount EBUSY")
+	}
+	t.Cleanup(func() { atomicReplaceCookieFile = previousWrite })
+
+	export := `[{"name":"media-user-token","value":"fresh-refresh-token","domain":"music.apple.com","path":"/","secure":true,"httpOnly":true,"expirationDate":2000000000}]`
+	recorder := appJSONPost(t, application, "/api/applemusic/cookies/refresh", map[string]any{
+		"content": export, "format": "auto",
+	})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("refresh status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	body := decodeBody(t, recorder)
+	if body["valid"] != true {
+		t.Fatalf("refresh body=%v", body)
+	}
+	written, err := os.ReadFile(cookiePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(written), "media-user-token\tfresh-refresh-token") {
+		t.Fatalf("cookie file not refreshed in place: %q", written)
+	}
+	info, err := os.Stat(cookiePath)
+	if err != nil || info == nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("cookie file mode check failed: err=%v", err)
 	}
 }

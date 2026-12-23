@@ -103,28 +103,55 @@ func ParseDate(raw string) (time.Time, error) {
 	if len(raw) != 10 {
 		return time.Time{}, fmt.Errorf("invalid date")
 	}
+	for i := 0; i < 10; i++ {
+		c := raw[i]
+		if i == 4 || i == 7 {
+			if c != '-' {
+				return time.Time{}, fmt.Errorf("invalid date")
+			}
+			continue
+		}
+		if c < '0' || c > '9' {
+			return time.Time{}, fmt.Errorf("invalid date")
+		}
+	}
 	return time.ParseInLocation("2006-01-02", raw, time.UTC)
 }
 
 func ValidateRange(from, to string, required bool) (time.Time, time.Time, error) {
 	from = strings.TrimSpace(from)
 	to = strings.TrimSpace(to)
-	if from == "" && to == "" && !required {
+	if from == "" && to == "" {
+		if required {
+			return time.Time{}, time.Time{}, fmt.Errorf("invalid from")
+		}
 		return time.Time{}, time.Time{}, nil
 	}
-	a, err := ParseDate(from)
-	if err != nil {
-		return time.Time{}, time.Time{}, fmt.Errorf("invalid from")
+	if required && (from == "" || to == "") {
+		return time.Time{}, time.Time{}, fmt.Errorf("invalid date")
 	}
-	b, err := ParseDate(to)
-	if err != nil {
-		return time.Time{}, time.Time{}, fmt.Errorf("invalid to")
+	var a, b time.Time
+	if from != "" {
+		var err error
+		a, err = ParseDate(from)
+		if err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("invalid from")
+		}
 	}
-	if b.Before(a) {
-		return time.Time{}, time.Time{}, fmt.Errorf("from must not be after to")
+	if to != "" {
+		var err error
+		b, err = ParseDate(to)
+		if err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("invalid to")
+		}
 	}
-	if int(b.Sub(a).Hours()/24)+1 > MaxRangeDays {
-		return time.Time{}, time.Time{}, fmt.Errorf("range exceeds %d days", MaxRangeDays)
+	if !a.IsZero() && !b.IsZero() {
+		if b.Before(a) {
+			return time.Time{}, time.Time{}, fmt.Errorf("from must not be after to")
+		}
+		if int(b.Sub(a).Hours()/24)+1 > MaxRangeDays {
+			return time.Time{}, time.Time{}, fmt.Errorf("range exceeds %d days", MaxRangeDays)
+		}
 	}
 	return a, b, nil
 }

@@ -147,6 +147,9 @@ func (s *TokenStore) Issue(userID, username, displayName string, rotate bool, pr
 	if profile.Timezone == "" {
 		profile.Timezone = "Asia/Shanghai"
 	}
+	if profile.Sources == nil {
+		profile.Sources = []string{}
+	}
 	var entropy [TokenEntropy]byte
 	if _, err := rand.Read(entropy[:]); err != nil {
 		return "", err
@@ -164,7 +167,7 @@ func (s *TokenStore) Issue(userID, username, displayName string, rotate bool, pr
 		Username:     strings.TrimSpace(username),
 		DisplayName:  strings.TrimSpace(displayName),
 		Timezone:     profile.Timezone,
-		Sources:      append([]string(nil), profile.Sources...),
+		Sources:      append([]string{}, profile.Sources...),
 		FirstDate:    profile.FirstDate,
 		LastPlayedAt: profile.LastPlayedAt,
 		TokenHash:    HashToken(token),
@@ -249,7 +252,7 @@ func (s *TokenStore) Authenticate(raw string) (Profile, string, bool) {
 			Username:     rec.Username,
 			DisplayName:  rec.DisplayName,
 			Timezone:     rec.Timezone,
-			Sources:      append([]string(nil), rec.Sources...),
+			Sources:      append([]string{}, rec.Sources...),
 			FirstDate:    rec.FirstDate,
 			LastPlayedAt: rec.LastPlayedAt,
 		}, rec.UserID, true

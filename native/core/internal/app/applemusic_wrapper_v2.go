@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/applemusicwrapper"
+	"github.com/wsdbb72/MusicOps/native/core/internal/gamdl"
 )
 
 const (
@@ -97,11 +98,30 @@ func appleMusicWrapperV2Request(ctx context.Context, base, method, path string, 
 // wrapper (/healthz, /v1/login/*) from upstream wrapper-v2 (/health,
 // /info, /session, /session/login, /session/challenge).
 func detectAppleMusicWrapperProtocol(ctx context.Context, base string) (string, error) {
+	if gamdl.CachedWrapperProtocol(base) == gamdl.WrapperProtocolV2 {
+		healthStatus, healthBody, err := appleMusicWrapperV2Request(ctx, base, http.MethodGet, "/health", nil, 4*time.Second)
+		if err != nil {
+			return "", errors.New("Apple Music wrapper 请求失败")
+		}
+		if healthStatus == http.StatusOK {
+			var health struct {
+				Status string `json:"status"`
+			}
+			if err := json.Unmarshal(healthBody, &health); err == nil && health.Status == "ok" {
+				return appleMusicWrapperProtocolV2, nil
+			}
+		}
+		if healthStatus != http.StatusNotFound && healthStatus != http.StatusMethodNotAllowed && healthStatus != http.StatusBadRequest {
+			return "", fmt.Errorf("Apple Music wrapper 响应异常（HTTP %d）", healthStatus)
+		}
+		gamdl.SetCachedWrapperProtocol(base, "")
+	}
 	status, _, err := appleMusicWrapperV2Request(ctx, base, http.MethodGet, "/healthz", nil, 4*time.Second)
 	if err != nil {
 		return "", errors.New("Apple Music wrapper 请求失败")
 	}
 	if status == http.StatusOK {
+		gamdl.SetCachedWrapperProtocol(base, gamdl.WrapperProtocolBuiltin)
 		return appleMusicWrapperProtocolBuiltin, nil
 	}
 	if status != http.StatusNotFound && status != http.StatusMethodNotAllowed && status != http.StatusBadRequest {
@@ -120,6 +140,7 @@ func detectAppleMusicWrapperProtocol(ctx context.Context, base string) (string, 
 	if err := json.Unmarshal(healthBody, &health); err != nil || health.Status != "ok" {
 		return "", errors.New("Apple Music wrapper 响应异常")
 	}
+	gamdl.SetCachedWrapperProtocol(base, gamdl.WrapperProtocolV2)
 	return appleMusicWrapperProtocolV2, nil
 }
 

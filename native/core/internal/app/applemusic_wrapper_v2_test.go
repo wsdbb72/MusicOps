@@ -128,6 +128,54 @@ func TestAppleMusicWrapperV2TransientBusyDoesNotAlert(t *testing.T) {
 	if len(doc.Events) != 0 {
 		t.Fatalf("transient worker_busy emitted health events: %+v", doc.Events)
 	}
+
+	// Simulate sustained worker_busy exceeding the 10-minute grace window:
+	// must escalate to a health alert so a deadlocked worker is never masked forever.
+	application.wrapperBusyMu.Lock()
+	application.wrapperBusySince = application.now().Add(-11 * time.Minute)
+	application.wrapperBusyMu.Unlock()
+	_ = decodeBody(t, getAuth(t, application, "/api/applemusic/wrapper/status"))
+	doc, err = application.appleMusicHealthSnapshot()
+	if err != nil {
+		t.Fatalf("health snapshot after sustained busy: %v", err)
+	}
+	if len(doc.Events) == 0 {
+		t.Fatalf("sustained worker_busy (>10m) failed to escalate health alert")
+	}
+}
+
+func TestAppleMusicWrapperV2CachesProtocolAndAvoidsHealthzSpam(t *testing.T) {
+	vaultKey(t)
+	application := newApp(t)
+	var healthzHits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/healthz":
+			healthzHits++
+			http.NotFound(w, r)
+		case "/health":
+			_, _ = io.WriteString(w, `{"status":"ok","version":"1.0.1"}`)
+		case "/info":
+			_, _ = io.WriteString(w, `{"version":"1.0.1","protocol_version":1,"profile":"apple-music-1109-x86_64","architecture":"x86_64","decryption":"client_side","context_supported":true}`)
+		case "/session":
+			_, _ = io.WriteString(w, `{"state":"authenticated","storefront":"143441"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("MUSICOPS_GAMDL_WRAPPER_URL", server.URL)
+
+	for i := 0; i < 4; i++ {
+		status := decodeBody(t, getAuth(t, application, "/api/applemusic/wrapper/status"))
+		if status["healthy"] != true || status["logged_in"] != true {
+			t.Fatalf("probe %d status=%v", i, status)
+		}
+	}
+	if healthzHits != 1 {
+		t.Fatalf("expected exactly 1 /healthz discovery hit for wrapper-v2, got %d", healthzHits)
+	}
 }
 
 func TestAppleMusicWrapperV2StatusAndTwoFactorLogin(t *testing.T) {

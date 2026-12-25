@@ -446,7 +446,7 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 	if err := a.cancelled(ctx, execution); err != nil {
 		return scheduler.Outcome{}, err
 	}
-	neteaseSource := !qobuzHit && isNeteasePlaylistFallback(job.BatchID, plan) && report.SelectedSite == ""
+	neteaseSource := !qobuzHit && !gamdlHit && isNeteasePlaylistFallback(job.BatchID, plan) && report.SelectedSite == ""
 	if neteaseSource {
 		// The model has already reviewed any eligible real tracker hits in
 		// observe. An unresolved comparison uses the source catalogue rather

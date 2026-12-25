@@ -1,3 +1,10 @@
+MusicOps 1.1.17
+
+- **修复 wrapper-v2 瞬时 worker 回收误报登录过期与持续繁忙告警**：`/session` 遇 `503 worker_busy` 或瞬时超时时指数退避重试 3 次，短暂回收归类为瞬态 `APPLEMUSIC_WRAPPER_WORKER_BUSY` 且 10 分钟宽限期内不误报「登录过期」；若持续繁忙超过 10 分钟则自动升级告警，避免掩盖真实 worker 卡死。
+- **消除 wrapper-v2 `/healthz` 404 日志刷屏**：为 `ProbeWrapper` 与 `detectAppleMusicWrapperProtocol` 增加线程安全的协议缓存，探测确认为 `wrapper-v2` 后直接走 `/health`、`/info`、`/session`，遇 404/405/400 时自动清除缓存回退，彻底消除每分钟重复 `/healthz` 404 WARN 日志。
+- **修复 Apple Music 优先命中后误触发网易云回退**：`execute.go` 判定 `neteaseSource` 时补齐 `&& !gamdlHit` 守卫，防止 Apple Music ALAC 优先命中后被 `markNeteaseSourceFallback` 覆盖。
+- **许可证与回归验证**：合并 `main` 的 `MIT-NC` 许可证（含禁止 Anthropic 读取/抓取声明）与 `robots.txt`；新增协议缓存、持续繁忙升级告警回归测试，全量 `go vet ./...` 与竞态单测通过；版本升至 `1.1.17`。
+
 MusicOps 1.1.16
 
 - **修复 /am_auth 在 wrapper 已登录时中断**：wrapper-v2 返回已登录时不再直接报错；统一登录优先通过 `GET /session/credentials` 导出 `music_user_token` 生成 `media-user-token` Cookie 并原子写入 Vault 与 `0600` Cookie 文件；若现有会话无法导出或校验失败，自动 `POST /session/close` 后用 Vault 加密凭据重新发起 2FA，一次 6 位验证码同时刷新 wrapper/ALAC 与 Cookie；Cookie 文件优先原子替换，遇到容器单文件绑定挂载或只读父目录时自动回退为校验后原地写入，保证 `cookies.txt` 真实更新。登录/验证响应如实返回 `wrapper_logged_in`、`alac_ready`、`cookie_valid`、`saved_credentials_configured`、`cookie_synced`，不输出账号密码、验证码、Cookie 或 Token。

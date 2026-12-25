@@ -118,6 +118,8 @@ type App struct {
 	lifeCancel                   context.CancelFunc
 	lifeClosed                   bool
 	libraryFilesMu               sync.Mutex
+	wrapperBusyMu                sync.Mutex
+	wrapperBusySince             time.Time
 	libraryFilesRoot             string
 	libraryFilesAt               time.Time
 	libraryFilesCache            []string

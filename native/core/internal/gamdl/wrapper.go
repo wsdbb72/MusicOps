@@ -10,8 +10,39 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
+
+var wrapperProtocolCache sync.Map // map[string]string (normalized baseURL -> protocol)
+
+// CachedWrapperProtocol returns the last detected wrapper protocol for baseURL,
+// or empty string if unknown.
+func CachedWrapperProtocol(baseURL string) string {
+	key := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if key == "" {
+		return ""
+	}
+	if v, ok := wrapperProtocolCache.Load(key); ok {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+// SetCachedWrapperProtocol records or clears the detected wrapper protocol for baseURL.
+func SetCachedWrapperProtocol(baseURL, protocol string) {
+	key := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if key == "" {
+		return
+	}
+	if strings.TrimSpace(protocol) == "" {
+		wrapperProtocolCache.Delete(key)
+		return
+	}
+	wrapperProtocolCache.Store(key, protocol)
+}
 
 const (
 	WrapperProtocolBuiltin = "builtin"
@@ -123,6 +154,19 @@ func ProbeWrapper(ctx context.Context, baseURL string, client *http.Client) (Wra
 	if client == nil {
 		client = &http.Client{Timeout: 3 * time.Second}
 	}
+	if CachedWrapperProtocol(baseURL) == WrapperProtocolV2 {
+		statusV2, errV2 := probeWrapperV2(ctx, client, baseURL)
+		if errV2 != nil {
+			var httpErr *wrapperHTTPError
+			if errors.As(errV2, &httpErr) && (httpErr.Status == http.StatusNotFound || httpErr.Status == http.StatusMethodNotAllowed || httpErr.Status == http.StatusBadRequest) {
+				SetCachedWrapperProtocol(baseURL, "")
+			} else {
+				return statusV2, errV2
+			}
+		} else {
+			return statusV2, nil
+		}
+	}
 	status := WrapperStatus{Configured: true, Protocol: WrapperProtocolBuiltin}
 	var health struct {
 		OK                bool   `json:"ok"`
@@ -139,11 +183,18 @@ func ProbeWrapper(ctx context.Context, baseURL string, client *http.Client) (Wra
 	if err := wrapperGetJSON(ctx, client, baseURL+"/healthz", &health); err != nil {
 		var httpErr *wrapperHTTPError
 		if errors.As(err, &httpErr) && (httpErr.Status == http.StatusNotFound || httpErr.Status == http.StatusMethodNotAllowed || httpErr.Status == http.StatusBadRequest) {
-			return probeWrapperV2(ctx, client, baseURL)
+			statusV2, errV2 := probeWrapperV2(ctx, client, baseURL)
+			if errV2 == nil && statusV2.Healthy {
+				SetCachedWrapperProtocol(baseURL, WrapperProtocolV2)
+			}
+			return statusV2, errV2
 		}
 		status.Code = "APPLEMUSIC_WRAPPER_UNAVAILABLE"
 		status.Message = "wrapper 健康检查失败：" + firstLine(err.Error())
 		return status, err
+	}
+	if health.OK {
+		SetCachedWrapperProtocol(baseURL, WrapperProtocolBuiltin)
 	}
 	if !health.OK {
 		status.Code = "APPLEMUSIC_WRAPPER_UNAVAILABLE"

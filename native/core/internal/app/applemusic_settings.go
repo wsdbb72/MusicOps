@@ -150,6 +150,24 @@ func (a *App) appleMusicWrapperProbe(ctx context.Context) (gamdl.WrapperStatus, 
 	return status, err
 }
 
+const appleMusicWrapperBusyGrace = 10 * time.Minute
+
+func (a *App) resetAppleMusicWrapperBusy() {
+	a.wrapperBusyMu.Lock()
+	a.wrapperBusySince = time.Time{}
+	a.wrapperBusyMu.Unlock()
+}
+
+func (a *App) appleMusicWrapperBusyExceeded(now time.Time) bool {
+	a.wrapperBusyMu.Lock()
+	defer a.wrapperBusyMu.Unlock()
+	if a.wrapperBusySince.IsZero() {
+		a.wrapperBusySince = now
+		return false
+	}
+	return now.Sub(a.wrapperBusySince) >= appleMusicWrapperBusyGrace
+}
+
 // observeAppleMusicWrapper probes the wrapper and advances its persisted
 // alert state. Unconfigured wrappers never alert; a configured wrapper that
 // is unreachable or whose account login fails emits a cooled-down event.
@@ -161,18 +179,26 @@ func (a *App) observeAppleMusicWrapper(ctx context.Context) gamdl.WrapperStatus 
 	if status.Healthy && status.APKMissing {
 		// Missing APK degrades gracefully to direct gamdl/AAC without
 		// emitting repeated wrapper alerts.
+		a.resetAppleMusicWrapperBusy()
 		return status
 	}
 	ready := status.Healthy && status.ALACReady && (!status.AccountConfigured || status.LoggedIn)
 	if ready {
+		a.resetAppleMusicWrapperBusy()
 		a.recordAppleMusicWrapperValid()
 		return status
 	}
 	if status.Code == gamdl.CodeWrapperWorkerBusy {
-		// A brief native worker recycle is transient: keep the previous health
-		// state and never emit a "session expired / please re-login" alert.
+		// A brief native worker recycle is transient: stay silent within the
+		// grace window, but escalate if wrapper stays continuously busy long
+		// enough to indicate a stuck worker.
+		if !a.appleMusicWrapperBusyExceeded(a.now()) {
+			return status
+		}
+		a.recordAppleMusicWrapperInvalid(gamdl.CodeWrapperWorkerBusy, "wrapper 持续繁忙超过 10 分钟，请检查原生 worker 状态")
 		return status
 	}
+	a.resetAppleMusicWrapperBusy()
 	code := status.Code
 	reason := status.Message
 	switch {

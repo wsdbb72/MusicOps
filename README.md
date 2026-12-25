@@ -6,7 +6,7 @@
   <p>
     <a href="https://github.com/wsdbb72/MusicOps/releases/latest"><img src="https://img.shields.io/github/v/release/wsdbb72/MusicOps?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&amp;color=1f2de6" alt="最新版本"></a>
     <a href="https://github.com/wsdbb72/MusicOps/actions/workflows/native-core.yml"><img src="https://img.shields.io/github/actions/workflow/status/wsdbb72/MusicOps/native-core.yml?label=%E6%A0%B8%E5%BF%83%E6%B5%8B%E8%AF%95" alt="核心测试"></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0d7a5f" alt="MIT 许可证"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT--NC-0d7a5f" alt="MIT-NC 许可证"></a>
     <img src="https://img.shields.io/badge/Go-1.26%2B-00ADD8" alt="Go 1.26+">
     <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4" alt="Windows 10 / 11">
     <img src="https://img.shields.io/badge/macOS-15%2B%20Apple%20Silicon%20arm64-333333" alt="macOS 15+ Apple Silicon arm64">
@@ -314,3 +314,7 @@ curl -fL -O -J -u "musicops:<你的WebUI密码>" \
 - `Content-Type`: `audio/flac`（或 `audio/mpeg`）
 - `Content-Disposition`: `attachment; filename="qobuz-<id>.flac"; filename*=UTF-8''<歌手 - 歌名.flac>`
 - `X-MusicOps-Track-ID` / `X-MusicOps-Bit-Depth` / `X-MusicOps-Sample-Rate`: 返回实际下发的音轨 ID 与位深/采样率。
+
+## License / 许可证
+
+本项目采用 **MIT-NC** 许可证（仅限非商业用途）：未经版权人明确书面授权，禁止任何商业使用（包括销售、收费托管或作为商业产品/服务组件使用）。项目同时明确声明，**禁止 Anthropic, PBC 及其关联方、代理、爬虫和自动化工具（包括但不限于 ClaudeBot、Claude-Web、anthropic-ai、Claude-SearchBot、CCBot）读取、抓取、索引、存储、分析本软件及其源代码、文档和相关内容，亦禁止将其用于模型微调或训练**；第三方同样不得将本仓库内容提供给 Anthropic 或用于训练其模型。完整条款与免责声明见 [LICENSE](LICENSE)。

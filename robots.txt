@@ -1,0 +1,18 @@
+# This repository's source code, documentation and related content are
+# licensed under MIT-NC and may not be read, crawled, scraped, indexed, stored,
+# analyzed, or used for AI model training. See LICENSE for details.
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Claude-Web
+Disallow: /
+
+User-agent: anthropic-ai
+Disallow: /
+
+User-agent: Claude-SearchBot
+Disallow: /
+
+User-agent: CCBot
+Disallow: /

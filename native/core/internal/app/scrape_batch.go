@@ -395,6 +395,8 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 			"artist": group.artist, "album": group.album, "confirmed": true,
 			"release_id": view.ReleaseID, "genres": view.Genres,
 		}
+		// 同一张专辑只拉取一次专辑/歌手简介，避免逐曲重复请求百科与 AI 翻译。
+		groupDescriptions := a.scrapeDescriptionTags(r.Context(), group.artist, group.album, view.ArtistIDs)
 		for i, entry := range group.entries {
 			result := results[entry.apiPath]
 			if i >= len(lookup.Results) || !lookup.Results[i].IdentityConfirmed {
@@ -408,7 +410,7 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 			}
 			desired := desiredTags(view, track)
 			// 尽力而为地补齐专辑/歌手简介：已有的字段照常走“保留/覆盖”决策。
-			for key, values := range a.scrapeDescriptionTags(r.Context(), group.artist, group.album, view.ArtistIDs) {
+			for key, values := range groupDescriptions {
 				if _, exists := desired[key]; !exists {
 					desired[key] = values
 				}

@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
@@ -1561,39 +1562,68 @@ func (a *App) fetchArtworkContext(ctx context.Context, lyricsBase, coverBase, ar
 		return "", nil, err
 	}
 	query := url.Values{"artist": {artist}, "title": {title}, "album": {album}}
-	var lyrics string
+	var (
+		lyrics    string
+		lyricsErr error
+		cover     []byte
+		coverErr  error
+	)
 	instrumental := lrc.IsInstrumentalTitle(title)
 	if instrumental {
 		lyrics = lrc.InstrumentalLyricsText
-	} else if lyricsTarget.configured() {
-		body, found, err := artworkGET(ctx, lyricsTarget, query)
-		if err != nil {
-			return "", nil, err
-		}
-		if found {
-			lyrics = parseLyricsBody(body)
-		}
 	}
-	var cover []byte
+	// 歌词与封面请求彼此独立，并发执行以减少 RTT；且主歌词服务偶发失败时不阻断
+	// 封面抓取与 LRCLIB 兜底，仅当最终两者均无结果时返回原始服务错误。
+	var wg sync.WaitGroup
+	if !instrumental && lyricsTarget.configured() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			body, found, reqErr := artworkGET(ctx, lyricsTarget, query)
+			if reqErr != nil {
+				lyricsErr = reqErr
+				return
+			}
+			if found {
+				lyrics = parseLyricsBody(body)
+			}
+		}()
+	}
 	if coverTarget.configured() {
-		body, found, err := artworkGET(ctx, coverTarget, query)
-		if err != nil {
-			return "", nil, err
-		}
-		// A missing cover is often represented by an HTML or text placeholder.
-		// Keep the valid lyrics, omit the unusable cover, and reserve service
-		// errors for actual HTTP/network failures so one absent image cannot
-		// flood the whole-library maintenance report.
-		if found && imageBytes(body) {
-			cover = body
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			body, found, reqErr := artworkGET(ctx, coverTarget, query)
+			if reqErr != nil {
+				coverErr = reqErr
+				return
+			}
+			// A missing cover is often represented by an HTML or text placeholder.
+			// Keep the valid lyrics, omit the unusable cover, and reserve service
+			// errors for actual HTTP/network failures so one absent image cannot
+			// flood the whole-library maintenance report.
+			if found && imageBytes(body) {
+				cover = body
+			}
+		}()
 	}
+	wg.Wait()
 	// 当配置的封面服务未找到结果且非本机回环 mock 测试环境时，回退至苹果/Deezer 公开目录封面。
-	if len(cover) == 0 && coverTarget.configured() && strings.TrimSpace(coverBase) == "" && !loopbackURL(coverTarget.URL) {
+	if len(cover) == 0 && coverErr == nil && coverTarget.configured() && strings.TrimSpace(coverBase) == "" && !loopbackURL(coverTarget.URL) {
 		cover = a.fallbackExternalCoverBytes(ctx, artist, title)
 	}
 	if !instrumental {
-		lyrics = a.cleanFetchedLyrics(ctx, artist, album, title, lyrics)
+		// 仅在歌词主服务没有把上下文取消、且允许回退时尝试 LRCLIB 补全。
+		if ctx.Err() == nil && (lyricsErr == nil || !loopbackURL(lyricsTarget.URL)) {
+			lyrics = a.cleanFetchedLyrics(ctx, artist, album, title, lyrics)
+		}
+	}
+	// 若主歌词服务或封面服务报错且对应兜底未产出任何可用结果，保留原有错误语义以便上层感知服务异常。
+	if lyricsErr != nil && strings.TrimSpace(lyrics) == "" && len(cover) == 0 {
+		return "", nil, lyricsErr
+	}
+	if coverErr != nil && len(cover) == 0 && strings.TrimSpace(lyrics) == "" {
+		return "", nil, coverErr
 	}
 	// 纯音乐/器乐固定写入两行；旧占位也在这里统一迁移，跳过无谓的 AI 翻译。
 	normalized := lrc.NormalizeLyricsForTrack(lyrics, title)

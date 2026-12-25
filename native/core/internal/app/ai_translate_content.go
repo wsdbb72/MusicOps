@@ -7,6 +7,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 )
 
 var (
@@ -80,12 +82,15 @@ func lyricsAlreadyBilingual(text string) bool {
 			continue
 		}
 		if m := lyricTimestampLine.FindStringSubmatch(line); m != nil {
-			timed++
 			body := strings.TrimSpace(m[2])
+			if lrc.ContainsAttribution(body) {
+				continue
+			}
+			timed++
 			previousForeign = body != "" && !textLooksChinese(body)
 			continue
 		}
-		if lyricCreditLine.MatchString(line) {
+		if lyricCreditLine.MatchString(line) || lrc.ContainsAttribution(line) {
 			continue
 		}
 		untimed++
@@ -132,13 +137,13 @@ func (a *App) translateLyricsForScrape(ctx context.Context, lyrics, artist, albu
 		}
 		if m := lyricTimestampLine.FindStringSubmatch(line); m != nil {
 			body := strings.TrimSpace(m[2])
-			if body == "" || lyricCreditLine.MatchString(body) || !hasTranslatableLetters(body) {
+			if body == "" || lyricCreditLine.MatchString(body) || lrc.ContainsAttribution(body) || !hasTranslatableLetters(body) {
 				continue
 			}
 			candidates = append(candidates, candidate{lineIndex: i, prefix: m[1], body: body})
 			continue
 		}
-		if lyricCreditLine.MatchString(trimmed) || !hasTranslatableLetters(trimmed) {
+		if lyricCreditLine.MatchString(trimmed) || lrc.ContainsAttribution(trimmed) || !hasTranslatableLetters(trimmed) {
 			continue
 		}
 		candidates = append(candidates, candidate{lineIndex: i, prefix: "", body: trimmed})
@@ -167,11 +172,14 @@ func (a *App) translateLyricsForScrape(ctx context.Context, lyrics, artist, albu
 	ctx, cancel := context.WithTimeout(ctx, translateTimeout*2)
 	defer cancel()
 	// Group lines so each upstream request stays well below the output token
-	// budget while avoiding one HTTP call per lyric line.
+	// budget while avoiding one HTTP call per lyric line. 配合 translateTextsWithAI
+	// 的批内去重（副歌去重），绝大多数歌曲 1~2 次请求即可完成整首翻译，同时在总超时
+	// 到达时立即停止后续 chunk，不浪费上游槽位。
 	const (
-		maxLinesPerChunk = 24
-		maxRunesPerChunk = 1200
+		maxLinesPerChunk = 36
+		maxRunesPerChunk = 1800
 	)
+	const lyricTranslateInstruction = "这是歌曲歌词。请逐句忠实翻译成通顺自然的简体中文，保持原意和语气，保留人名、曲名等专有名词；不要解释，不要添加原文没有的内容，只输出译文。"
 	for start := 0; start < len(candidates); {
 		if ctx.Err() != nil {
 			break
@@ -191,8 +199,7 @@ func (a *App) translateLyricsForScrape(ctx context.Context, lyrics, artist, albu
 		for i, item := range chunk {
 			texts[i] = item.body
 		}
-		results, err := a.translateTextsWithAI(ctx, texts, "zh-CN", contextText,
-			"这是歌曲歌词。请逐句忠实翻译成通顺自然的简体中文，保持原意和语气，保留人名、曲名等专有名词；不要解释，不要添加原文没有的内容，只输出译文。")
+		results, err := a.translateTextsWithAI(ctx, texts, "zh-CN", contextText, lyricTranslateInstruction)
 		if err == nil && len(results) == len(chunk) {
 			for i, item := range chunk {
 				value := strings.TrimSpace(results[i])
@@ -200,12 +207,8 @@ func (a *App) translateLyricsForScrape(ctx context.Context, lyrics, artist, albu
 					translated[item.lineIndex] = value
 				}
 			}
-		} else {
-			// One failed chunk should not discard translations already obtained.
-			// Leave its original lines untouched and keep translating the rest.
-			if ctx.Err() != nil {
-				break
-			}
+		} else if ctx.Err() != nil {
+			break
 		}
 		start = end
 	}

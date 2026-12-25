@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,21 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
 	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 )
+
+var leadingTrackNumberTitleRe = regexp.MustCompile(`^\s*(?:\d{1,2}\s*[-.]\s*)?\d{1,3}\s*(?:(?:\.|-|–|—)\s+|、\s*)(.+?)\s*$`)
+
+// stripLeadingTrackNumberFromTitle 清洗明确带分隔符的前导曲序（如 "01. 晴天" / "1-02 - 晴天"），
+// 不处理纯空格开头的数字歌名（如 "7 Years" / "21 Guns"），避免误伤真实标题。
+func stripLeadingTrackNumberFromTitle(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if m := leadingTrackNumberTitleRe.FindStringSubmatch(trimmed); m != nil && strings.TrimSpace(m[1]) != "" {
+		return strings.TrimSpace(m[1])
+	}
+	return trimmed
+}
 
 type playlistScrapeResult struct {
 	Artwork     string `json:"artwork"`
@@ -39,7 +55,7 @@ func (a *App) scrapePlaylistIncoming(ctx context.Context, incoming, name, artist
 			return "", "", nil, err
 		}
 		// Filenames are bounded later by publishComponent, but FLAC tags must keep the full catalogue title. Truncating here made a successfully downloaded long title fail every playlist presence check.
-		title := strings.TrimSpace(firstNonEmpty(tags.Title, fallbackTitle))
+		title := stripLeadingTrackNumberFromTitle(strings.TrimSpace(firstNonEmpty(tags.Title, fallbackTitle)))
 		lyrics := firstValue(tags.Raw["LYRICS"])
 		if lyrics != "" || lrc.IsInstrumentalTitle(title) {
 			lyrics = lrc.NormalizeLyricsForTrack(lyrics, title)
@@ -86,6 +102,10 @@ func (a *App) scrapePlaylistIncoming(ctx context.Context, incoming, name, artist
 				if len(updates[field]) == 0 {
 					updates[field] = values
 				}
+			}
+			// 若源标签 TITLE 含明确前导曲序（如 "01. 歌名"），入库时同步写回清洗后的纯净标题。
+			if title != "" && strings.TrimSpace(tags.Title) != "" && strings.TrimSpace(tags.Title) != title {
+				updates["TITLE"] = []string{title}
 			}
 			if hotSlowTags {
 				// The large compilation owns its album identity, while ARTIST

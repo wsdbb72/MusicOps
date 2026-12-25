@@ -163,6 +163,9 @@ func (a *App) publishReceipts(ctx context.Context, execution *scheduler.Executio
 	verified := make([]audiorelease.Result, 0, len(receipt.Receipts))
 	partialAlbumPaths := map[string][]string{}
 	for _, item := range receipt.Receipts {
+		if err := ctx.Err(); err != nil {
+			return scheduler.Outcome{}, err
+		}
 		if item.RequestID == "" || item.SHA256 == "" {
 			return a.failPublish(execution, receipt, "INVALID_PAYLOAD", "publish task has a receipt without request id or digest")
 		}

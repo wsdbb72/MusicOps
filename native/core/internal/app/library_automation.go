@@ -42,7 +42,7 @@ const (
 	libraryAutomationMaxMerges    = 1000
 	libraryAutomationMaxJobs      = 200
 	libraryAutomationScanWorkers  = 1
-	duplicateFingerprintWorkers   = 1
+	duplicateFingerprintWorkers   = 2
 	libraryAutomationCheckpoint   = 20_000
 	libraryAutomationReuseDelay   = 2 * time.Millisecond
 	libraryAutomationContentDelay = 10 * time.Millisecond
@@ -59,7 +59,7 @@ const (
 	libraryAutomationScrapeSlice     = 45 * time.Minute
 	libraryAutomationArtworkSlice    = 30 * time.Minute
 	libraryAutomationDedupeSlice     = 15 * time.Minute
-	libraryAutomationArtworkWorkers  = 1
+	libraryAutomationArtworkWorkers  = 3
 	libraryAutomationPolicyVersion   = 3
 	corruptRepairKeyPrefix           = "corrupt-repair-v4"
 	libraryAutomationSkippedRetry    = 24 * time.Hour
@@ -2178,6 +2178,8 @@ func (a *App) runAutomatedGenericScrapeDir(ctx context.Context, dir string, path
 			}
 			continue
 		}
+		var groupDescriptions map[string][]string
+		groupDescriptionsLoaded := false
 		for i, info := range infos {
 			if i >= len(lookup.Results) || !lookup.Results[i].IdentityConfirmed {
 				counts.Failed++
@@ -2191,8 +2193,12 @@ func (a *App) runAutomatedGenericScrapeDir(ctx context.Context, dir string, path
 			desired := desiredTags(lookup.MusicBrainz, track)
 			missing := genericMissingFields(info)
 			if missing["DESCRIPTION"] || missing["ARTISTDESCRIPTION"] {
-				// 专辑/歌手简介按组拉取一次（请求端有缓存与限速），只补缺失字段。
-				for key, values := range a.scrapeDescriptionTags(ctx, artist, album, lookup.MusicBrainz.ArtistIDs) {
+				// 同一张专辑只拉取一次专辑/歌手简介，避免逐曲重复请求百科与 AI 翻译。
+				if !groupDescriptionsLoaded {
+					groupDescriptions = a.scrapeDescriptionTags(ctx, artist, album, lookup.MusicBrainz.ArtistIDs)
+					groupDescriptionsLoaded = true
+				}
+				for key, values := range groupDescriptions {
 					if missing[key] {
 						desired[key] = values
 					}

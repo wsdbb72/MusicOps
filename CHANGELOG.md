@@ -1,3 +1,10 @@
+MusicOps 1.1.21
+
+- **信息刮削并发化与去重加速**：批量刮削（FLAC 与非 FLAC）将 `scrapeDescriptionTags` 从逐曲循环提至专辑级仅查询一次，避免整专 N 倍重复请求；专辑简介与歌手简介改为并发抓取，并新增按实例/数据源隔离的 6 小时内存缓存；歌手缺 MBID 或 Wikidata/MusicBrainz 无百科外链时自动按艺人规范名兜底查 Wikipedia（`SearchArtistBio`），提升简介覆盖率。
+- **歌词/封面抓取并发与容错增强**：`fetchArtworkContext` 改为歌词与封面并发拉取，且主歌词服务偶发失败时不阻断封面拉取与 LRCLIB 兜底；`fetchLRCLIBCleanLyrics` 新增纯文本歌词次级兜底（同专辑 > 跨专辑，仍保持同步歌词最高优先），提升冷门曲目歌词成功率。
+- **信息翻译效率、成功率与一致性提升**：`translateTextsWithAI` 新增批内去重（副歌等重复行只译一次，译文 100% 一致）、内存缓存扩容至 `8192`、对瞬时 `429`/5xx 增加 2 次退避重试；歌词翻译自动忽略 MusicOps 署名行不送翻、不误判双语，单块容量提升至 36 行 / 1800 字，大多数歌曲单次请求完成翻译且严格遵守总超时预算。
+- **曲库去重与入库准确度及吞吐优化**：修复 `duplicateRank` 对无点号 `dsf`/`dff` 格式的 DSD 识别缺陷；强化 `trackTitle` 与入库 `stripLeadingTrackNumberFromTitle` 支持多盘与中文顿号前导曲序清洗（不误伤 `7 Years`/`1989`/`24K Magic`）；去重指纹并发默认升至 `2`（支持 `MUSICOPS_DEDUPE_WORKERS` `[1,8]` 调节），自动补歌词/封面并发升至 `3`；`publishReceipts` 增加取消上下文即时检查。
+
 MusicOps 1.1.20
 
 - **订阅检查按 ID 粒度并发隔离**：将全局单把 `subscriptionCheckMu` 升级为按 `playlist_id` 粒度隔离（涵盖普通歌单/歌手订阅与 Apple Music 排行榜订阅），后台自动巡检不再阻塞不同订阅的手动检查或批量刷新，同一订阅并发检查仍严格去重。

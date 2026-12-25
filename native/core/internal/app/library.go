@@ -425,7 +425,7 @@ func (a *App) scanDuplicatesWithOptions(ctx context.Context, limit int, root str
 		updates map[string]cachedDuplicateFingerprint
 		err     error
 	}
-	judge, workers := ctx, duplicateFingerprintWorkers
+	judge, workers := ctx, effectiveDuplicateFingerprintWorkers()
 	if available := runtime.GOMAXPROCS(0); available < workers {
 		workers = available
 	}
@@ -875,7 +875,8 @@ func duplicateRank(file duplicateFile) []int {
 	}
 	bits, rate := 0, 0
 	lowerCodec := strings.ToLower(strings.TrimSpace(file.Codec))
-	isDSD := strings.HasPrefix(lowerCodec, "dsd_") || strings.EqualFold(file.Format, ".dsf") || strings.EqualFold(file.Format, ".dff")
+	cleanFmt := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(file.Format)), ".")
+	isDSD := strings.HasPrefix(lowerCodec, "dsd_") || cleanFmt == "dsf" || cleanFmt == "dff"
 	if file.Lossless || isDSD {
 		lossless = 1
 		if isDSD {
@@ -958,9 +959,24 @@ func splitLibraryTail(tail string) (artist, album string) {
 
 // trackTitle returns the file stem without a leading track number prefix.
 // A prefix like "01 ", "1.", "01 - " and any following separator are removed.
+func effectiveDuplicateFingerprintWorkers() int {
+	workers := duplicateFingerprintWorkers
+	if raw := strings.TrimSpace(os.Getenv("MUSICOPS_DEDUPE_WORKERS")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 1 {
+			if parsed > 8 {
+				parsed = 8
+			}
+			workers = parsed
+		}
+	}
+	return workers
+}
+
 func trackTitle(tail string) string {
 	base := filepath.Base(tail)
 	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	// 支持多盘曲序前缀（如 "1-01. Song" / "02-03 - Song"）以及单盘曲序前缀（如 "01. Song"）。
+	stem = stripDiscTrackPrefix(stem)
 	digits := 0
 	for digits < len(stem) && digits < 3 && stem[digits] >= '0' && stem[digits] <= '9' {
 		digits++
@@ -971,6 +987,32 @@ func trackTitle(tail string) string {
 		if len(trimmed) < len(rest) && trimmed != "" {
 			return trimmed
 		}
+	}
+	return stem
+}
+
+// stripDiscTrackPrefix 剥离 "1-01. " / "02-03 - " 形式的多盘前导曲序，不误伤普通数字标题。
+func stripDiscTrackPrefix(stem string) string {
+	trimmed := strings.TrimSpace(stem)
+	// 形如 D-TT + 分隔符（D 为 1-2 位数字，TT 为 1-3 位数字）
+	i := 0
+	for i < len(trimmed) && i < 2 && trimmed[i] >= '0' && trimmed[i] <= '9' {
+		i++
+	}
+	if i == 0 || i >= len(trimmed) || (trimmed[i] != '-' && trimmed[i] != '.') {
+		return stem
+	}
+	j := i + 1
+	for j < len(trimmed) && j-(i+1) < 3 && trimmed[j] >= '0' && trimmed[j] <= '9' {
+		j++
+	}
+	if j == i+1 || j >= len(trimmed) {
+		return stem
+	}
+	rest := trimmed[j:]
+	cleaned := strings.TrimLeft(rest, " .-_")
+	if len(cleaned) < len(rest) && cleaned != "" {
+		return cleaned
 	}
 	return stem
 }

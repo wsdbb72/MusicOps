@@ -100,7 +100,7 @@ type aiTranslateCacheEntry struct {
 
 const (
 	aiTranslateCacheTTL     = 6 * time.Hour
-	aiTranslateCacheMaxSize = 512
+	aiTranslateCacheMaxSize = 8192
 )
 
 func aiTranslateCacheKey(baseURL, model, target, extra, text string) string {
@@ -214,16 +214,25 @@ func (a *App) translateTextsWithAI(ctx context.Context, texts []string, target, 
 	out := make([]string, len(texts))
 	pending := make([]int, 0, len(texts))
 	cacheKeys := make([]string, len(texts))
+	// 批内按 cacheKey 去重：副歌等重复歌词行只发给 LLM 翻译一次，既省 token/延迟又保证译文完全一致。
+	duplicatePeers := make(map[int][]int)
+	firstPendingByKey := make(map[string]int, len(texts))
 	for i, text := range texts {
 		if strings.TrimSpace(text) == "" {
 			out[i] = text
 			continue
 		}
-		cacheKeys[i] = aiTranslateCacheKey(settings.BaseURL, settings.Model, target, extra, text)
-		if cached, ok := aiTranslateCacheGet(cacheKeys[i]); ok {
+		key := aiTranslateCacheKey(settings.BaseURL, settings.Model, target, extra, text)
+		cacheKeys[i] = key
+		if cached, ok := aiTranslateCacheGet(key); ok {
 			out[i] = cached
 			continue
 		}
+		if primary, seen := firstPendingByKey[key]; seen {
+			duplicatePeers[primary] = append(duplicatePeers[primary], i)
+			continue
+		}
+		firstPendingByKey[key] = i
 		pending = append(pending, i)
 	}
 	if len(pending) == 0 {
@@ -236,12 +245,32 @@ func (a *App) translateTextsWithAI(ctx context.Context, texts []string, target, 
 		return nil, ctx.Err()
 	}
 	translateCall := func(prompt string) (string, error) {
-		if err := ctx.Err(); err != nil {
-			return "", err
+		var lastErr error
+		backoff := []time.Duration{400 * time.Millisecond, 1200 * time.Millisecond}
+		for attempt := 0; attempt <= len(backoff); attempt++ {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			callCtx, cancel := context.WithTimeout(ctx, timeout)
+			res, err := client.CompleteText(callCtx, system, prompt)
+			cancel()
+			if err == nil {
+				return res, nil
+			}
+			lastErr = err
+			// 仅对瞬时限流或 5xx 做轻量退避重试，鉴权失败/超时/取消立即返回。
+			if attempt >= len(backoff) || (!errors.Is(err, aiclient.ErrRateLimited) && !errors.Is(err, aiclient.ErrTransient)) {
+				return "", err
+			}
+			timer := time.NewTimer(backoff[attempt])
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return "", ctx.Err()
+			case <-timer.C:
+			}
 		}
-		callCtx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		return client.CompleteText(callCtx, system, prompt)
+		return "", lastErr
 	}
 	translateOne := func(text string) (string, error) {
 		raw, err := translateCall(extra + "目标语言：" + target + "\n请翻译以下文本，只输出译文正文：\n" + text)
@@ -258,6 +287,9 @@ func (a *App) translateTextsWithAI(ctx context.Context, texts []string, target, 
 		for _, idx := range pending {
 			if out[idx] != "" {
 				aiTranslateCachePut(cacheKeys[idx], out[idx])
+				for _, peer := range duplicatePeers[idx] {
+					out[peer] = out[idx]
+				}
 			}
 		}
 		return out

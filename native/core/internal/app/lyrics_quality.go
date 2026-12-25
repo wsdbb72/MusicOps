@@ -198,7 +198,9 @@ func (a *App) fetchLRCLIBCleanLyrics(ctx context.Context, artist, album, title s
 	}
 	wantTitle := foldTagText(title)
 	wantAlbum := foldTagText(album)
-	var fallback string
+	var syncedFallback string
+	var plainAlbum string
+	var plainFallback string
 	for _, result := range results {
 		if foldTagText(result.TrackName) != wantTitle || !artistCreditEquivalent(result.ArtistName, artist) {
 			continue
@@ -206,18 +208,34 @@ func (a *App) fetchLRCLIBCleanLyrics(ctx context.Context, artist, album, title s
 		if result.Instrumental {
 			return lrc.InstrumentalLyricsText, nil
 		}
-		text := strings.TrimSpace(result.SyncedLyrics)
-		if !lyricsTextUsable(text) {
+		albumMatched := wantAlbum != "" && foldTagText(result.AlbumName) == wantAlbum
+		synced := strings.TrimSpace(result.SyncedLyrics)
+		if lyricsTextUsable(synced) {
+			if albumMatched {
+				return synced, nil
+			}
+			if syncedFallback == "" {
+				syncedFallback = synced
+			}
 			continue
 		}
-		if wantAlbum != "" && foldTagText(result.AlbumName) == wantAlbum {
-			return text, nil
-		}
-		if fallback == "" {
-			fallback = text
+		// 没有同步时间轴歌词时，按同专辑 > 跨专辑保留可用的纯文本歌词作为次级兜底。
+		plain := strings.TrimSpace(result.PlainLyrics)
+		if lyricsTextUsable(plain) {
+			if albumMatched && plainAlbum == "" {
+				plainAlbum = plain
+			} else if plainFallback == "" {
+				plainFallback = plain
+			}
 		}
 	}
-	return fallback, nil
+	if syncedFallback != "" {
+		return syncedFallback, nil
+	}
+	if plainAlbum != "" {
+		return plainAlbum, nil
+	}
+	return plainFallback, nil
 }
 
 func artistCreditEquivalent(left, right string) bool {

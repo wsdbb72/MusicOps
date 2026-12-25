@@ -98,6 +98,61 @@ func (c *Client) ArtistBio(ctx context.Context, links sources.ArtistLinks, lang 
 	return c.pageSummary(ctx, requests, lang, base, title)
 }
 
+// SearchArtistBio 在缺少 MusicBrainz/Wikidata 外链时按艺人名搜索百科条目，
+// 仅接受标题完整包含艺人规范名（或精准匹配）的条目，避免拉取到无关页面。
+func (c *Client) SearchArtistBio(ctx context.Context, artist, lang string) (sources.ArtistBio, error) {
+	requests := c.requesterFor(lang)
+	if requests == nil {
+		return sources.ArtistBio{}, sources.ErrInvalidQuery
+	}
+	artist = strings.TrimSpace(artist)
+	if artist == "" {
+		return sources.ArtistBio{}, sources.ErrInvalidQuery
+	}
+	base := "https://" + lang + ".wikipedia.org"
+	if c.baseURL != "" {
+		base = c.baseURL + "/" + lang
+	}
+	search := base + "/w/api.php?action=query&list=search&format=json&srlimit=5&srsearch=" + url.QueryEscape(artist)
+	article := ""
+	err := requests.GetJSON(ctx, search, func(body []byte) (bool, bool) {
+		var response struct {
+			Query struct {
+				Search []struct{ Title string }
+			}
+		}
+		if json.Unmarshal(body, &response) != nil {
+			return false, false
+		}
+		want := compactArticleName(artist)
+		if want == "" {
+			return true, true
+		}
+		fallback := ""
+		for _, item := range response.Query.Search {
+			got := compactArticleName(item.Title)
+			if got == want {
+				article = item.Title
+				break
+			}
+			if fallback == "" && strings.HasPrefix(got, want) {
+				fallback = item.Title
+			}
+		}
+		if article == "" {
+			article = fallback
+		}
+		return article == "", true
+	})
+	if err != nil {
+		return sources.ArtistBio{}, err
+	}
+	if article == "" {
+		return sources.ArtistBio{}, sources.ErrNotFound
+	}
+	return c.pageSummary(ctx, requests, lang, base, article)
+}
+
 // AlbumBio fetches a plain-text introduction for an album article: it
 // searches the language edition for the album (+ artist) query and accepts
 // the first result whose article title names the album, then reads the

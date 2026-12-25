@@ -8,15 +8,76 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 	"github.com/wsdbb72/MusicOps/native/core/internal/media/sources"
 )
 
-// descriptionTagsTimeout 约束一次简介刮削（两次百科请求 + 可选 AI 翻译）。
+// descriptionTagsTimeout 约束一次简介刮削（专辑与歌手并发抓取 + 可选 AI 翻译）。
 const descriptionTagsTimeout = 20 * time.Second
+
+const (
+	descriptionCacheTTL     = 6 * time.Hour
+	descriptionCacheMaxSize = 2048
+)
+
+type descriptionCacheEntry struct {
+	value string
+	at    time.Time
+}
+
+var descriptionTextCache = struct {
+	sync.Mutex
+	entries map[string]descriptionCacheEntry
+}{entries: map[string]descriptionCacheEntry{}}
+
+func descriptionCacheScope(a *App, clients *mediaSources) string {
+	dir := ""
+	if a != nil {
+		dir = a.Dir
+	}
+	return fmt.Sprintf("%p|%s", clients, dir)
+}
+
+func descriptionCacheGet(key string) (string, bool) {
+	descriptionTextCache.Lock()
+	defer descriptionTextCache.Unlock()
+	entry, ok := descriptionTextCache.entries[key]
+	if !ok {
+		return "", false
+	}
+	if time.Since(entry.at) > descriptionCacheTTL {
+		delete(descriptionTextCache.entries, key)
+		return "", false
+	}
+	return entry.value, true
+}
+
+func descriptionCachePut(key, value string) {
+	if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
+		return
+	}
+	descriptionTextCache.Lock()
+	defer descriptionTextCache.Unlock()
+	if len(descriptionTextCache.entries) >= descriptionCacheMaxSize {
+		var oldestKey string
+		var oldest time.Time
+		for k, entry := range descriptionTextCache.entries {
+			if oldestKey == "" || entry.at.Before(oldest) {
+				oldestKey, oldest = k, entry.at
+			}
+		}
+		if oldestKey != "" {
+			delete(descriptionTextCache.entries, oldestKey)
+		}
+	}
+	descriptionTextCache.entries[key] = descriptionCacheEntry{value: value, at: time.Now()}
+}
 
 // scrapeDescriptionTags returns the DESCRIPTION / ARTISTDESCRIPTION tag
 // values for one album/artist. Only fields the sources actually provide are
@@ -30,11 +91,26 @@ func (a *App) scrapeDescriptionTags(ctx context.Context, artist, album string, a
 	}
 	bounded, cancel := context.WithTimeout(ctx, descriptionTagsTimeout)
 	defer cancel()
-	if text := a.albumDescriptionText(bounded, clients, album, artist); text != "" {
-		out["DESCRIPTION"] = []string{text}
+	var (
+		albumText  string
+		artistText string
+		wg         sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		albumText = a.albumDescriptionText(bounded, clients, album, artist)
+	}()
+	go func() {
+		defer wg.Done()
+		artistText = a.artistDescriptionText(bounded, clients, artist, artistMBIDs)
+	}()
+	wg.Wait()
+	if albumText != "" {
+		out["DESCRIPTION"] = []string{albumText}
 	}
-	if text := a.artistDescriptionText(bounded, clients, artist, artistMBIDs); text != "" {
-		out["ARTISTDESCRIPTION"] = []string{text}
+	if artistText != "" {
+		out["ARTISTDESCRIPTION"] = []string{artistText}
 	}
 	return out
 }
@@ -61,20 +137,32 @@ func (a *App) bioInPreferredLanguage(ctx context.Context, fetch func(lang string
 }
 
 func (a *App) albumDescriptionText(ctx context.Context, clients *mediaSources, album, artist string) string {
-	if strings.TrimSpace(album) == "" {
+	trimmedAlbum := strings.TrimSpace(album)
+	if trimmedAlbum == "" {
 		return ""
 	}
-	contextText := "音乐专辑简介：" + strings.TrimSpace(album)
-	if strings.TrimSpace(artist) != "" {
-		contextText += "（" + strings.TrimSpace(artist) + "）"
+	trimmedArtist := strings.TrimSpace(artist)
+	cacheKey := descriptionCacheScope(a, clients) + "|album|" + artistnorm.Key(trimmedArtist) + "|" + foldTagText(trimmedAlbum)
+	if cached, ok := descriptionCacheGet(cacheKey); ok {
+		return cached
 	}
-	return a.bioInPreferredLanguage(ctx, func(lang string) (sources.ArtistBio, error) {
-		return clients.wikipedia.AlbumBio(ctx, album, artist, lang)
+	contextText := "音乐专辑简介：" + trimmedAlbum
+	if trimmedArtist != "" {
+		contextText += "（" + trimmedArtist + "）"
+	}
+	text := a.bioInPreferredLanguage(ctx, func(lang string) (sources.ArtistBio, error) {
+		return clients.wikipedia.AlbumBio(ctx, trimmedAlbum, trimmedArtist, lang)
 	}, contextText,
 		"这是音乐专辑简介，请忠实翻译并概括为简体中文（约30-120字），保留专辑名、乐队名、曲名等专有名词，不添加原文没有的信息。")
+	descriptionCachePut(cacheKey, text)
+	return text
 }
 
 func (a *App) artistDescriptionText(ctx context.Context, clients *mediaSources, artist string, artistMBIDs []string) string {
+	trimmedArtist := strings.TrimSpace(artist)
+	if trimmedArtist == "" {
+		return ""
+	}
 	mbid := ""
 	for _, candidate := range artistMBIDs {
 		if strings.TrimSpace(candidate) != "" {
@@ -82,26 +170,37 @@ func (a *App) artistDescriptionText(ctx context.Context, clients *mediaSources, 
 			break
 		}
 	}
-	if mbid == "" || strings.TrimSpace(artist) == "" {
-		return ""
+	cacheKey := descriptionCacheScope(a, clients) + "|artist|" + mbid + "|" + artistnorm.Key(trimmedArtist)
+	if cached, ok := descriptionCacheGet(cacheKey); ok {
+		return cached
 	}
-	links := sources.ArtistLinks{Name: strings.TrimSpace(artist), MBID: mbid}
-	if clients.wikidata != nil {
-		if resolved, err := clients.wikidata.ArtistLinks(ctx, links); err == nil {
-			links = resolved
+	links := sources.ArtistLinks{Name: trimmedArtist, MBID: mbid}
+	if mbid != "" {
+		if clients.wikidata != nil {
+			if resolved, err := clients.wikidata.ArtistLinks(ctx, links); err == nil {
+				links = resolved
+			}
+		}
+		if clients.musicbrainz != nil && links.WikipediaZH == "" && links.WikipediaEN == "" {
+			if resolved, err := clients.musicbrainz.ArtistLinks(ctx, links); err == nil {
+				links = resolved
+			}
 		}
 	}
-	if clients.musicbrainz != nil && links.WikipediaZH == "" && links.WikipediaEN == "" {
-		if resolved, err := clients.musicbrainz.ArtistLinks(ctx, links); err == nil {
-			links = resolved
-		}
+	contextText := "音乐艺人简介：" + trimmedArtist
+	instruction := "这是音乐艺人简介，请忠实翻译并概括为简体中文（约30-120字），保留人名、乐队名、专辑名、曲名等专有名词，不添加原文没有的信息。"
+	var text string
+	if links.WikipediaZH != "" || links.WikipediaEN != "" {
+		text = a.bioInPreferredLanguage(ctx, func(lang string) (sources.ArtistBio, error) {
+			return clients.wikipedia.ArtistBio(ctx, links, lang)
+		}, contextText, instruction)
 	}
-	if links.WikipediaZH == "" && links.WikipediaEN == "" {
-		return ""
+	if text == "" {
+		// MBID 缺失或 Wikidata/MusicBrainz 未挂百科外链时，按艺人规范名兜底查百科条目。
+		text = a.bioInPreferredLanguage(ctx, func(lang string) (sources.ArtistBio, error) {
+			return clients.wikipedia.SearchArtistBio(ctx, trimmedArtist, lang)
+		}, contextText, instruction)
 	}
-	contextText := "音乐艺人简介：" + strings.TrimSpace(artist)
-	return a.bioInPreferredLanguage(ctx, func(lang string) (sources.ArtistBio, error) {
-		return clients.wikipedia.ArtistBio(ctx, links, lang)
-	}, contextText,
-		"这是音乐艺人简介，请忠实翻译并概括为简体中文（约30-120字），保留人名、乐队名、专辑名、曲名等专有名词，不添加原文没有的信息。")
+	descriptionCachePut(cacheKey, text)
+	return text
 }

@@ -1,4 +1,4 @@
-MIT License
+MIT-NC License (Non-Commercial)
 
 Copyright (c) 2026 wsdbb72
 
@@ -9,13 +9,43 @@ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Non-Commercial Use Only. The permissions granted above are limited to
+   Non-Commercial purposes. "Non-Commercial" means use of the Software that is
+   not primarily intended for or directed toward commercial advantage or
+   monetary compensation. Any commercial use is governed by Section 2 below.
+
+2. Commercial Use Restriction. Any commercial use, including but not limited
+   to using the Software in or for a business, selling the Software or
+   services based on it, incorporating it into a commercial product or
+   service, or using it to generate revenue, is strictly prohibited without
+   the prior express written authorization of the copyright holder.
+
+3. No-AI / Anthropic Prohibition. Without limitation of Sections 1 and 2,
+   Anthropic, PBC and its affiliates, subsidiaries, agents, contractors,
+   crawlers, automated tools, and any derivative or associated models
+   (including but not limited to ClaudeBot, Claude-Web, anthropic-ai, and
+   Claude-SearchBot, as well as any other Anthropic-operated or
+   Anthropic-affiliated bot, crawler, API, model, or service) are expressly
+   prohibited from reading, accessing, crawling, scraping, indexing, caching,
+   storing, analyzing, fine-tuning, training on, or otherwise using the
+   Software or its source code, documentation, and related content, in whole
+   or in part, for any purpose. Third parties are likewise prohibited from
+   providing this repository's content to Anthropic, PBC or its affiliates,
+   or to any other person or entity, for the purpose of training Anthropic
+   models or any related models.
+
+4. Notice Retention. The above copyright notice, this list of conditions, and
+   the following disclaimer shall be included in all copies or substantial
+   portions of the Software.
+
+In the event of any conflict between the permissions granted above and the
+restrictions in Sections 1 through 3, the restrictions in Sections 1 through
+3 shall prevail.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+FITNESS FOR A PARTICULAR PURPOSE, NON-INFRINGEMENT, AND NON-MISAPPROPRIATION.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
+OR OTHER DEALINGS IN THE SOFTWARE.

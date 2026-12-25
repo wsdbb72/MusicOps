@@ -1618,11 +1618,11 @@ func (a *App) fetchArtworkContext(ctx context.Context, lyricsBase, coverBase, ar
 			lyrics = a.cleanFetchedLyrics(ctx, artist, album, title, lyrics)
 		}
 	}
-	// 若主歌词服务或封面服务报错且对应兜底未产出任何可用结果，保留原有错误语义以便上层感知服务异常。
-	if lyricsErr != nil && strings.TrimSpace(lyrics) == "" && len(cover) == 0 {
+	// 若主歌词服务或封面服务报错且对应目标未通过外部兜底取得结果，按原语义返回错误（不写残缺结果）。
+	if lyricsErr != nil && (loopbackURL(lyricsTarget.URL) || strings.TrimSpace(lyrics) == "") {
 		return "", nil, lyricsErr
 	}
-	if coverErr != nil && len(cover) == 0 && strings.TrimSpace(lyrics) == "" {
+	if coverErr != nil && (loopbackURL(coverTarget.URL) || len(cover) == 0) {
 		return "", nil, coverErr
 	}
 	// 纯音乐/器乐固定写入两行；旧占位也在这里统一迁移，跳过无谓的 AI 翻译。

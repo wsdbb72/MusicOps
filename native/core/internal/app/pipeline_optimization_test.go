@@ -16,8 +16,8 @@ func TestTranslateTextsWithAIDeduplicatesBatchAndRetriesTransient(t *testing.T) 
 	a := newAITranslateTestApp(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := calls.Add(1)
 		if n == 1 {
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write([]byte(`{"error":{"message":"rate limited"}}`))
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"message":"transient unavailable"}}`))
 			return
 		}
 		userContent := userPromptFromAIRequest(r)
@@ -49,7 +49,7 @@ func TestTranslateTextsWithAIDeduplicatesBatchAndRetriesTransient(t *testing.T) 
 		}
 	}
 	if calls.Load() != 2 {
-		t.Fatalf("expected 1 retry after 429 (total 2 calls), got %d", calls.Load())
+		t.Fatalf("expected 1 retry after transient 503 (total 2 calls), got %d", calls.Load())
 	}
 }
 

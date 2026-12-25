@@ -258,8 +258,8 @@ func (a *App) translateTextsWithAI(ctx context.Context, texts []string, target, 
 				return res, nil
 			}
 			lastErr = err
-			// 仅对瞬时限流或 5xx 做轻量退避重试，鉴权失败/超时/取消立即返回。
-			if attempt >= len(backoff) || (!errors.Is(err, aiclient.ErrRateLimited) && !errors.Is(err, aiclient.ErrTransient)) {
+			// 仅对瞬时 5xx 服务抖动做轻量退避重试；429 限流/鉴权失败/超时/取消立即返回，避免放大限流请求。
+			if attempt >= len(backoff) || !errors.Is(err, aiclient.ErrTransient) {
 				return "", err
 			}
 			timer := time.NewTimer(backoff[attempt])

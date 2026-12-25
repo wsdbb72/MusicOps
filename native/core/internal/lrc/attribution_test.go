@@ -242,6 +242,16 @@ func TestAppendMusicOpsTextAttributionIdempotentAndLegacyReplace(t *testing.T) {
 	if got := AppendMusicOpsTextAttribution(body); got != body+"\n- Presented by : MusicOps" {
 		t.Fatalf("description body rewritten: %q", got)
 	}
+	// 已有重复署名（新旧混合或连续两次）必须收敛为单次署名。
+	for _, dup := range []string{
+		"简介\n- Presented by : MusicOps\n- Presented by : MusicOps",
+		"简介\n- Present by : MusicOps\n\n- Presented by : MusicOps",
+		"简介\n来自:MusicOps\n- Presented by : MusicOps -",
+	} {
+		if got := AppendMusicOpsTextAttribution(dup); got != "简介\n- Presented by : MusicOps" {
+			t.Fatalf("duplicate description %q got %q", dup, got)
+		}
+	}
 }
 
 func TestInstrumentalLyricsFixedTwoLinesAndPlaceholderMigration(t *testing.T) {

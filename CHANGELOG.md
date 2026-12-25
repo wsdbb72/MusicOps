@@ -1,3 +1,8 @@
+MusicOps 1.1.18
+
+- **简介重复署名自动收敛**：`AppendMusicOpsTextAttribution` 在末尾连续出现多条新旧署名（如历史重复写入的 `- Presented by : MusicOps` / `- Present by : MusicOps` / `来自:MusicOps`）时自动收敛为单次 `- Presented by : MusicOps`，防止再次刮削/更新后保留重复署名；补充回归单测。
+- **继承 1.1.17 全部修复并触发全平台正式发布**：含 wrapper-v2 `/session` 瞬时 `503 worker_busy` 重试与 10 分钟持续繁忙告警升级、wrapper-v2 协议缓存消除 `/healthz` 404 刷屏、Apple Music 优先命中后禁止网易云误回退、以及 `MIT-NC` 许可证与 `robots.txt`。
+
 MusicOps 1.1.17
 
 - **修复 wrapper-v2 瞬时 worker 回收误报登录过期与持续繁忙告警**：`/session` 遇 `503 worker_busy` 或瞬时超时时指数退避重试 3 次，短暂回收归类为瞬态 `APPLEMUSIC_WRAPPER_WORKER_BUSY` 且 10 分钟宽限期内不误报「登录过期」；若持续繁忙超过 10 分钟则自动升级告警，避免掩盖真实 worker 卡死。

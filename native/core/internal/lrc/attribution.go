@@ -193,19 +193,35 @@ func normalizeLegacyAttributionLines(document, target string) string {
 }
 
 // AppendMusicOpsTextAttribution appends the MusicOps attribution to a plain
-// description/bio text. It normalizes any legacy signature in place, is
-// idempotent when TextAttributionText is already at the end, and leaves empty
-// text unchanged.
+// description/bio text. It normalizes any legacy signature in place, collapses
+// duplicate trailing attribution lines into one, is idempotent when
+// TextAttributionText is already at the end, and leaves empty text unchanged.
 func AppendMusicOpsTextAttribution(text string) string {
 	if strings.TrimSpace(text) == "" {
 		return text
 	}
 	normalized := normalizeLegacyTextAttribution(text)
-	trimmed := strings.TrimRight(normalized, " \t\v\f\r\n")
-	if strings.HasSuffix(trimmed, TextAttributionText) {
-		return trimmed
+	lines := strings.Split(strings.TrimRight(normalized, " \t\v\f\r\n"), "\n")
+	// Strip all trailing attribution lines (and blank lines between them) so
+	// previously duplicated signatures collapse cleanly into a single trailing line.
+	end := len(lines)
+	for end > 0 {
+		trimmedLine := strings.TrimSpace(lines[end-1])
+		if trimmedLine == "" {
+			end--
+			continue
+		}
+		if trimmedLine == TextAttributionText || trimmedLine == LyricsAttributionText || legacyAttributionLineRe.MatchString(trimmedLine) {
+			end--
+			continue
+		}
+		break
 	}
-	return trimmed + "\n" + TextAttributionText
+	body := strings.TrimRight(strings.Join(lines[:end], "\n"), " \t\v\f\r\n")
+	if body == "" {
+		return TextAttributionText
+	}
+	return body + "\n" + TextAttributionText
 }
 
 // TrimAttribution removes a trailing MusicOps attribution line from a lyric

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -147,13 +148,13 @@ func (a *App) recoverOrphanedTasks(currentOwner string, log StartupLogger) {
 // different task or stage; executing one produces a false RECOVERY_REQUIRED
 // review. These rows never crossed Begin, so cancelling the task is side-effect
 // free and does not change the current workflow job.
-func (a *App) reconcileSupersededQueuedTasks(log StartupLogger) {
+func (a *App) reconcileSupersededQueuedTasks(ctx context.Context, log StartupLogger) {
 	if log != nil {
 		log("task_recovery", "checking queued tasks against current workflow stages")
 	}
 	prefix := "startup-queued-" + strconv.FormatInt(a.now().UnixNano(), 10)
-	count, err := a.flows.ReconcileQueuedSuperseded(prefix, a.now().UnixNano())
-	if err != nil && log != nil {
+	count, err := a.flows.ReconcileQueuedSupersededContext(ctx, prefix, a.now().UnixNano())
+	if err != nil && !errors.Is(err, context.Canceled) && log != nil {
 		log("task_recovery", "queued reconciliation failed: "+scrub(err.Error()))
 	}
 	if count > 0 && log != nil {

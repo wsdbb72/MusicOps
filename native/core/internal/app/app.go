@@ -387,21 +387,49 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 		engine.Close()
 		return nil, fmt.Errorf("install workflow hooks: %w", err)
 	}
-	app.normalizeLegacyRetrySchedules(progress)
+	app.runner = runner
 	// Recovery must finish before workers can claim. Starting both at once let
 	// the scheduler execute an old queued retry while startup recovery was
 	// changing the same workflow, producing hundreds of false
-	// RECOVERY_REQUIRED reviews. Reconciling superseded queued tasks before
-	// Start also prevents them from being claimed at all.
-	progress("task_recovery", "recovering orphaned tasks before starting scheduler workers")
-	app.recoverOrphanedTasks(runner.Owner(), progress)
-	app.reconcileSupersededQueuedTasks(progress)
-	progress("scheduler_start", "starting scheduler workers")
-	if err = runner.Start(context.Background()); err != nil {
-		engine.Close()
-		return nil, fmt.Errorf("start scheduler: %w", err)
+	// RECOVERY_REQUIRED reviews. Run the ordered recovery -> runner.Start
+	// sequence in a lifecycle-tracked goroutine and wait up to 5s synchronously:
+	// small/normal stores complete before New() returns, while multi-GB stores
+	// on loaded storage no longer block :8080 / /healthz for tens of minutes.
+	bootstrapDone := make(chan error, 1)
+	app.startBackgroundContext("scheduler-bootstrap", func(ctx context.Context) {
+		app.normalizeLegacyRetrySchedules(progress)
+		if ctx.Err() != nil {
+			bootstrapDone <- nil
+			return
+		}
+		progress("task_recovery", "recovering orphaned tasks before starting scheduler workers")
+		app.recoverOrphanedTasks(runner.Owner(), progress)
+		if ctx.Err() != nil {
+			bootstrapDone <- nil
+			return
+		}
+		app.reconcileSupersededQueuedTasks(ctx, progress)
+		if ctx.Err() != nil {
+			bootstrapDone <- nil
+			return
+		}
+		progress("scheduler_start", "starting scheduler workers")
+		if startErr := runner.Start(ctx); startErr != nil {
+			progress("scheduler_start", "start scheduler failed: "+scrub(startErr.Error()))
+			bootstrapDone <- startErr
+			return
+		}
+		bootstrapDone <- nil
+	})
+	select {
+	case startErr := <-bootstrapDone:
+		if startErr != nil {
+			_ = app.Close()
+			return nil, fmt.Errorf("start scheduler: %w", startErr)
+		}
+	case <-time.After(5 * time.Second):
+		progress("task_recovery", "continuing startup recovery in background so HTTP /healthz is ready immediately")
 	}
-	app.runner = runner
 	app.stopSubs = make(chan struct{})
 	stopSubs := app.stopSubs
 	app.startBackground("published-root-reconcile", func() { app.reconcilePublishedRoots(stopSubs, time.Now(), progress) })

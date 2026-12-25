@@ -1,3 +1,8 @@
+MusicOps 1.1.19
+
+- **修复大库启动期 HTTP `/healthz` 长时间不可达（unhealthy）**：将 `normalizeLegacyRetrySchedules` → `recoverOrphanedTasks` → `reconcileSupersededQueuedTasks` → `runner.Start` 放入受生命周期管理的有序引导协程并同步最多等待 5 秒；中小库在返回前即同步完成，数十 GB 大库在 5 秒后立刻释放启动流程让 `:8080` 与 `/healthz` 就绪，同时严格保证恢复完成后调度器才开始认领任务。新增 `ReconcileQueuedSupersededContext` 支持关闭时立即中断。
+- **提升 Pebble 块缓存与 MemTable 容量**：默认 `CacheSize` 由 `8 MiB` 提升至 `64 MiB`（支持通过 `MUSICOPS_PEBBLE_CACHE_MB` 在 `8~512 MiB` 间配置），`MemTableSize` 提升至 `16 MiB`，大幅降低多十 GB Pebble 库在高 IO 磁盘上的随机读放大。
+
 MusicOps 1.1.18
 
 - **简介重复署名自动收敛**：`AppendMusicOpsTextAttribution` 在末尾连续出现多条新旧署名（如历史重复写入的 `- Presented by : MusicOps` / `- Present by : MusicOps` / `来自:MusicOps`）时自动收敛为单次 `- Presented by : MusicOps`，防止再次刮削/更新后保留重复署名；补充回归单测。

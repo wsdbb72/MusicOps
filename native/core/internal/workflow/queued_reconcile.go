@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -18,13 +19,26 @@ import (
 // the replacement task is already correct. This is bookkeeping only and only
 // runs before scheduler workers start.
 func (r *Repository) ReconcileQueuedSuperseded(requestPrefix string, nowNS int64) (int, error) {
+	return r.ReconcileQueuedSupersededContext(context.Background(), requestPrefix, nowNS)
+}
+
+// ReconcileQueuedSupersededContext is the context-aware variant of
+// ReconcileQueuedSuperseded so shutdown can interrupt a long startup scan
+// cleanly without waiting for every page on slow storage.
+func (r *Repository) ReconcileQueuedSupersededContext(ctx context.Context, requestPrefix string, nowNS int64) (int, error) {
 	if r == nil || requestPrefix == "" || nowNS <= 0 {
 		return 0, dataengine.ErrInvalidRequest
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	reconciled := 0
 	for _, lane := range []string{"identify", "publish", "transcode", "aux", "download"} {
 		var after []byte
 		for {
+			if err := ctx.Err(); err != nil {
+				return reconciled, err
+			}
 			page, err := r.tasks.List(lane, "queued", after, 200)
 			if err != nil {
 				return reconciled, err
@@ -32,6 +46,9 @@ func (r *Repository) ReconcileQueuedSuperseded(requestPrefix string, nowNS int64
 			candidates := make([]taskrepo.Task, 0)
 			if err := r.engine.View(func(v *dataengine.View) error {
 				for _, task := range page.Tasks {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
 					if task.WorkflowJobID == "" {
 						continue
 					}
@@ -52,6 +69,9 @@ func (r *Repository) ReconcileQueuedSuperseded(requestPrefix string, nowNS int64
 			// needs a read-write CAS, so a large healthy backlog no longer
 			// serializes hundreds of no-op commits during startup.
 			for _, task := range candidates {
+				if err := ctx.Err(); err != nil {
+					return reconciled, err
+				}
 				requestID := requestPrefix + "-" + digestBytes([]byte(task.ID + "/" + strconv.FormatUint(task.Revision, 10)))[:32]
 				result, err := r.discardQueuedSuperseded(requestID, task, nowNS)
 				if errors.Is(err, ErrStale) {

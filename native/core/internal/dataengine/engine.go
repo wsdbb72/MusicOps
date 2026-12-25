@@ -14,6 +14,22 @@ import (
 	"github.com/cockroachdb/pebble/v2"
 )
 
+func pebbleCacheBytes() int64 {
+	const defaultMB = 64
+	raw := strings.TrimSpace(os.Getenv("MUSICOPS_PEBBLE_CACHE_MB"))
+	if raw == "" {
+		return defaultMB << 20
+	}
+	mb, err := strconv.Atoi(raw)
+	if err != nil || mb < 8 {
+		return defaultMB << 20
+	}
+	if mb > 512 {
+		mb = 512
+	}
+	return int64(mb) << 20
+}
+
 var (
 	ErrClosed           = errors.New("data engine is closed")
 	ErrForeignDirectory = errors.New("refuse non-MusicOps data directory")
@@ -129,8 +145,8 @@ func Open(directory string) (*Engine, error) {
 		_ = os.Remove(filepath.Join(directory, initMarkerFile))
 	}
 	db, err := pebble.Open(directory, &pebble.Options{
-		CacheSize:                   8 << 20,
-		MemTableSize:                4 << 20,
+		CacheSize:                   pebbleCacheBytes(),
+		MemTableSize:                16 << 20,
 		MemTableStopWritesThreshold: 2,
 		CompactionConcurrencyRange:  func() (int, int) { return 1, 1 },
 	})

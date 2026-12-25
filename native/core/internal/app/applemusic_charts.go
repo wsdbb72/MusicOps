@@ -471,10 +471,10 @@ func (a *App) runAppleMusicChartsSubscription(playlistID string, manual bool) (m
 	if !isAppleMusicChartSubscriptionID(playlistID) {
 		return nil, errSubscriptionNotFound
 	}
-	if !a.subscriptionCheckMu.TryLock() {
-		return nil, errors.New("已有订阅正在检查，请稍后重试")
+	if !a.tryBeginSubscriptionCheck(playlistID) {
+		return nil, errors.New("该订阅正在检查中，请稍后重试")
 	}
-	defer a.subscriptionCheckMu.Unlock()
+	defer a.endSubscriptionCheck(playlistID)
 	a.mu.Lock()
 	rows, err := a.loadSubscriptions()
 	if err != nil {

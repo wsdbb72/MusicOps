@@ -370,6 +370,25 @@ func (a *App) runDueSubscriptions() {
 	}
 }
 
+func (a *App) tryBeginSubscriptionCheck(playlistID string) bool {
+	a.subscriptionCheckMu.Lock()
+	defer a.subscriptionCheckMu.Unlock()
+	if a.subscriptionChecking == nil {
+		a.subscriptionChecking = make(map[string]bool)
+	}
+	if a.subscriptionChecking[playlistID] {
+		return false
+	}
+	a.subscriptionChecking[playlistID] = true
+	return true
+}
+
+func (a *App) endSubscriptionCheck(playlistID string) {
+	a.subscriptionCheckMu.Lock()
+	delete(a.subscriptionChecking, playlistID)
+	a.subscriptionCheckMu.Unlock()
+}
+
 func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]any, error) {
 	playlistID = normalizeSubscriptionPlaylistID(playlistID)
 	// Apple Music 排行榜订阅与普通歌单订阅共用同一份 subscriptions.json、
@@ -377,10 +396,10 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 	if isAppleMusicChartSubscriptionID(playlistID) {
 		return a.runAppleMusicChartsSubscription(playlistID, manual)
 	}
-	if !a.subscriptionCheckMu.TryLock() {
-		return nil, errors.New("已有订阅正在检查，请稍后重试")
+	if !a.tryBeginSubscriptionCheck(playlistID) {
+		return nil, errors.New("该订阅正在检查中，请稍后重试")
 	}
-	defer a.subscriptionCheckMu.Unlock()
+	defer a.endSubscriptionCheck(playlistID)
 	a.mu.Lock()
 	rows, err := a.loadSubscriptions()
 	if err != nil {
@@ -561,10 +580,29 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 	var presence []bool
 	if len(library.scanFiles) > 0 {
 		library.useIndexSnapshot = true
+		presenceCtx, presenceCancel := context.WithTimeout(a.lifecycleContext(), 60*time.Second)
 		var err error
-		presence, err = playlistPresenceForIndexSnapshotContext(ctx, library, tracks)
+		presence, err = playlistPresenceForIndexSnapshotContext(presenceCtx, library, tracks)
+		presenceCancel()
 		if err != nil {
 			return nil, err
+		}
+	}
+	// 当远端返回完整名单时，顺手清理已从歌单移除曲目的旧冷却键，防止 subscriptions.json 持续膨胀。
+	if !remoteTruncated && !remotePreview && !preservedFromLocal && len(tracks) > 0 {
+		activeKeys := make(map[string]struct{}, len(tracks))
+		for _, track := range tracks {
+			activeKeys[keyForTrack(track)] = struct{}{}
+		}
+		for k := range row.RetryMissing {
+			if _, ok := activeKeys[k]; !ok {
+				delete(row.RetryMissing, k)
+			}
+		}
+		for k := range row.AlbumRetry {
+			if _, ok := activeKeys[k]; !ok {
+				delete(row.AlbumRetry, k)
+			}
 		}
 	}
 	groups := map[string][]playlistTrack{}
@@ -596,8 +634,10 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 			if !retrySeenMissing {
 				continue
 			}
-			if retryAt, err := time.Parse(time.RFC3339, row.RetryMissing[key]); err == nil && now.Before(retryAt) {
-				continue
+			if !manual {
+				if retryAt, err := time.Parse(time.RFC3339, row.RetryMissing[key]); err == nil && now.Before(retryAt) {
+					continue
+				}
 			}
 		}
 		if albumNeedsCompletion {

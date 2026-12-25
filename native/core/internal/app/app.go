@@ -125,6 +125,7 @@ type App struct {
 	libraryFilesCache            []string
 	libraryFilesCached           bool
 	subscriptionCheckMu          sync.Mutex
+	subscriptionChecking         map[string]bool
 	background                   sync.WaitGroup
 	backgroundMu                 sync.Mutex
 	backgroundActive             map[string]int

@@ -1,3 +1,9 @@
+MusicOps 1.1.20
+
+- **订阅检查按 ID 粒度并发隔离**：将全局单把 `subscriptionCheckMu` 升级为按 `playlist_id` 粒度隔离（涵盖普通歌单/歌手订阅与 Apple Music 排行榜订阅），后台自动巡检不再阻塞不同订阅的手动检查或批量刷新，同一订阅并发检查仍严格去重。
+- **修复手动检查订阅被 6 小时缺失冷却静默跳过**：`manual=true` 时绕过 `RetryMissing` 冷却期（与 `AlbumRetry` 口径一致），用户点击立即检查可立刻重排仍缺失曲目（已有在途任务仍由 `queueSubscriptionAlbumGroup` 去重）。
+- **独立本地匹配超时预算与过期冷却键自动清理**：为本地曲库存在性比对分配独立 60 秒上下文，避免远端拉取耗时挤占匹配预算；远端返回完整名单时自动清理已移除曲目的旧 `RetryMissing`/`AlbumRetry` 键，防止 `subscriptions.json` 持续膨胀。
+
 MusicOps 1.1.19
 
 - **修复大库启动期 HTTP `/healthz` 长时间不可达（unhealthy）**：将 `normalizeLegacyRetrySchedules` → `recoverOrphanedTasks` → `reconcileSupersededQueuedTasks` → `runner.Start` 放入受生命周期管理的有序引导协程并同步最多等待 5 秒；中小库在返回前即同步完成，数十 GB 大库在 5 秒后立刻释放启动流程让 `:8080` 与 `/healthz` 就绪，同时严格保证恢复完成后调度器才开始认领任务。新增 `ReconcileQueuedSupersededContext` 支持关闭时立即中断。

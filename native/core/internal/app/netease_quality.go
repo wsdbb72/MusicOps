@@ -112,6 +112,10 @@ func analyzeNeteaseFLACSpectrum(ctx context.Context, data []byte) (neteaseSpectr
 		if highDB > maxDB {
 			maxDB = highDB
 		}
+		// 任意一段窗口已证明 22.05kHz 以上存在真实音乐能量，立即短路返回真 Hi-Res，省去其余窗口解码。
+		if maxDB >= -65 {
+			break
+		}
 	}
 	if analyzed == 0 {
 		if lastErr != nil {

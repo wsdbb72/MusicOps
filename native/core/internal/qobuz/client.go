@@ -662,43 +662,81 @@ func (c *Client) DownloadAudio(ctx context.Context, fileURL string, maxBytes int
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", c.userAgent)
 	dlClient := c.downloadHTTP
 	if dlClient == nil {
 		dlClient = c.http
 	}
-	resp, err := dlClient.Do(req)
-	if err != nil {
-		return nil, err
+	backoff := []time.Duration{350 * time.Millisecond, 1000 * time.Millisecond}
+	var lastErr error
+	for attempt := 0; attempt <= len(backoff); attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", c.userAgent)
+		resp, err := dlClient.Do(req)
+		if err != nil {
+			lastErr = err
+			if attempt >= len(backoff) || ctx.Err() != nil {
+				return nil, err
+			}
+			if !waitQobuzBackoff(ctx, backoff[attempt]) {
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			resp.Body.Close()
+			return nil, ErrRateLimited
+		}
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			resp.Body.Close()
+			return nil, ErrAuthRequired
+		}
+		if resp.StatusCode >= 500 && resp.StatusCode < 600 {
+			lastErr = fmt.Errorf("qobuz audio download returned HTTP %d", resp.StatusCode)
+			resp.Body.Close()
+			if attempt >= len(backoff) {
+				return nil, lastErr
+			}
+			if !waitQobuzBackoff(ctx, backoff[attempt]) {
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			status := resp.StatusCode
+			resp.Body.Close()
+			return nil, fmt.Errorf("qobuz audio download returned HTTP %d", status)
+		}
+		if resp.ContentLength > maxBytes {
+			resp.Body.Close()
+			return nil, ErrTooLarge
+		}
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+		resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			if attempt >= len(backoff) || ctx.Err() != nil {
+				return nil, readErr
+			}
+			if !waitQobuzBackoff(ctx, backoff[attempt]) {
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		if int64(len(data)) > maxBytes {
+			return nil, ErrTooLarge
+		}
+		if len(data) < 4 || string(data[:4]) != "fLaC" {
+			return nil, ErrInvalidAudio
+		}
+		return data, nil
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, ErrRateLimited
-	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, ErrAuthRequired
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("qobuz audio download returned HTTP %d", resp.StatusCode)
-	}
-	if resp.ContentLength > maxBytes {
-		return nil, ErrTooLarge
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > maxBytes {
-		return nil, ErrTooLarge
-	}
-	if len(data) < 4 || string(data[:4]) != "fLaC" {
-		return nil, ErrInvalidAudio
-	}
-	return data, nil
+	return nil, lastErr
 }
 
 // Verify checks that Qobuz credentials can authenticate, search, and sign a
@@ -791,25 +829,68 @@ func wrapRedirectStripAuth(prev func(*http.Request, []*http.Request) error) func
 	}
 }
 
+func waitQobuzBackoff(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 func (c *Client) getBytes(ctx context.Context, rawURL string, headers map[string]string, limit int64) ([]byte, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, 0, err
-	}
-	req.Header.Set("User-Agent", c.userAgent)
-	for k, v := range headers {
-		if v != "" {
-			req.Header.Set(k, v)
+	backoff := []time.Duration{350 * time.Millisecond, 1000 * time.Millisecond}
+	var lastErr error
+	var lastStatus int
+	for attempt := 0; attempt <= len(backoff); attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
 		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, 0, err
+		}
+		req.Header.Set("User-Agent", c.userAgent)
+		for k, v := range headers {
+			if v != "" {
+				req.Header.Set(k, v)
+			}
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			lastErr = err
+			if attempt >= len(backoff) || ctx.Err() != nil {
+				return nil, 0, err
+			}
+			if !waitQobuzBackoff(ctx, backoff[attempt]) {
+				return nil, 0, ctx.Err()
+			}
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, limit))
+		status := resp.StatusCode
+		resp.Body.Close()
+		lastStatus = status
+		if readErr != nil {
+			lastErr = readErr
+			if attempt >= len(backoff) || ctx.Err() != nil {
+				return nil, status, readErr
+			}
+			if !waitQobuzBackoff(ctx, backoff[attempt]) {
+				return nil, status, ctx.Err()
+			}
+			continue
+		}
+		if status >= 500 && status < 600 && attempt < len(backoff) {
+			lastErr = fmt.Errorf("qobuz HTTP %d", status)
+			if !waitQobuzBackoff(ctx, backoff[attempt]) {
+				return nil, status, ctx.Err()
+			}
+			continue
+		}
+		return body, status, nil
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit))
-	if err != nil {
-		return nil, resp.StatusCode, err
-	}
-	return body, resp.StatusCode, nil
+	return nil, lastStatus, lastErr
 }

@@ -173,8 +173,25 @@ func localWorkflowQualityRank(local localWorkflowTrack) candidateQualityRank {
 			return candidateQualityRank{LossySource: 1}
 		}
 		switch codec {
-		case "alac", "wav", "aiff", "aif", "dsd", "dsf", "dff":
-			return candidateQualityRank{Lossless: 1, BitDepth: 16, SampleRate: 44100}
+		case "dsd", "dsf", "dff", "dsd_lsbf", "dsd_msbf", "dsd_lsbf_planar", "dsd_msbf_planar":
+			// DSD 排在所有 PCM Hi-Res 之上，绝不允许被升级任务用 PCM 降级替换。
+			return candidateQualityRank{HiRes: 1, Lossless: 1, BitDepth: 32, SampleRate: 2822400}
+		case "alac", "wav", "aiff", "aif", "ape", "wv", "wavpack":
+			rank := candidateQualityRank{Lossless: 1, BitDepth: 16, SampleRate: 44100}
+			if local.Path != "" {
+				if rate, _, bits, err := streamInfoFor(local.Path, codec); err == nil {
+					if bits > 0 {
+						rank.BitDepth = bits
+					}
+					if rate > 0 {
+						rank.SampleRate = int(rate)
+					}
+				}
+			}
+			if rank.BitDepth >= 24 || rank.SampleRate > 44100 {
+				rank.HiRes = 1
+			}
+			return rank
 		default:
 			return candidateQualityRank{LossySource: 1}
 		}
@@ -375,6 +392,10 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 			}
 			return "", "qobuz 已取消", downloadpolicy.ClassNetwork, true
 		}
+		// 元数据剪枝：已有暂存无损时，若该候选标称最高音质都不高于已取得的 bestRank，跳过不发 getFileUrl。
+		if bestPath != "" && !streamCandidateImproves(bestRank, qobuzTrackQualityRank(track)) {
+			continue
+		}
 		fileRes, err := client.GetBestLosslessFileURL(ctx, token, track.ID, maxFormat)
 		if err != nil {
 			c := classifyQobuzError(err)
@@ -386,6 +407,11 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 				}
 				return "", "qobuz 暂时不可用：" + strings.Join(notes, "；"), c, true
 			}
+			continue
+		}
+		// 下载前剪枝：getFileUrl 返回的实际音质不高于已取得的 bestRank，跳过避免白下几十 MB FLAC。
+		if bestPath != "" && !streamCandidateImproves(bestRank, qobuzFileQualityRank(fileRes)) {
+			notes = append(notes, fmt.Sprintf("候选 %s 实际规格（%d-bit/%.1fkHz）不高于已取得候选，跳过下载", track.ID, fileRes.BitDepth, fileRes.SamplingRate))
 			continue
 		}
 		if !a.qobuzUpgradeAdmitsWithSettings(plan, fileRes) {
@@ -442,7 +468,9 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 			a.discardSupersededStreamStaging(stagedPath)
 			notes = append(notes, fmt.Sprintf("候选 %s 音质不高于已取得的无损候选", track.ID))
 		}
-		if bestRank.qualityTier() >= qualityTierHiRes {
+		// 仅在达到最高规格 24-bit/192kHz 时立即结束；若为 24/96 则依赖上方元数据剪枝，
+		// 只有在后续候选标称 24/192 时才继续探测，既不浪费请求也不错失更高规格。
+		if bestRank.BitDepth >= 24 && bestRank.SampleRate >= 192000 {
 			break
 		}
 	}

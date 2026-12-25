@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/reviewai"
@@ -335,6 +336,10 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 	adviseClass := ""
 	qobuzHit := false
 	gamdlHit := false
+	qobuzPath := ""
+	qobuzNote := ""
+	var qobuzRank candidateQualityRank
+	var qobuzEv *workflow.EvidenceInput
 	if a.shouldTryQobuzPriority(*job, plan) {
 		if err := execution.Checkpoint(ctx, "search_qobuz", 0, "Qobuz 最高优先级检索"); err != nil {
 			if errors.Is(err, scheduler.ErrCancelled) {
@@ -349,37 +354,24 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 			qPayload, _ := json.Marshal(map[string]any{
 				"source": "qobuz", "class": qClass, "matched": qPath != "", "note": qNote,
 			})
-			qEv := workflow.EvidenceInput{
+			ev := workflow.EvidenceInput{
 				ID: evidenceID(token.ID, token.Fence, "qobuz"), Kind: "api", Source: "qobuz",
 				SubjectID: plan.RootJobID, Payload: qPayload,
 			}
+			qobuzEv = &ev
 			if qPath != "" {
-				qobuzHit = true
-				plan.QobuzStagedPath = qPath
-				sites := make([]searchdecision.SiteReport, 0, len(searchdecision.TrackerSites))
-				for _, site := range searchdecision.TrackerSites {
-					sites = append(sites, searchdecision.SiteReport{
-						Site: site, Status: "DISABLED", ExpectedTitle: plan.ExpectedTitle,
-					})
-				}
-				report = searchdecision.Report{
-					Scene:               job.Scene,
-					IdentityConfirmed:   plan.Identity.IdentityConfirmed,
-					StreamingEnabled:    true,
-					QobuzPriorityHit:    true,
-					RetryCount:          job.SearchRetryCount,
-					RateLimitRetryCount: job.RateLimitRetryCount,
-					AIResearchCount:     job.AIResearchCount,
-					Query:               plan.Query,
-					Sites:               sites,
-				}
-				evidence = []workflow.EvidenceInput{qEv}
-			} else {
-				evidence = append(evidence, qEv)
+				qobuzPath = qPath
+				qobuzNote = qNote
+				qobuzRank = stagedAudioQualityRank(qPath)
 			}
+			evidence = append(evidence, ev)
 		}
 	}
-	if !qobuzHit && a.shouldTryGamdlPriority(*job, plan) {
+	// 按序音质降级（Qobuz 24/192 -> AM 24/192 -> Qobuz 24/96 -> AM 24/96 -> Qobuz 16/44.1 -> AM 16/44.1）：
+	// 同音质下 Qobuz 优先；因此 Qobuz 已达到 24-bit/192kHz 封顶时立即短路，
+	// 若 Qobuz 未命中或音质低于 24-bit/192kHz，则继续探测 Apple Music 并在 AM 严格更高时择优采用。
+	qobuzCapped := qobuzPath != "" && qobuzRank.BitDepth >= 24 && qobuzRank.SampleRate >= 192000
+	if !qobuzCapped && a.shouldTryGamdlPriority(*job, plan) {
 		if err := execution.Checkpoint(ctx, "search_applemusic", 0, "Apple Music gamdl 优先检索"); err != nil {
 			if errors.Is(err, scheduler.ErrCancelled) {
 				return scheduler.Outcome{}, a.stop(execution)
@@ -397,30 +389,50 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 				ID: evidenceID(token.ID, token.Fence, "applemusic"), Kind: "api", Source: "applemusic",
 				SubjectID: plan.RootJobID, Payload: gPayload,
 			}
+			evidence = append(evidence, gEv)
 			if gPath != "" {
-				gamdlHit = true
-				plan.GamdlStagedPath = gPath
-				sites := make([]searchdecision.SiteReport, 0, len(searchdecision.TrackerSites))
-				for _, site := range searchdecision.TrackerSites {
-					sites = append(sites, searchdecision.SiteReport{
-						Site: site, Status: "DISABLED", ExpectedTitle: plan.ExpectedTitle,
-					})
+				gRank := stagedAudioQualityRank(gPath)
+				if qobuzPath == "" || compareCandidateSoundQuality(gRank, qobuzRank) > 0 {
+					if qobuzPath != "" {
+						a.discardSupersededStreamStaging(qobuzPath)
+						qobuzPath = ""
+					}
+					gamdlHit = true
+					plan.GamdlStagedPath = gPath
+					plan.GamdlNote = gNote
+				} else {
+					// 同音质或 Qobuz 更高：严格保持 Qobuz 优先，清理多余的 AM 暂存文件。
+					a.discardSupersededStreamStaging(gPath)
 				}
-				report = searchdecision.Report{
-					Scene:               job.Scene,
-					IdentityConfirmed:   plan.Identity.IdentityConfirmed,
-					StreamingEnabled:    true,
-					GamdlPriorityHit:    true,
-					RetryCount:          job.SearchRetryCount,
-					RateLimitRetryCount: job.RateLimitRetryCount,
-					AIResearchCount:     job.AIResearchCount,
-					Query:               plan.Query,
-					Sites:               sites,
-				}
-				evidence = append(evidence, gEv)
-			} else {
-				evidence = append(evidence, gEv)
 			}
+		}
+	}
+	if !gamdlHit && qobuzPath != "" {
+		qobuzHit = true
+		plan.QobuzStagedPath = qobuzPath
+		plan.QobuzNote = qobuzNote
+		if qobuzEv != nil && len(evidence) == 0 {
+			evidence = []workflow.EvidenceInput{*qobuzEv}
+		}
+	}
+	if qobuzHit || gamdlHit {
+		sites := make([]searchdecision.SiteReport, 0, len(searchdecision.TrackerSites))
+		for _, site := range searchdecision.TrackerSites {
+			sites = append(sites, searchdecision.SiteReport{
+				Site: site, Status: "DISABLED", ExpectedTitle: plan.ExpectedTitle,
+			})
+		}
+		report = searchdecision.Report{
+			Scene:               job.Scene,
+			IdentityConfirmed:   plan.Identity.IdentityConfirmed,
+			StreamingEnabled:    true,
+			QobuzPriorityHit:    qobuzHit,
+			GamdlPriorityHit:    gamdlHit,
+			RetryCount:          job.SearchRetryCount,
+			RateLimitRetryCount: job.RateLimitRetryCount,
+			AIResearchCount:     job.AIResearchCount,
+			Query:               plan.Query,
+			Sites:               sites,
 		}
 	}
 	if !qobuzHit && !gamdlHit {
@@ -563,40 +575,62 @@ func (a *App) observe(ctx context.Context, execution *scheduler.Execution, job w
 	var allPicks []identityPick
 	var pool []reviewai.Candidate
 	seededSites := map[string]string{}
-	for _, site := range searchdecision.TrackerSites {
-		row := searchdecision.SiteReport{Site: site, ExpectedTitle: plan.ExpectedTitle}
+	type siteSearchOutcome struct {
+		site        string
+		enabled     bool
+		observation trackersearch.Observation
+		err         error
+	}
+	outcomes := make([]siteSearchOutcome, len(searchdecision.TrackerSites))
+	if err := execution.Checkpoint(ctx, "search_trackers", 0, "并发检索已启用站点"); err != nil {
+		return report, nil, "", fmt.Errorf("checkpoint search_trackers: %w", err)
+	}
+	var siteWG sync.WaitGroup
+	for idx, site := range searchdecision.TrackerSites {
 		if !enabled[site] {
+			outcomes[idx] = siteSearchOutcome{site: site, enabled: false}
+			continue
+		}
+		siteWG.Add(1)
+		go func(i int, s string) {
+			defer siteWG.Done()
+			cookie := a.cookieFor(plan.RootJobID, s)
+			observation, searchErr := a.searcher.Search(ctx, trackersearch.Query{
+				Site: s, Text: plan.Query, Cookie: cookie, Synthetic: plan.Synthetic, BaseURL: plan.BaseURL, SolverURL: solverURL, SolverToken: solverToken,
+			})
+			if searchErr == nil && observation.Status == "OK" && !observation.SearchComplete && observation.Pages != nil && observation.Page > 0 && *observation.Pages > observation.Page {
+				next, nextErr := a.searcher.Search(ctx, trackersearch.Query{
+					Site: s, Text: plan.Query, Page: observation.Page + 1, Cookie: cookie, Synthetic: plan.Synthetic, BaseURL: plan.BaseURL, SolverURL: solverURL, SolverToken: solverToken,
+				})
+				if nextErr == nil && next.Status == "OK" {
+					observation.Candidates = append(observation.Candidates, next.Candidates...)
+					if next.Page > 0 {
+						observation.Page = next.Page
+					}
+					if next.Pages != nil {
+						observation.Pages = next.Pages
+					}
+					if next.SearchComplete || (observation.Pages != nil && observation.Page >= *observation.Pages) {
+						observation.SearchComplete = true
+					}
+				}
+			}
+			outcomes[i] = siteSearchOutcome{site: s, enabled: true, observation: observation, err: searchErr}
+		}(idx, site)
+	}
+	siteWG.Wait()
+	for _, item := range outcomes {
+		site := item.site
+		row := searchdecision.SiteReport{Site: site, ExpectedTitle: plan.ExpectedTitle}
+		if !item.enabled {
 			row.Status = "DISABLED"
 			report.Sites = append(report.Sites, row)
 			continue
 		}
-		phase := "search_" + strings.ReplaceAll(site, ".", "_")
-		if err := execution.Checkpoint(ctx, phase, 0, site); err != nil {
-			return report, nil, "", fmt.Errorf("checkpoint %s: %w", phase, err)
+		if item.err != nil {
+			return report, nil, "", item.err
 		}
-		observation, err := a.searcher.Search(ctx, trackersearch.Query{
-			Site: site, Text: plan.Query, Cookie: a.cookieFor(plan.RootJobID, site), Synthetic: plan.Synthetic, BaseURL: plan.BaseURL, SolverURL: solverURL, SolverToken: solverToken,
-		})
-		if err != nil {
-			return report, nil, "", err
-		}
-		if observation.Status == "OK" && !observation.SearchComplete && observation.Pages != nil && observation.Page > 0 && *observation.Pages > observation.Page {
-			next, nextErr := a.searcher.Search(ctx, trackersearch.Query{
-				Site: site, Text: plan.Query, Page: observation.Page + 1, Cookie: a.cookieFor(plan.RootJobID, site), Synthetic: plan.Synthetic, BaseURL: plan.BaseURL, SolverURL: solverURL, SolverToken: solverToken,
-			})
-			if nextErr == nil && next.Status == "OK" {
-				observation.Candidates = append(observation.Candidates, next.Candidates...)
-				if next.Page > 0 {
-					observation.Page = next.Page
-				}
-				if next.Pages != nil {
-					observation.Pages = next.Pages
-				}
-				if next.SearchComplete || (observation.Pages != nil && observation.Page >= *observation.Pages) {
-					observation.SearchComplete = true
-				}
-			}
-		}
+		observation := item.observation
 		row, sitePicks, sitePool := summarizeSiteCandidates(*plan, site, observation)
 		pool = append(pool, sitePool...)
 		allPicks = append(allPicks, sitePicks...)

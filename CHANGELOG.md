@@ -1,3 +1,10 @@
+MusicOps 1.1.22
+
+- **Qobuz / Apple Music 按序音质降级与同音质优先**：`searchOnce` 严格落地 `Qobuz 24/192 → AM 24/192 → Qobuz 24/96 → AM 24/96 → Qobuz 16/44.1 → AM 16/44.1 → 四站 PT → 流媒体回退`；Qobuz 拿到 `24-bit/192kHz` 时立即短路，低于 `24/192` 时继续比对 Apple Music，仅当 AM 音质严格更高时采用 AM，同音质严格保留 Qobuz 并清理多余暂存文件。
+- **Qobuz 检索与下载提速、抗抖动与防降级保护**：修复 `localWorkflowQualityRank` 误将 DSD / 高规格 ALAC / WAV 当作 16/44.1 导致升级任务降级覆盖的缺陷；`tryQobuzStream` 新增元数据剪枝与下载前规格剪枝（不白下低规格 FLAC），仅在命中 `24-bit/192kHz` 时立即停止；`qobuz.Client` 的 API 与音频下载新增 HTTP 5xx 退避重试（最多 2 次）。
+- **Apple Music / gamdl 超时保护与瞬时重试**：`gamdl.Run` 绑定默认 4 分钟单次超时上限防止卡死槽位；`tryGamdlStream` 遇到 wrapper `503` / `worker_busy` 自动退避 2 秒重试 1 次，且入库标签标题同步清洗前导曲序。
+- **四站 PT 并发检索与流媒体回退去重提速**：`observe` 将启用的四站 PT 检索升级为并发执行（保持站点结果与证据严格确定性顺序），耗时降至约 1×；`acquireFallback` 自动跳过已在优先级阶段试过且未命中的 Qobuz / Apple Music，避免重复请求；网易云 Hi-Res 频谱校验在任意窗口确认真 Hi-Res（`≥ -65dB`）后立即短路返回，大幅降低 `ffmpeg` 耗时。
+
 MusicOps 1.1.21
 
 - **信息刮削并发化与去重加速**：批量刮削（FLAC 与非 FLAC）将 `scrapeDescriptionTags` 从逐曲循环提至专辑级仅查询一次，避免整专 N 倍重复请求；专辑简介与歌手简介改为并发抓取，并新增按实例/数据源隔离的 6 小时内存缓存；歌手缺 MBID 或 Wikidata/MusicBrainz 无百科外链时自动按艺人规范名兜底查 Wikipedia（`SearchArtistBio`），提升简介覆盖率。

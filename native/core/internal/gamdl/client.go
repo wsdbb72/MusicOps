@@ -11,7 +11,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
+
+const defaultGamdlRunTimeout = 4 * time.Minute
 
 // ErrAuthExpired marks a gamdl run that failed because the Apple Music login
 // is no longer valid. Callers turn it into the admin alert event.
@@ -216,7 +219,9 @@ func Run(ctx context.Context, cfg Config, url string, secrets []string) (Result,
 	if err := os.MkdirAll(cfg.TempDir, 0o700); err != nil {
 		return Result{}, err
 	}
-	cmd := exec.CommandContext(ctx, cfg.Bin, BuildArgs(cfg, url)...)
+	runCtx, cancel := context.WithTimeout(ctx, defaultGamdlRunTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, cfg.Bin, BuildArgs(cfg, url)...)
 	cmd.Dir = cfg.TempDir
 	cmd.Env = append(SanitizeEnv(os.Environ()), WrapperEnv(cfg)...)
 	var buffer limitedBuffer

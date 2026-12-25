@@ -228,6 +228,21 @@ func (a *App) tryGamdlStream(ctx context.Context, plan SearchPlan) (path, note, 
 			WrapperURL: wrapperURL, WrapperV2: wrapperV2Auth, WrapperAccountURL: wrapperAccountURL,
 		}
 		result, runErr := gamdl.Run(ctx, cfg, candidate.url, secrets)
+		if runErr != nil && !errors.Is(runErr, gamdl.ErrAuthExpired) && isTransientGamdlBusyError(runErr) && ctx.Err() == nil {
+			// wrapper 短暂回收/503 worker_busy 时退避 2 秒重试一次，避免无谓跌落四站/流媒体。
+			timer := time.NewTimer(2 * time.Second)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+			case <-timer.C:
+				_ = os.RemoveAll(dir)
+				if retryDir, retryMkErr := os.MkdirTemp(a.workPath("incoming"), "gamdl-"); retryMkErr == nil {
+					dir = retryDir
+					cfg.OutputDir, cfg.TempDir = dir, dir
+					result, runErr = gamdl.Run(ctx, cfg, candidate.url, secrets)
+				}
+			}
+		}
 		if runErr != nil {
 			_ = os.RemoveAll(dir)
 			if errors.Is(runErr, gamdl.ErrAuthExpired) {
@@ -347,9 +362,9 @@ func (a *App) stageGamdlAudio(ctx context.Context, plan SearchPlan, candidate ap
 	}
 	albumArtist = sanitizeNonCompilationAlbumArtist(raw, albumArtist, candidate.song.Artist, plan.ExpectedArtist)
 	syncArtistTagAliases(raw, artists, albumArtist)
-	title := strings.TrimSpace(candidate.song.Name)
+	title := stripLeadingTrackNumberFromTitle(strings.TrimSpace(candidate.song.Name))
 	if title == "" {
-		title = strings.TrimSpace(firstNonEmpty(plan.PlaylistTrack, plan.ExpectedTitle))
+		title = stripLeadingTrackNumberFromTitle(strings.TrimSpace(firstNonEmpty(plan.PlaylistTrack, plan.ExpectedTitle)))
 	}
 	if err := flactags.Write(path, flactags.Tags{
 		Title: title, Album: candidate.song.Album, AlbumArtist: albumArtist, Raw: raw,
@@ -383,6 +398,14 @@ func (a *App) gamdlUpgradeAdmits(plan SearchPlan, rank candidateQualityRank) boo
 		}
 	}
 	return false
+}
+
+func isTransientGamdlBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "worker_busy") || strings.Contains(lower, "503") || strings.Contains(lower, "temporarily unavailable")
 }
 
 func gamdlProbeAudioCodec(ctx context.Context, path string) (string, error) {

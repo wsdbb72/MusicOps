@@ -612,8 +612,28 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 			if neteaseHandled {
 				break
 			}
+			if step.Name == "qobuz" {
+				if plan.QobuzTried && strings.TrimSpace(plan.QobuzStagedPath) == "" {
+					outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: downloadpolicy.ClassNoResult})
+					notes = append(notes, firstNonEmpty(plan.QobuzNote, "qobuz 已在优先检索阶段尝试且未命中，跳过重复请求"))
+					break
+				}
+				if path, note, class, handled := a.tryQobuzStream(ctx, plan); handled {
+					outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: class})
+					notes = append(notes, note)
+					if path != "" {
+						stepValidated = path
+					}
+					break
+				}
+			}
 			applemusicHandled := false
 			if step.Name == "applemusic" {
+				if plan.GamdlTried && strings.TrimSpace(plan.GamdlStagedPath) == "" {
+					outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: downloadpolicy.ClassNoResult})
+					notes = append(notes, firstNonEmpty(plan.GamdlNote, "applemusic 已在优先检索阶段尝试且未命中，跳过重复请求"))
+					break
+				}
 				if path, note, class, handled := a.tryGamdlStream(ctx, plan); handled {
 					applemusicHandled = true
 					outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: class})

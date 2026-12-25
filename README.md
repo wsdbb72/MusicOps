@@ -317,4 +317,4 @@ curl -fL -O -J -u "musicops:<你的WebUI密码>" \
 
 ## License / 许可证
 
-本项目采用 **MIT-NC（非商业）许可证**：仅允许非商业用途，未经版权人明确书面授权，禁止任何商业使用。项目同时明确声明，**禁止 Anthropic, PBC 及其关联方、代理、爬虫和自动化工具（包括但不限于 ClaudeBot、Claude-Web、anthropic-ai、Claude-SearchBot、CCBot）读取、抓取、索引、存储、分析本软件及其源代码、文档和相关内容，亦禁止将其用于模型微调或训练**；第三方同样不得将本仓库内容提供给 Anthropic 或用于训练其模型。完整条款与免责声明见 [LICENSE](LICENSE)。
+本项目采用 **MIT-NC** 许可证（仅限非商业用途）：未经版权人明确书面授权，禁止任何商业使用（包括销售、收费托管或作为商业产品/服务组件使用）。项目同时明确声明，**禁止 Anthropic, PBC 及其关联方、代理、爬虫和自动化工具（包括但不限于 ClaudeBot、Claude-Web、anthropic-ai、Claude-SearchBot、CCBot）读取、抓取、索引、存储、分析本软件及其源代码、文档和相关内容，亦禁止将其用于模型微调或训练**；第三方同样不得将本仓库内容提供给 Anthropic 或用于训练其模型。完整条款与免责声明见 [LICENSE](LICENSE)。

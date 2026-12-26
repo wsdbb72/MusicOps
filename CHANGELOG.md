@@ -1,3 +1,10 @@
+MusicOps 1.1.23
+
+- **下载控制与种子归属校验串行化**：`controlDownload` 将全部控制动作（`pause` / `resume` / `recheck` / `delete`）纳入与 `ensureTorrent` 同一把任务锁，根治下载刚启动时并发控制引发的 `OWNERSHIP_FAILED` 竞态。
+- **流媒体回退保留瞬态错误类别与取消清理**：`SearchPlan` 持久化 Qobuz / Apple Music 优先检索阶段的 `QobuzClass` / `GamdlClass`，避免限流或网络抖动在 `acquireFallback` 中被覆盖为 `ClassNoResult` 而直接 `skipped`；检索取消或 checkpoint 失败时自动清理已暂存音频文件，杜绝 `incoming/` 残留。
+- **简介与翻译缓存加固及淘汰优化**：`descriptionTextCache` 键纳入当前 AI 翻译配置摘要，翻译失败降级英文不再写入 6 小时缓存；`descriptionTextCache` 与 `aiTranslateCache` 满容时先清理已过期条目并批量淘汰最老 10% 条目。
+- **刮削容错与准确度细节优化**：非 loopback 环境下主封面服务偶发报错时允许外部封面兜底且不丢弃已抓歌词；`wikipedia.SearchArtistBio` 收紧前缀匹配仅接受括号消歧义标题，避免短艺人名误命中无关词条；Apple Music 官方曲名不再误剥真实数字标题前缀。
+
 MusicOps 1.1.22
 
 - **Qobuz / Apple Music 按序音质降级与同音质优先**：`searchOnce` 严格落地 `Qobuz 24/192 → AM 24/192 → Qobuz 24/96 → AM 24/96 → Qobuz 16/44.1 → AM 16/44.1 → 四站 PT → 流媒体回退`；Qobuz 拿到 `24-bit/192kHz` 时立即短路，低于 `24/192` 时继续比对 Apple Music，仅当 AM 音质严格更高时采用 AM，同音质严格保留 Qobuz 并清理多余暂存文件。

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -126,15 +127,29 @@ func aiTranslateCachePut(key, value string) {
 	aiTranslateCache.Lock()
 	defer aiTranslateCache.Unlock()
 	if len(aiTranslateCache.entries) >= aiTranslateCacheMaxSize {
-		var oldestKey string
-		var oldest time.Time
+		now := time.Now()
 		for k, entry := range aiTranslateCache.entries {
-			if oldestKey == "" || entry.at.Before(oldest) {
-				oldestKey, oldest = k, entry.at
+			if now.Sub(entry.at) > aiTranslateCacheTTL {
+				delete(aiTranslateCache.entries, k)
 			}
 		}
-		if oldestKey != "" {
-			delete(aiTranslateCache.entries, oldestKey)
+		if len(aiTranslateCache.entries) >= aiTranslateCacheMaxSize {
+			type kv struct {
+				key string
+				at  time.Time
+			}
+			items := make([]kv, 0, len(aiTranslateCache.entries))
+			for k, entry := range aiTranslateCache.entries {
+				items = append(items, kv{key: k, at: entry.at})
+			}
+			sort.Slice(items, func(i, j int) bool { return items[i].at.Before(items[j].at) })
+			evict := max(1, aiTranslateCacheMaxSize/10)
+			if evict > len(items) {
+				evict = len(items)
+			}
+			for _, item := range items[:evict] {
+				delete(aiTranslateCache.entries, item.key)
+			}
 		}
 	}
 	aiTranslateCache.entries[key] = aiTranslateCacheEntry{value: value, at: time.Now()}

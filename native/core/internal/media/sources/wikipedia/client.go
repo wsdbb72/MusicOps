@@ -128,6 +128,7 @@ func (c *Client) SearchArtistBio(ctx context.Context, artist, lang string) (sour
 		if want == "" {
 			return true, true
 		}
+		lowerArtist := strings.ToLower(strings.TrimSpace(artist))
 		fallback := ""
 		for _, item := range response.Query.Search {
 			got := compactArticleName(item.Title)
@@ -135,7 +136,9 @@ func (c *Client) SearchArtistBio(ctx context.Context, artist, lang string) (sour
 				article = item.Title
 				break
 			}
-			if fallback == "" && strings.HasPrefix(got, want) {
+			lowerTitle := strings.ToLower(strings.TrimSpace(item.Title))
+			if fallback == "" && lowerArtist != "" &&
+				(strings.HasPrefix(lowerTitle, lowerArtist+" (") || strings.HasPrefix(lowerTitle, lowerArtist+"（")) {
 				fallback = item.Title
 			}
 		}

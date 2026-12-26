@@ -614,7 +614,7 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 			}
 			if step.Name == "qobuz" {
 				if plan.QobuzTried && strings.TrimSpace(plan.QobuzStagedPath) == "" {
-					outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: downloadpolicy.ClassNoResult})
+					outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: firstNonEmpty(plan.QobuzClass, downloadpolicy.ClassNoResult)})
 					notes = append(notes, firstNonEmpty(plan.QobuzNote, "qobuz 已在优先检索阶段尝试且未命中，跳过重复请求"))
 					break
 				}
@@ -630,7 +630,7 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 			applemusicHandled := false
 			if step.Name == "applemusic" {
 				if plan.GamdlTried && strings.TrimSpace(plan.GamdlStagedPath) == "" {
-					outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: downloadpolicy.ClassNoResult})
+					outcomes = append(outcomes, downloadpolicy.Outcome{Source: step.Name, Class: firstNonEmpty(plan.GamdlClass, downloadpolicy.ClassNoResult)})
 					notes = append(notes, firstNonEmpty(plan.GamdlNote, "applemusic 已在优先检索阶段尝试且未命中，跳过重复请求"))
 					break
 				}

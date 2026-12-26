@@ -362,7 +362,7 @@ func (a *App) stageGamdlAudio(ctx context.Context, plan SearchPlan, candidate ap
 	}
 	albumArtist = sanitizeNonCompilationAlbumArtist(raw, albumArtist, candidate.song.Artist, plan.ExpectedArtist)
 	syncArtistTagAliases(raw, artists, albumArtist)
-	title := stripLeadingTrackNumberFromTitle(strings.TrimSpace(candidate.song.Name))
+	title := strings.TrimSpace(candidate.song.Name)
 	if title == "" {
 		title = stripLeadingTrackNumberFromTitle(strings.TrimSpace(firstNonEmpty(plan.PlaylistTrack, plan.ExpectedTitle)))
 	}

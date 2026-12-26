@@ -64,9 +64,11 @@ type SearchPlan struct {
 	AcquireCandidates []AcquireCandidate `json:"acquire_candidates,omitempty"`
 	QobuzStagedPath   string             `json:"qobuz_staged_path,omitempty"`
 	QobuzNote         string             `json:"qobuz_note,omitempty"`
+	QobuzClass        string             `json:"qobuz_class,omitempty"`
 	QobuzTried        bool               `json:"qobuz_tried,omitempty"`
 	GamdlStagedPath   string             `json:"gamdl_staged_path,omitempty"`
 	GamdlNote         string             `json:"gamdl_note,omitempty"`
+	GamdlClass        string             `json:"gamdl_class,omitempty"`
 	GamdlTried        bool               `json:"gamdl_tried,omitempty"`
 	// UpgradeHiRes 是检索时读到的 16-bit 追升 Hi-Res 开关快照；nil 表示沿用默认开启。
 	UpgradeHiRes *bool    `json:"upgrade_hires,omitempty"`
@@ -351,6 +353,7 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 		if handled {
 			plan.QobuzTried = true
 			plan.QobuzNote = qNote
+			plan.QobuzClass = qClass
 			qPayload, _ := json.Marshal(map[string]any{
 				"source": "qobuz", "class": qClass, "matched": qPath != "", "note": qNote,
 			})
@@ -373,6 +376,9 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 	qobuzCapped := qobuzPath != "" && qobuzRank.BitDepth >= 24 && qobuzRank.SampleRate >= 192000
 	if !qobuzCapped && a.shouldTryGamdlPriority(*job, plan) {
 		if err := execution.Checkpoint(ctx, "search_applemusic", 0, "Apple Music gamdl 优先检索"); err != nil {
+			if qobuzPath != "" {
+				a.discardSupersededStreamStaging(qobuzPath)
+			}
 			if errors.Is(err, scheduler.ErrCancelled) {
 				return scheduler.Outcome{}, a.stop(execution)
 			}
@@ -382,6 +388,7 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 		if handled {
 			plan.GamdlTried = true
 			plan.GamdlNote = gNote
+			plan.GamdlClass = gClass
 			gPayload, _ := json.Marshal(map[string]any{
 				"source": "applemusic", "class": gClass, "matched": gPath != "", "note": gNote,
 			})
@@ -456,6 +463,14 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 	// job lands in needs_review/interrupted (task recovery_required)
 	// — the designed outcome for a search cancelled mid-flight.
 	if err := a.cancelled(ctx, execution); err != nil {
+		if plan.QobuzStagedPath != "" {
+			a.discardSupersededStreamStaging(plan.QobuzStagedPath)
+			plan.QobuzStagedPath = ""
+		}
+		if plan.GamdlStagedPath != "" {
+			a.discardSupersededStreamStaging(plan.GamdlStagedPath)
+			plan.GamdlStagedPath = ""
+		}
 		return scheduler.Outcome{}, err
 	}
 	neteaseSource := !qobuzHit && !gamdlHit && isNeteasePlaylistFallback(job.BatchID, plan) && report.SelectedSite == ""

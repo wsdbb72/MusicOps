@@ -1608,8 +1608,8 @@ func (a *App) fetchArtworkContext(ctx context.Context, lyricsBase, coverBase, ar
 		}()
 	}
 	wg.Wait()
-	// 当配置的封面服务未找到结果且非本机回环 mock 测试环境时，回退至苹果/Deezer 公开目录封面。
-	if len(cover) == 0 && coverErr == nil && coverTarget.configured() && strings.TrimSpace(coverBase) == "" && !loopbackURL(coverTarget.URL) {
+	// 当配置的封面服务未找到结果或偶发报错且非本机回环 mock 测试环境时，回退至苹果/Deezer 公开目录封面。
+	if len(cover) == 0 && ctx.Err() == nil && coverTarget.configured() && strings.TrimSpace(coverBase) == "" && !loopbackURL(coverTarget.URL) {
 		cover = a.fallbackExternalCoverBytes(ctx, artist, title)
 	}
 	if !instrumental {

@@ -10,14 +10,17 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/downloadpolicy"
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
 	"github.com/wsdbb72/MusicOps/native/core/internal/qobuz"
+	"github.com/wsdbb72/MusicOps/native/core/internal/songversion"
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
 )
 
@@ -57,9 +60,21 @@ func (a *App) shouldTryQobuzPriority(job workflow.Job, plan SearchPlan) bool {
 	}
 }
 
+var streamingFeatBracketExpr = regexp.MustCompile(`(?i)\s*[\(\[（【]\s*(?:feat\.?|ft\.?|featuring)\s+[^\(\)\[\]（）【】]+[\)\]）】]`)
+
+func cleanStreamingSearchTitle(raw string) string {
+	cleaned := songversion.StripPromoAnnotations(strings.TrimSpace(raw))
+	cleaned = streamingFeatBracketExpr.ReplaceAllString(cleaned, "")
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	if cleaned == "" {
+		return strings.TrimSpace(raw)
+	}
+	return cleaned
+}
+
 func qobuzSearchQueries(plan SearchPlan) []string {
 	seen := map[string]bool{}
-	out := make([]string, 0, 3)
+	out := make([]string, 0, 5)
 	add := func(raw string) {
 		q := strings.TrimSpace(raw)
 		if q == "" {
@@ -76,15 +91,42 @@ func qobuzSearchQueries(plan SearchPlan) []string {
 	if trackTitle == "" {
 		trackTitle = strings.TrimSpace(plan.ExpectedTitle)
 	}
-	primaryArtist := strings.TrimSpace(strings.SplitN(strings.TrimSpace(plan.ExpectedArtist), " / ", 2)[0])
-	if primaryArtist != "" && trackTitle != "" {
+	cleanTitle := cleanStreamingSearchTitle(trackTitle)
+	primaryArtist := ""
+	if credits := streamCreditArtists(plan.ExpectedArtist); len(credits) > 0 {
+		primaryArtist = strings.TrimSpace(credits[0])
+	}
+	if primaryArtist == "" {
+		primaryArtist = strings.TrimSpace(strings.SplitN(strings.TrimSpace(plan.ExpectedArtist), " / ", 2)[0])
+	}
+	latinArtist := artistnorm.LatinAlias(primaryArtist)
+	if primaryArtist != "" && cleanTitle != "" {
+		add(primaryArtist + " " + cleanTitle)
+	}
+	if primaryArtist != "" && trackTitle != "" && trackTitle != cleanTitle {
 		add(primaryArtist + " " + trackTitle)
 	}
-	add(plan.Query)
-	if trackTitle != "" && trackTitle != plan.Query {
+	if latinArtist != "" && !strings.EqualFold(latinArtist, primaryArtist) && cleanTitle != "" {
+		add(latinArtist + " " + cleanTitle)
+	}
+	if cleanTitle != "" {
+		add(cleanTitle)
+	}
+	if trackTitle != "" && trackTitle != cleanTitle {
 		add(trackTitle)
 	}
+	add(plan.Query)
 	return out
+}
+
+func isGenericAlbumArtist(artist string) bool {
+	folded := strings.ToLower(strings.TrimSpace(artist))
+	switch folded {
+	case "", "various artists", "various", "va", "v.a.", "群星", "合辑", "合集", "电影原声", "原声带":
+		return true
+	default:
+		return false
+	}
 }
 
 // qobuzTrackArtistIdentity 合并曲目艺人与专辑艺人参与匹配：Qobuz 常以本名登记
@@ -232,11 +274,25 @@ func rankQobuzTracks(plan SearchPlan, tracks []qobuz.Track) []qobuz.Track {
 			ID:       tr.ID,
 			Source:   "qobuz",
 			Name:     tr.FullTitle(),
-			Artist:   qobuzTrackArtistIdentity(tr),
+			Artist:   strings.TrimSpace(tr.Artist),
 			Album:    tr.Album,
 			Duration: tr.Duration,
 		}
 		score, ok := streamCandidateScore(plan, card)
+		// Qobuz 常以本名登记 performer（如 Tim Bergling），而专辑艺人使用广为人知的艺名（Avicii）。
+		// 分别校验避免拼接后触发双射误杀；仍对原始曲目艺人执行防翻唱/DJ 护栏并拒绝合辑通配名。
+		if !ok {
+			albumArtist := strings.TrimSpace(tr.AlbumArtist)
+			if albumArtist != "" && !strings.EqualFold(albumArtist, card.Artist) &&
+				!isGenericAlbumArtist(albumArtist) &&
+				!streamArtistQualifierConflict(plan.ExpectedArtist, card.Artist) {
+				altCard := card
+				altCard.Artist = albumArtist
+				if altScore, altOK := streamCandidateScore(plan, altCard); altOK {
+					score, ok = altScore+5_000, true
+				}
+			}
+		}
 		if !ok {
 			continue
 		}

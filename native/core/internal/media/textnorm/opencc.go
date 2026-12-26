@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -30,6 +31,42 @@ type embeddedCache struct {
 // 调用方必须先检查返回错误；失败只阻止依赖新规则的投影，不应阻断旧目录/播放/搜索。
 func LoadEmbedded() error {
 	return embeddedTables.load(openCCFiles)
+}
+
+// SimplifyHan 使用内置 OpenCC 字表将繁体/异体汉字转为简体，用于跨平台曲名/艺人/专辑匹配；
+// 若字表加载失败则原样返回，永不 panic。
+func SimplifyHan(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if err := LoadEmbedded(); err != nil {
+		return raw
+	}
+	table := embeddedTables.table.Load()
+	if table == nil {
+		return raw
+	}
+	t := *table
+	changed := false
+	for _, r := range raw {
+		if mapped, ok := t[r]; ok && mapped != r {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if mapped, ok := t[r]; ok {
+			b.WriteRune(mapped)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func (cache *embeddedCache) load(source fs.FS) error {

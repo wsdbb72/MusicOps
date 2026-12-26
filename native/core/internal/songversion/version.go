@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/textnorm"
 )
@@ -113,6 +114,78 @@ func Equal(left, right string) bool {
 // direction (the candidate has a qualifier the request lacks, or vice versa).
 func Conflict(expected, candidate string) bool {
 	return !Equal(expected, candidate)
+}
+
+var (
+	promoBracketExpr = regexp.MustCompile(`\s*[\(\[（【]([^\(\)\[\]（）【】]+)[\)\]）】]`)
+	promoKeywordExpr = regexp.MustCompile(`(?i)主题曲|片头曲|片尾曲|插曲|推广曲|宣传曲|印象曲|概念曲|先导曲|广告曲|应援曲|原声带|影视原声|完整版|官方版|正式版|高清版|无损版|\bost\b|电视剧|电影|网剧|动画|动漫|综艺|游戏`)
+	realVersionInBracketExpr = regexp.MustCompile(`(?i)\blive\b|现场|演唱会|\bremix(?:ed|es)?\b|\bmix\b|混音|\bdj\b|\binstrumental\b|\boff[- ]?vocal\b|伴奏|纯音乐|无人声|\bkaraoke\b|卡拉\s*ok|\bacoustic\b|\bunplugged\b|不插电|\bcover(?:ed|ing)?\b|翻唱|翻自|\btribute\b|致敬|\bdemo\b|小样|\bsped[- ]?up\b|\bspeed[- ]?up\b|加速|\bslowed\b|降速|慢速|减速|\bnightcore\b|\breverb\b|降调|升调|\btv\s*size\b|\btvsize\b|\bshort\b|短版|片段|钢琴版|吉他版|粤语版?|日语版?|日文版?|韩语版?|韩文版?|英文版?|英语版?|国语版|普通话版|闽南语版?|台语版?|\benglish\b|\bcantonese\b|\bjapanese\b|\bkorean\b`)
+)
+
+// StripPromoAnnotations 仅剥离网易云等流媒体标题中明确为影视/动漫/游戏/综艺/宣传
+// 说明的括号（例如「孤勇者 (《英雄联盟：双城之战》动画剧集中文主题曲)」、「大鱼 (动画电影《大鱼海棠》印象曲)」），
+// 若括号内含任何真实录制版本词（Live/伴奏/翻唱/Remix/粤语版/TV Size 等）则严格保留，绝不放松防错版护栏。
+func StripPromoAnnotations(title string) string {
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" {
+		return ""
+	}
+	cleaned := promoBracketExpr.ReplaceAllStringFunc(trimmed, func(segment string) string {
+		inner := promoBracketExpr.FindStringSubmatch(segment)
+		if len(inner) < 2 {
+			return segment
+		}
+		foldedInner := textnorm.Fold(inner[1])
+		if !promoKeywordExpr.MatchString(foldedInner) {
+			return segment
+		}
+		if realVersionInBracketExpr.MatchString(foldedInner) {
+			return segment
+		}
+		return ""
+	})
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	if cleaned == "" {
+		return trimmed
+	}
+	return cleaned
+}
+
+// TokensForStreaming 在提取版本 token 前先剥离明确的非版本宣传括号并忽略 remaster
+// （与 PT 链路的 editionKey/versionTokenSet 保持一致），避免把正规 Remaster 发行版或
+// 网易云影视剧主题曲括注误判为版本冲突。
+func TokensForStreaming(text string) []string {
+	raw := Tokens(StripPromoAnnotations(text))
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, tok := range raw {
+		if tok == "remaster" {
+			continue
+		}
+		out = append(out, tok)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// ConflictForStreaming reports whether two streaming titles disagree on real
+// recording-version qualifiers after stripping non-version promo annotations
+// and ignoring remaster tags.
+func ConflictForStreaming(expected, candidate string) bool {
+	a, b := TokensForStreaming(expected), TokensForStreaming(candidate)
+	if len(a) != len(b) {
+		return true
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return true
+		}
+	}
+	return false
 }
 
 // albumQualifierTokens are the version qualifiers that matter when they appear

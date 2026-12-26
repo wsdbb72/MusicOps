@@ -1,3 +1,10 @@
+MusicOps 1.1.24
+
+- **统一 OpenCC 完整繁简归一与 50+ 高频双语艺人别名**：将仓库内置 SHA-256 校验的 OpenCC `TSCharacters.txt` 统一接入 `textnorm.Fold`、`artistnorm` 与 `foldPlaylistMatchText`，彻底消除 Qobuz / Apple Music / 四站 PT 的繁简失配；扩充 50+ 组华语/粤语/日语中英文双名别名表并支持 `LatinAlias` 英文检索回退。
+- **修复 Qobuz 艺人匹配误杀并优化 Qobuz / Apple Music 搜索词**：`rankQobuzTracks` 改为分别校验曲目艺人与专辑艺人（保留防翻唱/DJ 护栏并排除 `Various Artists` 等合辑名），彻底消除本名/艺名（如 `Tim Bergling` / `Avicii`）与 OST 曲目误杀；`qobuzSearchQueries` 优先使用剥离宣传括号与 `feat.` 后的干净主标题及英文艺名回退，避免网易云错误专辑名污染检索。
+- **流媒体版本比对豁免 Remaster 并剥离影视宣传括号**：`songversion` 新增 `StripPromoAnnotations` 与 `ConflictForStreaming`，自动剥离网易云影视/综艺/游戏/宣传说明括号并豁免 `(Remastered)` 发行版，同时 100% 严格保留 `Live / 伴奏 / Instrumental / 翻唱 / 粤语版 / TV Size / Acoustic` 等防错版护栏。
+- **合作歌手与四站 PT 抗噪补强**：流媒体匹配兼容曲名内 `(feat. X)`、安全拆分英文逗号多歌手、非翻唱风险目录在主标题精确+版本无冲突+时长差 ≤3s 时容忍合作歌手不完整；四站 PT `reviewmatch` 补齐多歌手别名匹配、不再因网易云错归合辑而误杀 PT 正规原专辑，并兼容 `open.cd` 繁简/别名与前置 `[年份]`。
+
 MusicOps 1.1.23
 
 - **下载控制与种子归属校验串行化**：`controlDownload` 将全部控制动作（`pause` / `resume` / `recheck` / `delete`）纳入与 `ensureTorrent` 同一把任务锁，根治下载刚启动时并发控制引发的 `OWNERSHIP_FAILED` 竞态。

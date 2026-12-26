@@ -710,7 +710,7 @@ func streamCandidateScore(plan SearchPlan, song streamSong) (int64, bool) {
 		// Treating an empty candidate artist as acceptable let unidentified
 		// covers slip through when the engine omitted the credit.
 		if strings.TrimSpace(plan.ExpectedArtist) != "" {
-			if strings.TrimSpace(song.Artist) == "" || !streamArtistIdentityMatches(plan.ExpectedArtist, song.Artist) {
+			if strings.TrimSpace(song.Artist) == "" || !streamArtistsMatchForCard(plan, song) {
 				return 0, false
 			}
 		}
@@ -920,6 +920,34 @@ func containsLatinLetterRune(value string) bool {
 	})
 }
 
+var (
+	streamCommaSuffixExpr = regexp.MustCompile(`(?i)^\s*(?:jr\.?|sr\.?|ii|iii|iv|inc\.?|ltd\.?|co\.?)\b`)
+	streamTitleFeatExpr   = regexp.MustCompile(`(?i)[\(\[（【]\s*(?:feat\.?|ft\.?|featuring)\s+([^\(\)\[\]（）【】]+)[\)\]）】]`)
+)
+
+func splitSafeCommaArtists(value string) string {
+	if !strings.Contains(value, ", ") {
+		return value
+	}
+	parts := strings.Split(value, ", ")
+	if len(parts) < 2 {
+		return value
+	}
+	var out []string
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		if len(out) > 0 && streamCommaSuffixExpr.MatchString(trimmed) {
+			out[len(out)-1] = out[len(out)-1] + ", " + trimmed
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	return strings.Join(out, "\n")
+}
+
 func streamCreditArtists(value string) []string {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -928,10 +956,76 @@ func streamCreditArtists(value string) []string {
 	// "&" is a common catalog separator for collaborations. Keep unspaced "&"
 	// and ASCII "/" intact because they can belong to a single act's name.
 	value = strings.ReplaceAll(value, " & ", "\n")
-	value = strings.ReplaceAll(value, "＆", "\n")
-	value = strings.ReplaceAll(value, "＆", "\n")
 	value = strings.ReplaceAll(value, " ＆ ", "\n")
+	value = strings.ReplaceAll(value, "＆", "\n")
+	value = splitSafeCommaArtists(value)
 	return flattenPlaylistArtists(splitPlaylistArtists(value))
+}
+
+func extractFeatArtistsFromTitle(title string) string {
+	matches := streamTitleFeatExpr.FindAllStringSubmatch(title, -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if len(m) >= 2 && strings.TrimSpace(m[1]) != "" {
+			parts = append(parts, strings.TrimSpace(m[1]))
+		}
+	}
+	return strings.Join(parts, " / ")
+}
+
+// streamArtistsMatchForCard 在严格双射之外，为 Qobuz/Apple Music 等正规版权目录
+// 兼容两类真实元数据差异：
+// 1. 合作歌手被写在曲名括号内（如 Title="Song (feat. B)"、Artist="A" vs 网易云 Artist="A / B"）；
+// 2. 网易云漏标或多标次要合作者，但主歌手已命中、无翻唱/DJ 修饰词、版本一致且时长吻合（<=3s）。
+func streamArtistsMatchForCard(plan SearchPlan, song streamSong) bool {
+	if streamArtistIdentityMatches(plan.ExpectedArtist, song.Artist) {
+		return true
+	}
+	if streamSourceIsCoverRisk(song.Source) {
+		return false
+	}
+	if streamArtistQualifierConflict(plan.ExpectedArtist, song.Artist) {
+		return false
+	}
+	if feat := extractFeatArtistsFromTitle(song.Name); feat != "" {
+		if streamArtistIdentityMatches(plan.ExpectedArtist, song.Artist+" / "+feat) {
+			return true
+		}
+	}
+	// 网易云仅标主歌手、版权目录补全了合作歌手（或反向），仅当版本不冲突且时长吻合时放行。
+	if streamCatalogArtistsMatch(plan.ExpectedArtist, song.Artist) {
+		if plan.ExpectedDuration <= 0 || song.Duration <= 0 || absInt(song.Duration-plan.ExpectedDuration) <= 3 {
+			return true
+		}
+	}
+	// 反向：网易云标了多位合作歌手，版权目录只标了主歌手（且未在标题 feat 中写出），要求主歌手命中且有时长证据吻合。
+	if plan.ExpectedDuration > 0 && song.Duration > 0 && absInt(song.Duration-plan.ExpectedDuration) <= 3 {
+		want := streamCreditArtists(plan.ExpectedArtist)
+		got := streamCreditArtists(song.Artist)
+		if len(want) > 1 && len(got) >= 1 && len(got) < len(want) {
+			allGotInWant := true
+			for _, g := range got {
+				matched := false
+				for _, w := range want {
+					if streamSingleArtistMatches(w, g) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					allGotInWant = false
+					break
+				}
+			}
+			if allGotInWant {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func streamArtistIdentityMatches(expected, actual string) bool {
@@ -1052,7 +1146,7 @@ func streamChineseDJAliasMatches(expected, actual string) bool {
 	return false
 }
 func streamVersionConflict(expected, candidate string) bool {
-	return songversion.Conflict(foldPlaylistMatchText(expected), foldPlaylistMatchText(candidate))
+	return songversion.ConflictForStreaming(foldPlaylistMatchText(expected), foldPlaylistMatchText(candidate))
 }
 
 // streamExpectedVersionText combines the requested track title and album title
@@ -1079,7 +1173,7 @@ func streamAlbumVersionConflict(expected, candidateAlbum string) bool {
 }
 
 func streamPlaylistCardMatches(plan SearchPlan, song streamSong) bool {
-	if !streamArtistIdentityMatches(plan.ExpectedArtist, song.Artist) || !streamTitleIdentityMatches(plan, song) {
+	if !streamArtistsMatchForCard(plan, song) || !streamTitleIdentityMatches(plan, song) {
 		return false
 	}
 	trackTitle := strings.TrimSpace(plan.PlaylistTrack)
@@ -1102,13 +1196,18 @@ func streamTitleIdentityMatches(plan SearchPlan, song streamSong) bool {
 	if neteaseAlternateTitleMatches(expected, song.Name) {
 		return true
 	}
+	cleanExpected := songversion.StripPromoAnnotations(expected)
+	cleanCandidate := songversion.StripPromoAnnotations(song.Name)
+	if (cleanExpected != expected || cleanCandidate != song.Name) && neteaseAlternateTitleMatches(cleanExpected, cleanCandidate) {
+		return true
+	}
 	if streamGelatoRemixAlias(plan, song) || streamGelatoBilingualAlias(plan, song) {
 		return true
 	}
 	if plan.ExpectedDuration > 0 && song.Duration > 0 && absInt(song.Duration-plan.ExpectedDuration) <= 3 &&
 		!streamVersionConflict(expected, song.Name) {
-		base := compactIdentityText(stripNeteaseTitleQualifiers(expected))
-		candidateBase := compactIdentityText(stripNeteaseTitleQualifiers(song.Name))
+		base := compactIdentityText(stripNeteaseTitleQualifiers(cleanExpected))
+		candidateBase := compactIdentityText(stripNeteaseTitleQualifiers(cleanCandidate))
 		// Compare the complete base title rather than a substring: a short
 		// request title like "Hello" must not admit an unrelated longer track
 		// such as "Hello World" merely because the durations are close.

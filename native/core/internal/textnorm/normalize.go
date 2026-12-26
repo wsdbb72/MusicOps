@@ -9,6 +9,8 @@ import (
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
+
+	mediatextnorm "github.com/wsdbb72/MusicOps/native/core/internal/media/textnorm"
 )
 
 // Normalize converts compatibility forms (full-width ASCII, half-width kana,
@@ -48,8 +50,9 @@ func Normalize(value string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
-// Fold is Normalize plus full Unicode case folding. Use it for identity and
-// artist comparisons, never as the display value.
+// Fold is Normalize plus OpenCC Traditional-to-Simplified Han folding and full
+// Unicode case folding. Use it for identity and artist comparisons, never as
+// the display value.
 func Fold(value string) string {
-	return cases.Fold().String(Normalize(value))
+	return cases.Fold().String(mediatextnorm.SimplifyHan(Normalize(value)))
 }

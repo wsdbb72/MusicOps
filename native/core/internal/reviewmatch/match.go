@@ -74,7 +74,9 @@ func CompareSource(source, expectedTitle, expectedArtist string, hit Hit) Result
 	if strings.TrimSpace(expectedTitle) == "" || strings.TrimSpace(hit.Title) == "" || expectedFold == "" || hitFold == "" {
 		return Result{Reason: "missing_title"}
 	}
-	if compilation.MatchString(hitFold+" "+fold(hit.Edition)+" "+fold(strings.Join(hit.Artists, " "))) || compilation.MatchString(expectedFold+" "+fold(expectedArtist)) {
+	// 仅拒绝候选种子本身为合辑/群星/精选的条目；网易云等来源常将单曲错归到合辑或精选集，
+	// 不应因 expectedFold 含合辑字样就误杀 PT 站上的正规原专辑。
+	if compilation.MatchString(hitFold + " " + fold(hit.Edition) + " " + fold(strings.Join(hit.Artists, " "))) {
 		return Result{Reason: "compilation"}
 	}
 	if editionKey(expectedTitle, "") != editionKey(hit.Title, hit.Edition) {
@@ -161,7 +163,7 @@ func artistsAgree(expected string, observed []string) bool {
 		matched := false
 		for i, name := range observed {
 			actual := fold(name)
-			if !used[i] && (actual == part || creditAliasMatches(part, actual)) {
+			if !used[i] && (actual == part || creditAliasMatches(part, actual) || artistnorm.Same(part, name)) {
 				used[i], matched = true, true
 				break
 			}
@@ -253,19 +255,39 @@ func albumBase(title string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
+var openCDLeadingYear = regexp.MustCompile(`^\[\d{4}\]\s*`)
+
 func openCDTitle(artist, album, observed string) bool {
 	artist = fold(artist)
 	album = fold(album)
 	observed = fold(observed)
-	if artist == "" || album == "" || strings.Contains(artist, "/") {
+	observed = openCDLeadingYear.ReplaceAllString(observed, "")
+	if artist == "" || album == "" {
 		return false
 	}
-	prefix := artist + " - " + album
-	if !strings.HasPrefix(observed, prefix) {
-		return false
+	candidates := []string{artist}
+	if parts := strings.Split(strings.ReplaceAll(artist, " & ", " / "), " / "); len(parts) > 1 {
+		if first := strings.TrimSpace(parts[0]); first != "" {
+			candidates = append(candidates, first)
+		}
 	}
-	tail := strings.TrimSpace(observed[len(prefix):])
-	return tail == "" || openCDTail.MatchString(tail)
+	if latin := fold(artistnorm.LatinAlias(artist)); latin != "" {
+		candidates = append(candidates, latin)
+	}
+	if canonical := fold(artistnorm.Canonical(artist)); canonical != "" {
+		candidates = append(candidates, canonical)
+	}
+	for _, a := range candidates {
+		prefix := a + " - " + album
+		if !strings.HasPrefix(observed, prefix) {
+			continue
+		}
+		tail := strings.TrimSpace(observed[len(prefix):])
+		if tail == "" || openCDTail.MatchString(tail) {
+			return true
+		}
+	}
+	return false
 }
 
 func fold(value string) string {

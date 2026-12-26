@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -20,10 +21,13 @@ import (
 // image bytes, and both require the header when one is configured.
 func lrcAPIFake(t *testing.T, lyrics string, cover []byte, authHeader, authValue string) (*httptest.Server, *[]*url.URL) {
 	t.Helper()
+	var mu sync.Mutex
 	seen := []*url.URL{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		copied := *r.URL
+		mu.Lock()
 		seen = append(seen, &copied)
+		mu.Unlock()
 		if authHeader != "" && r.Header.Get(authHeader) != authValue {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return

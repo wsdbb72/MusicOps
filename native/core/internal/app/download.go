@@ -362,15 +362,13 @@ func (a *App) controlDownload(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 	applied := map[string]any{"ok": true, "job_id": id, "action": body.Action}
-	if body.Action == "delete" {
-		// Serialize with ensureTorrent: the control either deletes a torrent
-		// the executor already added, or the executor observes the cancel
-		// before adding. Without this, an add landing after the control's
-		// Delete left a torrent behind, while a cleanup Delete raced the
-		// control's Delete and removed twice.
-		unlock := a.lockKey("download-torrent-" + downloadRecordID(id))
-		defer unlock()
-	}
+	// Serialize with ensureTorrent: the control either acts on a torrent the
+	// executor already added and verified, or the executor observes the updated
+	// job state before adding. Without this, pause/resume/recheck can race
+	// ensureTorrent's stopped-state ownership check (causing OWNERSHIP_FAILED),
+	// and delete can race add/cleanup.
+	unlock := a.lockKey("download-torrent-" + downloadRecordID(id))
+	defer unlock()
 	switch body.Action {
 	case "pause":
 		// Pause the job before the torrent: after this returns, the executor

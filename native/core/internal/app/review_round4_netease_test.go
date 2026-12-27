@@ -242,22 +242,56 @@ func TestNeteaseQRLoginFlowPersistsVaultAndPlaylistSource(t *testing.T) {
 	vaultKey(t)
 	application := newApp(t)
 	application.neteaseStatusRetryWait = time.Millisecond
+	testWeapiSecret := []byte("0123456789abcdef")
+	application.neteaseWeapiTestSecret = testWeapiSecret
 
 	var pollStage atomic.Int32
+	var startNMTID string
+	var sawStart, sawPoll bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/login/qrcode/unikey":
-			if r.URL.Query().Get("type") != "1" {
-				http.Error(w, "bad type", http.StatusBadRequest)
+		case "/weapi/login/qrcode/unikey":
+			if r.Method != http.MethodPost {
+				http.Error(w, "bad method", http.StatusBadRequest)
 				return
 			}
+			payload := decodeNeteaseWeapiForm(t, r, testWeapiSecret)
+			if payload["type"] != float64(1) || payload["csrf_token"] != "" {
+				t.Errorf("unexpected qr start payload: %+v", payload)
+				return
+			}
+			if r.Header.Get("Origin") != "https://music.163.com" || r.Header.Get("Referer") != "https://music.163.com/" ||
+				!strings.Contains(r.Header.Get("User-Agent"), "Chrome/131") {
+				t.Errorf("unexpected qr start headers: %+v", r.Header)
+				return
+			}
+			cookie := r.Header.Get("Cookie")
+			if !strings.Contains(cookie, "os=pc") || !strings.Contains(cookie, "appver="+neteaseQRDesktopAppver) || !strings.Contains(cookie, "channel=netease") || !strings.Contains(cookie, "NMTID=") {
+				t.Errorf("unexpected qr start cookie: %q", cookie)
+				return
+			}
+			for _, part := range strings.Split(cookie, ";") {
+				name, value, _ := strings.Cut(strings.TrimSpace(part), "=")
+				if name == "NMTID" {
+					startNMTID = value
+				}
+			}
+			sawStart = true
+			http.SetCookie(w, &http.Cookie{Name: "NMTID", Value: "qr-start-nmtid", Domain: ".music.163.com", Path: "/"})
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "unikey": "qr-key-abc-123"})
-		case "/api/login/qrcode/client/login":
-			if r.URL.Query().Get("key") != "qr-key-abc-123" || r.URL.Query().Get("type") != "1" {
-				http.Error(w, "bad key", http.StatusBadRequest)
+		case "/weapi/login/qrcode/client/login":
+			payload := decodeNeteaseWeapiForm(t, r, testWeapiSecret)
+			if payload["key"] != "qr-key-abc-123" || payload["type"] != float64(1) || payload["noCheckToken"] != true {
+				t.Errorf("unexpected qr poll payload: %+v", payload)
 				return
 			}
+			cookie := r.Header.Get("Cookie")
+			if !strings.Contains(cookie, "NMTID=qr-start-nmtid") || !strings.Contains(cookie, "appver="+neteaseQRDesktopAppver) {
+				t.Errorf("qr poll did not pass through qr/start NMTID cookie: %q", cookie)
+				return
+			}
+			sawPoll = true
 			switch pollStage.Load() {
 			case 1:
 				_ = json.NewEncoder(w).Encode(map[string]any{"code": 801, "message": "等待扫码"})
@@ -273,7 +307,7 @@ func TestNeteaseQRLoginFlowPersistsVaultAndPlaylistSource(t *testing.T) {
 			}
 		case "/api/w/nuser/account/get":
 			cookie := r.Header.Get("Cookie")
-			if !strings.Contains(cookie, "MUSIC_U=qr-music-u-token") || !strings.Contains(cookie, "os=pc") || !strings.Contains(cookie, "appver=8.10.35") {
+			if !strings.Contains(cookie, "MUSIC_U=qr-music-u-token") || !strings.Contains(cookie, "os=pc") || !strings.Contains(cookie, "appver="+neteaseQRDesktopAppver) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "profile": nil})
 				return
 			}
@@ -294,6 +328,9 @@ func TestNeteaseQRLoginFlowPersistsVaultAndPlaylistSource(t *testing.T) {
 	started := post(t, application, "/v1/settings/streaming/netease/qr/start", map[string]any{})
 	if started["ok"] != true || started["key"] != "qr-key-abc-123" || started["qr_url"] != "https://music.163.com/login?codekey=qr-key-abc-123" {
 		t.Fatalf("unexpected qr start response: %+v", started)
+	}
+	if !sawStart || len(startNMTID) != 32 {
+		t.Fatalf("qr start did not generate a 32-hex NMTID: saw=%v nmtid=%q", sawStart, startNMTID)
 	}
 
 	// 2. Invalid key rejected with 400
@@ -324,6 +361,12 @@ func TestNeteaseQRLoginFlowPersistsVaultAndPlaylistSource(t *testing.T) {
 	}
 
 	// 6. 803 authorized -> saved to Vault + playlist-sources + status logged_in=true
+	// 800 已清除旧会话，重新申请二维码后再轮询授权成功。
+	pollStage.Store(0)
+	restarted := post(t, application, "/v1/settings/streaming/netease/qr/start", map[string]any{})
+	if restarted["key"] != "qr-key-abc-123" {
+		t.Fatalf("restart qr=%+v", restarted)
+	}
 	pollStage.Store(4)
 	res = post(t, application, "/v1/settings/streaming/netease/qr/poll", map[string]any{"key": "qr-key-abc-123"})
 	if res["status"] != "authorized" || res["saved"] != true || res["logged_in"] != true || res["nickname"] != "扫码用户" || res["vip_type"] != float64(11) {
@@ -347,8 +390,14 @@ func TestNeteaseQRLoginFlowPersistsVaultAndPlaylistSource(t *testing.T) {
 	for _, c := range stored {
 		storedMap[c.Name] = c.Value
 	}
-	if storedMap["MUSIC_U"] != "qr-music-u-token" || storedMap["__csrf"] != "qr-csrf-token" || storedMap["NMTID"] != "qr-nmtid-token" || storedMap["os"] != "pc" || storedMap["appver"] != "8.10.35" {
+	if storedMap["MUSIC_U"] != "qr-music-u-token" || storedMap["__csrf"] != "qr-csrf-token" || storedMap["NMTID"] != "qr-nmtid-token" || storedMap["os"] != "pc" || storedMap["appver"] != neteaseQRDesktopAppver {
 		t.Fatalf("stored cookies=%+v", storedMap)
+	}
+	if _, ok := application.neteaseQRGetSession("qr-key-abc-123"); ok {
+		t.Fatal("qr session cache should be cleared after 803 authorization")
+	}
+	if !sawPoll {
+		t.Fatal("qr poll weapi request was not observed")
 	}
 
 	status, err := application.neteaseCookieStatus(context.Background())

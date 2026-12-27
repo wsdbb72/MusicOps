@@ -149,25 +149,30 @@ type App struct {
 	neteaseCookieMu              sync.Mutex
 	neteaseCookieSavedAt         time.Time
 	neteaseStatusRetryWait       time.Duration
-	playlistAuditMu              sync.Mutex
-	proxySaveMu                  sync.Mutex
-	panicLogMu                   sync.Mutex
-	secrets                      map[string]string
-	deletedTorrents              map[string]struct{}
-	proxyConfigErr               string
-	stopSubs                     chan struct{}
-	stopReconcile                chan struct{}
-	stopAutoReview               chan struct{}
-	stopLibraryAuto              chan struct{}
-	libraryAutomation            *libraryAutomationState
-	autoReviewMu                 sync.Mutex
-	autoReviewRetryAt            map[string]time.Time
-	autoReviewAttempts           map[string]int
-	autoReviewRuntime            autoReviewRuntime
-	jobCountRollup               jobCountCache
-	subReusableMu                sync.Mutex
-	subReusableLoaded            bool
-	subReusableByBase            map[string]string
+	neteaseQRMu                  sync.Mutex
+	neteaseQRSessions            map[string]neteaseQRSession
+	// neteaseWeapiTestSecret is a test seam fixing the weapi AES secret so a
+	// loopback fake server can decrypt QR requests. Production leaves it nil.
+	neteaseWeapiTestSecret []byte
+	playlistAuditMu        sync.Mutex
+	proxySaveMu            sync.Mutex
+	panicLogMu             sync.Mutex
+	secrets                map[string]string
+	deletedTorrents        map[string]struct{}
+	proxyConfigErr         string
+	stopSubs               chan struct{}
+	stopReconcile          chan struct{}
+	stopAutoReview         chan struct{}
+	stopLibraryAuto        chan struct{}
+	libraryAutomation      *libraryAutomationState
+	autoReviewMu           sync.Mutex
+	autoReviewRetryAt      map[string]time.Time
+	autoReviewAttempts     map[string]int
+	autoReviewRuntime      autoReviewRuntime
+	jobCountRollup         jobCountCache
+	subReusableMu          sync.Mutex
+	subReusableLoaded      bool
+	subReusableByBase      map[string]string
 	// lastTokenRead bounds the background balance reads to one per site per
 	// minute. The ledger's read hold only exists for failures; a successful
 	// read leaves no trace there, and a 30-second ticker would otherwise read

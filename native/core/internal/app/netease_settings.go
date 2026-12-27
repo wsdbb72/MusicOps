@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -164,11 +163,16 @@ func (a *App) neteaseCookieStatusView(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, status)
 }
 
-// neteaseQRStart 向网易云申请二维码登录 unikey，用于同机 IP 扫码建立独立会话。
+// neteaseQRStart 通过 weapi 申请二维码登录 unikey，并缓存本次设备 Cookie
+// （含 NMTID）供后续 qr/poll 原样携带，避免扫码确认后被风控拒绝。
 func (a *App) neteaseQRStart(w http.ResponseWriter, r *http.Request) {
 	checkCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	body, _, err := a.neteaseGetWithCookies(checkCtx, a.neteaseBase()+"/api/login/qrcode/unikey?type=1", "")
+	deviceCookie := neteaseQRDefaultDeviceCookie()
+	body, respCookies, err := a.neteaseWeapiPost(checkCtx, "/login/qrcode/unikey", map[string]any{
+		"type":       1,
+		"csrf_token": "",
+	}, deviceCookie)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "NETEASE_UNAVAILABLE", "error": err.Error()})
 		return
@@ -192,6 +196,8 @@ func (a *App) neteaseQRStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "NETEASE_UNAVAILABLE", "error": "网易云未返回有效二维码 key"})
 		return
 	}
+	sessionCookie := neteaseMergeCookieHeader(deviceCookie, respCookies)
+	a.neteaseQRPutSession(unikey, sessionCookie)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
 		"key":    unikey,
@@ -199,27 +205,37 @@ func (a *App) neteaseQRStart(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func neteaseCookiesFromQR(respCookies []*http.Cookie, now time.Time) []cookies.Cookie {
-	if len(respCookies) == 0 {
+func (a *App) neteaseQRCookieList(sessionCookie string, respCookies []*http.Cookie, now time.Time) []cookies.Cookie {
+	merged := neteaseMergeCookieHeader(sessionCookie, respCookies)
+	pairs := neteaseCookieHeaderValues(merged)
+	if len(pairs) == 0 {
 		return nil
 	}
-	list := make([]cookies.Cookie, 0, len(respCookies)+2)
-	indexByName := make(map[string]int, len(respCookies)+2)
+	list := make([]cookies.Cookie, 0, len(pairs)+2)
+	indexByName := make(map[string]int, len(pairs)+2)
+	put := func(c cookies.Cookie) {
+		if idx, exists := indexByName[c.Name]; exists {
+			list[idx] = c
+			return
+		}
+		indexByName[c.Name] = len(list)
+		list = append(list, c)
+	}
+	for _, pair := range pairs {
+		put(cookies.Cookie{
+			Name:   pair[0],
+			Value:  pair[1],
+			Domain: neteaseHost,
+			Path:   "/",
+		})
+	}
 	for _, c := range respCookies {
 		converted, ok := neteaseHTTPToVaultCookie(c, now)
 		if !ok {
 			continue
 		}
 		converted.Path = "/"
-		if idx, exists := indexByName[converted.Name]; exists {
-			list[idx] = converted
-		} else {
-			indexByName[converted.Name] = len(list)
-			list = append(list, converted)
-		}
-	}
-	if len(list) == 0 {
-		return nil
+		put(converted)
 	}
 	hasOS := false
 	hasAppver := false
@@ -232,15 +248,16 @@ func neteaseCookiesFromQR(respCookies []*http.Cookie, now time.Time) []cookies.C
 		}
 	}
 	if !hasOS {
-		list = append(list, cookies.Cookie{Name: "os", Value: neteaseDesktopOS, Domain: neteaseHost, Path: "/"})
+		put(cookies.Cookie{Name: "os", Value: neteaseDesktopOS, Domain: neteaseHost, Path: "/"})
 	}
 	if !hasAppver {
-		list = append(list, cookies.Cookie{Name: "appver", Value: neteaseDesktopAppver, Domain: neteaseHost, Path: "/"})
+		put(cookies.Cookie{Name: "appver", Value: neteaseQRDesktopAppver, Domain: neteaseHost, Path: "/"})
 	}
 	return list
 }
 
-// neteaseQRPoll 轮询网易云扫码状态；授权成功（803）时直接捕获 Set-Cookie 写入 Vault 并绑定歌单源。
+// neteaseQRPoll 轮询网易云扫码状态；走 weapi 并原样透传 qr/start 缓存的
+// NMTID 等设备 Cookie，授权成功（803）时合并保存 Set-Cookie 并绑定歌单源。
 func (a *App) neteaseQRPoll(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Key string `json:"key"`
@@ -256,8 +273,16 @@ func (a *App) neteaseQRPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	checkCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	endpoint := a.neteaseBase() + "/api/login/qrcode/client/login?key=" + url.QueryEscape(key) + "&type=1"
-	raw, respCookies, err := a.neteaseGetWithCookies(checkCtx, endpoint, "")
+	sessionCookie, hasSession := a.neteaseQRGetSession(key)
+	if !hasSession || sessionCookie == "" {
+		sessionCookie = neteaseQRDefaultDeviceCookie()
+	}
+	raw, respCookies, err := a.neteaseWeapiPost(checkCtx, "/login/qrcode/client/login", map[string]any{
+		"key":          key,
+		"type":         1,
+		"noCheckToken": true,
+		"csrf_token":   "",
+	}, sessionCookie)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "NETEASE_UNAVAILABLE", "error": err.Error()})
 		return
@@ -274,10 +299,13 @@ func (a *App) neteaseQRPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	switch decoded.Code {
 	case 800:
+		a.neteaseQRDeleteSession(key)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "code": 800, "status": "expired", "message": decoded.Message})
 	case 801:
+		a.neteaseQRPutSession(key, neteaseMergeCookieHeader(sessionCookie, respCookies))
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "code": 801, "status": "waiting", "message": decoded.Message})
 	case 802:
+		a.neteaseQRPutSession(key, neteaseMergeCookieHeader(sessionCookie, respCookies))
 		resp := map[string]any{"ok": true, "code": 802, "status": "scanned", "message": decoded.Message}
 		if nick := strings.TrimSpace(decoded.Nickname); nick != "" {
 			resp["nickname"] = nick
@@ -291,7 +319,7 @@ func (a *App) neteaseQRPoll(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
 		}
-		parsed := neteaseCookiesFromQR(respCookies, a.now())
+		parsed := a.neteaseQRCookieList(sessionCookie, respCookies, a.neteaseNow())
 		if len(parsed) == 0 {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "NETEASE_UNAVAILABLE", "error": "网易云授权成功但未返回有效 Cookie"})
 			return
@@ -304,13 +332,14 @@ func (a *App) neteaseQRPoll(w http.ResponseWriter, r *http.Request) {
 		a.neteaseCookieMu.Lock()
 		_, err = a.vault.Set(neteaseStreamingRef, encoded, neteaseHost)
 		if err == nil {
-			a.neteaseCookieSavedAt = a.now()
+			a.neteaseCookieSavedAt = a.neteaseNow()
 		}
 		a.neteaseCookieMu.Unlock()
 		if err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 			return
 		}
+		a.neteaseQRDeleteSession(key)
 		playlistRef := a.casSaveJSONIfAbsentOrPatch([]byte("app/settings/playlist-sources"), "netease", neteaseStreamingRef) == nil
 		resp := map[string]any{
 			"ok":           true,
@@ -339,11 +368,15 @@ func (a *App) neteaseQRPoll(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, resp)
 	default:
-		writeJSON(w, http.StatusBadGateway, map[string]any{
-			"ok":           false,
-			"code":         "NETEASE_UNAVAILABLE",
-			"netease_code": decoded.Code,
-			"error":        firstNonEmpty(strings.TrimSpace(decoded.Message), "网易云二维码状态异常"),
+		// 8821 / -462 / 400 等风控拒绝是终态，显式返回 rejected 让下游停止轮询。
+		a.neteaseQRDeleteSession(key)
+		message := firstNonEmpty(strings.TrimSpace(decoded.Message), "网易云拒绝扫码登录")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"status":  "rejected",
+			"code":    decoded.Code,
+			"message": message,
+			"error":   message,
 		})
 	}
 }

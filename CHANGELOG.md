@@ -1,3 +1,10 @@
+MusicOps 1.1.27
+
+- **修复网易云扫码登录实机风控拒绝**：`qr/start` 与 `qr/poll` 改用标准 `weapi`（两轮 AES-128-CBC + RSA-1024）加密请求，携带 `Origin`/`Referer`/Chrome 131+ `User-Agent` 以及 `os=pc; appver=3.0.18.203152; channel=netease` 设备 Cookie；生产服务器实测 `weapi` 与 `eapi` 均可返回 `unikey` 和 `801 等待扫码`，最终采用 `weapi`。
+- **会话 Cookie 透传与缓存**：新增按 `unikey` 缓存的临时会话表（互斥锁 + 10 分钟 TTL 自动清理），把 `qr/start` 请求与响应下发的 `NMTID` 等全部设备 Cookie 在 `qr/poll` 时原样携带；`800`/`803`/风控拒绝后自动清理。
+- **结构化终态拒绝与 803 合并落盘**：非 800/801/802/803 错误码（如 `8821`/`-462`/`400`）返回 HTTP 200 JSON `{"ok":true,"status":"rejected","code":...,"message":...,"error":...}`，便于下游立即停止轮询；`803` 合并会话与响应全部 `Set-Cookie`（含 `MUSIC_U`/`__csrf`/`NMTID`）并补齐 `os=pc`/`appver=3.0.18.203152` 后加密写入 Vault 并绑定 `playlist-sources["netease"]`。
+- **回归测试**：新增 `netease_qr_weapi_test.go` 覆盖 `weapi` 加解密与 `encSecKey` 校验、`qr/start → qr/poll` 透传 `NMTID`、801/802/803/800/风控拒绝、会话 TTL 过期与合并保存；`go vet ./...` 通过，`go test -race ./internal/...` 除本机缺 ffmpeg 用例外全部通过，仓库 0 处旧品牌提及。
+
 MusicOps 1.1.26
 
 - **修复 Native core CI 并发分组互相取消**：`native-core.yml` 原按 `github.event_name == 'workflow_call'` 区分可复用调用，但被调用工作流中的 `github.event_name` 仍是调用方事件（`workflow_dispatch`），导致 desktop-release 复用调用与 `main` 推送共享 `native-core-refs/heads/main` 分组并互相取消；现改用每次运行唯一的 `native-core-<run_id>-<run_attempt>` 分组并关闭取消，两个 CI 工作流恢复稳定通过。

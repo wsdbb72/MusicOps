@@ -1097,7 +1097,7 @@ func folderHasValidCover(dir string) bool {
 		return false
 	}
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(entry.Name()))
@@ -2423,17 +2423,13 @@ func validCoverBytes(raw []byte) bool {
 }
 
 func validCoverSidecar(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 10_000_000 {
-		return false
-	}
-	raw, err := os.ReadFile(path)
+	raw, err := readSafeSidecarFile(path, maxCoverSidecarReadBytes)
 	return err == nil && validCoverBytes(raw)
 }
 
 func artworkSidecarInfo(trackPath string) (size, modNS int64, exists bool) {
-	info, err := os.Stat(strings.TrimSuffix(trackPath, filepath.Ext(trackPath)) + ".jpg")
-	if err != nil || !info.Mode().IsRegular() {
+	info, err := os.Lstat(strings.TrimSuffix(trackPath, filepath.Ext(trackPath)) + ".jpg")
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return 0, 0, false
 	}
 	return info.Size(), info.ModTime().UnixNano(), true
@@ -2516,8 +2512,8 @@ func lyricsSidecarMetadata(audioPath string) (primary, legacy lyricsSidecarFinge
 		{lyricsSidecarPath(audioPath), &primary},
 		{audioPath + ".lrc", &legacy},
 	} {
-		info, err := os.Stat(candidate.path)
-		if err != nil || !info.Mode().IsRegular() {
+		info, err := os.Lstat(candidate.path)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			continue
 		}
 		candidate.out.Size = info.Size()

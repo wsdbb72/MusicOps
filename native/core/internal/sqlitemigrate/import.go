@@ -97,13 +97,23 @@ func importSource(engine *dataengine.Engine, source string, stopAfter int) (Repo
 			return Report{}, ErrConflict
 		}
 		if existing.State == "verified" {
-			report, err := verify(engine, source, *existing)
-			if err != nil {
-				return Report{}, err
+			// 已通过完整校验且来源 SHA256 一致：启动阶段 O(1) 幂等跳过，
+			// 不再每次重启全量拷贝 SQLite 并逐行重扫；显式全量校验仍由 Verify() 提供。
+			tables := make(map[string]int, len(existing.Tables))
+			for name, count := range existing.Tables {
+				tables[name] = count
 			}
-			report.Replayed = true
-			report.ElapsedMS = time.Since(started).Milliseconds()
-			return report, nil
+			return Report{
+				UserVersion:  existing.UserVersion,
+				SourceSHA256: existing.SourceSHA256,
+				SourceBytes:  existing.SourceBytes,
+				Tables:       tables,
+				Rows:         existing.Rows,
+				State:        "verified",
+				Replayed:     true,
+				Verified:     true,
+				ElapsedMS:    time.Since(started).Milliseconds(),
+			}, nil
 		}
 		resumed = existing.State == "copying"
 	}

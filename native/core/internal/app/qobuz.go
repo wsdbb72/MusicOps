@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -129,21 +132,6 @@ func isGenericAlbumArtist(artist string) bool {
 	}
 }
 
-// qobuzTrackArtistIdentity 合并曲目艺人与专辑艺人参与匹配：Qobuz 常以本名登记
-// performer（如 Tim Bergling），而专辑艺人使用广为人知的艺名（Avicii）。
-// 任一侧命中用户给定的艺人即可，展示与文件名仍使用曲目自身的艺人字段。
-func qobuzTrackArtistIdentity(tr qobuz.Track) string {
-	artist := strings.TrimSpace(tr.Artist)
-	albumArtist := strings.TrimSpace(tr.AlbumArtist)
-	if albumArtist == "" || strings.EqualFold(albumArtist, artist) {
-		return artist
-	}
-	if artist == "" {
-		return albumArtist
-	}
-	return artist + " / " + albumArtist
-}
-
 // qobuzTrackQualityRank 将 Qobuz 曲目元数据换算成统一音质排序键，
 // 高于 44.1kHz 或 24bit 的曲目严格归入 Hi-Res 档。
 func qobuzTrackQualityRank(track qobuz.Track) candidateQualityRank {
@@ -203,22 +191,293 @@ func qobuzFileQualityRank(res qobuz.FileURLResult) candidateQualityRank {
 	return rank
 }
 
+// localAudioStreamProbe 允许单测注入本地音频流编解码器探测实现；默认先用纯 Go 解析
+// MP4/M4A 的 stsd/alac box，必要时回退 ffprobe。
+var localAudioStreamProbe = probeLocalAudioStream
+
+func probeLocalAudioStream(path string) (codec string, bitDepth int, sampleRate int, ok bool) {
+	if strings.TrimSpace(path) == "" {
+		return "", 0, 0, false
+	}
+	if c, bits, rate, found := probeMP4AudioStream(path); found {
+		return c, bits, rate, true
+	}
+	probe, err := gamdlFFprobePath()
+	if err != nil {
+		return "", 0, 0, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := hideChildWindow(exec.CommandContext(ctx, probe,
+		"-v", "error", "-select_streams", "a:0",
+		"-show_entries", "stream=codec_name,sample_rate,bits_per_raw_sample,bits_per_sample",
+		"-of", "json", path)).Output()
+	if err != nil {
+		return "", 0, 0, false
+	}
+	var decoded struct {
+		Streams []struct {
+			CodecName        string `json:"codec_name"`
+			SampleRate       string `json:"sample_rate"`
+			BitsPerRawSample string `json:"bits_per_raw_sample"`
+			BitsPerSample    int    `json:"bits_per_sample"`
+		} `json:"streams"`
+	}
+	if json.Unmarshal(out, &decoded) != nil || len(decoded.Streams) == 0 {
+		return "", 0, 0, false
+	}
+	st := decoded.Streams[0]
+	c := strings.ToLower(strings.TrimSpace(st.CodecName))
+	if c == "" {
+		return "", 0, 0, false
+	}
+	rate, _ := strconv.Atoi(strings.TrimSpace(st.SampleRate))
+	bits, _ := strconv.Atoi(strings.TrimSpace(st.BitsPerRawSample))
+	if bits <= 0 {
+		bits = st.BitsPerSample
+	}
+	return c, bits, rate, true
+}
+
+// probeMP4AudioStream 纯 Go 扫描 MP4/M4A 顶层 moov -> stsd，零外部依赖精确区分
+// ALAC（含位深/采样率）与有损 AAC，避免无 ffprobe 时误判 24/192 ALAC。
+func probeMP4AudioStream(path string) (codec string, bitDepth int, sampleRate int, ok bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", 0, 0, false
+	}
+	defer file.Close()
+	stat, err := file.Stat()
+	if err != nil || !stat.Mode().IsRegular() || stat.Size() < 16 {
+		return "", 0, 0, false
+	}
+	fileSize := stat.Size()
+	var offset int64
+	const maxMoovBytes = 16 << 20
+	for offset+8 <= fileSize {
+		var hdr [8]byte
+		if _, err := file.ReadAt(hdr[:], offset); err != nil {
+			break
+		}
+		boxSize := int64(binary.BigEndian.Uint32(hdr[0:4]))
+		boxType := string(hdr[4:8])
+		headerSize := int64(8)
+		if boxSize == 1 {
+			if offset+16 > fileSize {
+				break
+			}
+			var ext [8]byte
+			if _, err := file.ReadAt(ext[:], offset+8); err != nil {
+				break
+			}
+			boxSize = int64(binary.BigEndian.Uint64(ext[:]))
+			headerSize = 16
+		} else if boxSize == 0 {
+			boxSize = fileSize - offset
+		}
+		if boxSize < headerSize || offset+boxSize > fileSize {
+			break
+		}
+		if boxType == "moov" {
+			payloadSize := boxSize - headerSize
+			if payloadSize <= 0 || payloadSize > maxMoovBytes {
+				return "", 0, 0, false
+			}
+			buf := make([]byte, payloadSize)
+			if _, err := file.ReadAt(buf, offset+headerSize); err != nil {
+				return "", 0, 0, false
+			}
+			return parseMP4ContainerAudio(buf, 0)
+		}
+		offset += boxSize
+	}
+	return "", 0, 0, false
+}
+
+func parseMP4ContainerAudio(data []byte, depth int) (string, int, int, bool) {
+	if depth > 8 {
+		return "", 0, 0, false
+	}
+	fallbackCodec := ""
+	offset := 0
+	for offset+8 <= len(data) {
+		boxSize := int(binary.BigEndian.Uint32(data[offset : offset+4]))
+		boxType := string(data[offset+4 : offset+8])
+		headerSize := 8
+		if boxSize == 1 {
+			if offset+16 > len(data) {
+				break
+			}
+			size64 := binary.BigEndian.Uint64(data[offset+8 : offset+16])
+			if size64 > uint64(len(data)-offset) {
+				break
+			}
+			boxSize = int(size64)
+			headerSize = 16
+		} else if boxSize == 0 {
+			boxSize = len(data) - offset
+		}
+		if boxSize < headerSize || offset+boxSize > len(data) {
+			break
+		}
+		payload := data[offset+headerSize : offset+boxSize]
+		switch boxType {
+		case "trak", "mdia", "minf", "stbl":
+			if c, bits, rate, found := parseMP4ContainerAudio(payload, depth+1); found {
+				if c == "alac" || c == "flac" {
+					return c, bits, rate, true
+				}
+				if fallbackCodec == "" {
+					fallbackCodec = c
+				}
+			}
+		case "stsd":
+			if c, bits, rate, found := parseMP4StsdAudio(payload); found {
+				if c == "alac" || c == "flac" {
+					return c, bits, rate, true
+				}
+				if fallbackCodec == "" {
+					fallbackCodec = c
+				}
+			}
+		}
+		offset += boxSize
+	}
+	if fallbackCodec != "" {
+		return fallbackCodec, 0, 0, true
+	}
+	return "", 0, 0, false
+}
+
+func parseMP4StsdAudio(payload []byte) (string, int, int, bool) {
+	if len(payload) < 8 {
+		return "", 0, 0, false
+	}
+	entryCount := int(binary.BigEndian.Uint32(payload[4:8]))
+	if entryCount <= 0 {
+		return "", 0, 0, false
+	}
+	if entryCount > 16 {
+		entryCount = 16
+	}
+	offset := 8
+	fallbackCodec := ""
+	for i := 0; i < entryCount && offset+8 <= len(payload); i++ {
+		entrySize := int(binary.BigEndian.Uint32(payload[offset : offset+4]))
+		entryType := string(payload[offset+4 : offset+8])
+		if entrySize < 8 || offset+entrySize > len(payload) {
+			break
+		}
+		entry := payload[offset : offset+entrySize]
+		switch entryType {
+		case "alac":
+			bits, rate := parseMP4ALACConfig(entry)
+			return "alac", bits, rate, true
+		case "fLaC":
+			return "flac", 0, 0, true
+		case "mp4a":
+			if fallbackCodec == "" {
+				fallbackCodec = "aac"
+			}
+		case "Opus":
+			if fallbackCodec == "" {
+				fallbackCodec = "opus"
+			}
+		case "ac-3":
+			if fallbackCodec == "" {
+				fallbackCodec = "ac3"
+			}
+		case "ec-3":
+			if fallbackCodec == "" {
+				fallbackCodec = "eac3"
+			}
+		}
+		offset += entrySize
+	}
+	if fallbackCodec != "" {
+		return fallbackCodec, 0, 0, true
+	}
+	return "", 0, 0, false
+}
+
+func parseMP4ALACConfig(entry []byte) (bitDepth int, sampleRate int) {
+	// AudioSampleEntry 固定头为 36 字节（含 8 字节 size/type）；offset 32..33 为 16.16 采样率整数部分。
+	if len(entry) >= 36 {
+		sampleRate = int(binary.BigEndian.Uint16(entry[32:34]))
+		bitDepth = int(binary.BigEndian.Uint16(entry[26:28]))
+	}
+	offset := 36
+	for offset+8 <= len(entry) {
+		boxSize := int(binary.BigEndian.Uint32(entry[offset : offset+4]))
+		boxType := string(entry[offset+4 : offset+8])
+		if boxSize < 8 || offset+boxSize > len(entry) {
+			break
+		}
+		if boxType == "alac" && boxSize >= 36 {
+			// FullBox: 8 bytes header + 4 bytes version/flags + 24 bytes ALACSpecificConfig
+			cfg := entry[offset+12 : offset+36]
+			if cfg[5] > 0 {
+				bitDepth = int(cfg[5])
+			}
+			if sr := int(binary.BigEndian.Uint32(cfg[20:24])); sr > 0 {
+				sampleRate = sr
+			}
+			return bitDepth, sampleRate
+		}
+		offset += boxSize
+	}
+	return bitDepth, sampleRate
+}
+
 // localWorkflowQualityRank 读取本地曲目真实音质；无无损来源（含 flac-lossy 标记）
-// 归为有损档，方便无损来源判断是否构成升级。
+// 归为有损档，方便无损来源判断是否构成升级。对于空 codec / .m4a / .mp4 等多编码容器，
+// 先探测真实音频流编解码器与位深/采样率，无法探测时保守视为标准无损而非有损，
+// 防止 24/192 ALAC 被 16-bit FLAC 降级覆盖。
 func localWorkflowQualityRank(local localWorkflowTrack) candidateQualityRank {
 	codec := strings.ToLower(strings.TrimSpace(local.Codec))
 	if codec == "" {
 		codec = strings.ToLower(strings.TrimPrefix(filepath.Ext(local.Path), "."))
 	}
+	if codec == "" || codec == "m4a" || codec == "mp4" || codec == "alac" {
+		if local.Path != "" {
+			if probedCodec, bits, rate, ok := localAudioStreamProbe(local.Path); ok {
+				if isLossyUpgradeSource(probedCodec) {
+					return candidateQualityRank{LossySource: 1}
+				}
+				switch probedCodec {
+				case "dsd", "dsf", "dff", "dsd_lsbf", "dsd_msbf", "dsd_lsbf_planar", "dsd_msbf_planar":
+					return candidateQualityRank{HiRes: 1, Lossless: 1, BitDepth: 32, SampleRate: 2822400}
+				case "flac":
+					codec = "flac"
+				default:
+					if bits <= 0 {
+						bits = 16
+					}
+					if rate <= 0 {
+						rate = 44100
+					}
+					rank := candidateQualityRank{Lossless: 1, BitDepth: bits, SampleRate: rate}
+					if rank.BitDepth >= 24 || rank.SampleRate > 44100 {
+						rank.HiRes = 1
+					}
+					return rank
+				}
+			}
+		}
+		if codec != "flac" {
+			// 未能证明为有损流：保守按标准无损处理，绝不判成有损防止 16-bit FLAC 误降级 ALAC。
+			return candidateQualityRank{Lossless: 1, BitDepth: 16, SampleRate: 44100}
+		}
+	}
 	if codec != "flac" {
-		if isLossyUpgradeSource(codec) || codec == "m4a" || codec == "mp4" || codec == "oga" {
+		if isLossyUpgradeSource(codec) || codec == "oga" {
 			return candidateQualityRank{LossySource: 1}
 		}
 		switch codec {
 		case "dsd", "dsf", "dff", "dsd_lsbf", "dsd_msbf", "dsd_lsbf_planar", "dsd_msbf_planar":
 			// DSD 排在所有 PCM Hi-Res 之上，绝不允许被升级任务用 PCM 降级替换。
 			return candidateQualityRank{HiRes: 1, Lossless: 1, BitDepth: 32, SampleRate: 2822400}
-		case "alac", "wav", "aiff", "aif", "ape", "wv", "wavpack":
+		case "wav", "aiff", "aif", "ape", "wv", "wavpack":
 			rank := candidateQualityRank{Lossless: 1, BitDepth: 16, SampleRate: 44100}
 			if local.Path != "" {
 				if rate, _, bits, err := streamInfoFor(local.Path, codec); err == nil {
@@ -235,7 +494,7 @@ func localWorkflowQualityRank(local localWorkflowTrack) candidateQualityRank {
 			}
 			return rank
 		default:
-			return candidateQualityRank{LossySource: 1}
+			return candidateQualityRank{Lossless: 1, BitDepth: 16, SampleRate: 44100}
 		}
 	}
 	if local.Path != "" && localFLACMarkedLossy(local.Path) {
@@ -441,11 +700,14 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 	bestPath := ""
 	bestNote := ""
 	bestRank := candidateQualityRank{}
+	handedOff := false
+	defer func() {
+		if !handedOff && bestPath != "" {
+			a.discardSupersededStreamStaging(bestPath)
+		}
+	}()
 	for _, track := range ranked {
 		if ctx.Err() != nil {
-			if bestPath != "" {
-				return bestPath, bestNote, downloadpolicy.ClassDownload, true
-			}
 			return "", "qobuz 已取消", downloadpolicy.ClassNetwork, true
 		}
 		// 元数据剪枝：已有暂存无损时，若该候选标称最高音质都不高于已取得的 bestRank，跳过不发 getFileUrl。
@@ -454,11 +716,15 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 		}
 		fileRes, err := client.GetBestLosslessFileURL(ctx, token, track.ID, maxFormat)
 		if err != nil {
+			if ctx.Err() != nil {
+				return "", "qobuz 已取消", downloadpolicy.ClassNetwork, true
+			}
 			c := classifyQobuzError(err)
 			bestClass = preferStreamFailure(bestClass, c)
 			notes = append(notes, fmt.Sprintf("候选 %s 无可用无损流（%s）", track.ID, err.Error()))
 			if streamFailureStopsCandidateWalk(c) {
 				if bestPath != "" {
+					handedOff = true
 					return bestPath, bestNote, downloadpolicy.ClassDownload, true
 				}
 				return "", "qobuz 暂时不可用：" + strings.Join(notes, "；"), c, true
@@ -480,16 +746,23 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 		}
 		body, err := client.DownloadAudio(ctx, fileRes.URL, maxBytes)
 		if err != nil {
+			if ctx.Err() != nil {
+				return "", "qobuz 已取消", downloadpolicy.ClassNetwork, true
+			}
 			c := classifyQobuzError(err)
 			bestClass = preferStreamFailure(bestClass, c)
 			notes = append(notes, fmt.Sprintf("候选 %s 下载失败（%s）", track.ID, err.Error()))
 			if streamFailureStopsCandidateWalk(c) {
 				if bestPath != "" {
+					handedOff = true
 					return bestPath, bestNote, downloadpolicy.ClassDownload, true
 				}
 				return "", "qobuz 下载受阻：" + strings.Join(notes, "；"), c, true
 			}
 			continue
+		}
+		if ctx.Err() != nil {
+			return "", "qobuz 已取消", downloadpolicy.ClassNetwork, true
 		}
 		expectedSeconds := plan.ExpectedDuration
 		if expectedSeconds <= 0 {
@@ -501,10 +774,20 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 		}
 		stagedPath, stageErr := a.stageQobuzAudio(ctx, plan, track, fileRes, body)
 		if stageErr != nil {
+			if ctx.Err() != nil {
+				return "", "qobuz 已取消", downloadpolicy.ClassNetwork, true
+			}
 			if bestPath != "" {
+				handedOff = true
 				return bestPath, bestNote, downloadpolicy.ClassDownload, true
 			}
 			return "", "qobuz 音频校验通过但暂存失败：" + stageErr.Error(), downloadpolicy.ClassNetwork, true
+		}
+		if ctx.Err() != nil {
+			if stagedPath != "" && stagedPath != bestPath {
+				a.discardSupersededStreamStaging(stagedPath)
+			}
+			return "", "qobuz 已取消", downloadpolicy.ClassNetwork, true
 		}
 		rank := qobuzFileQualityRank(fileRes)
 		bits, rate := rank.BitDepth, rank.SampleRate
@@ -530,7 +813,11 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 			break
 		}
 	}
+	if ctx.Err() != nil {
+		return "", "qobuz 已取消", downloadpolicy.ClassNetwork, true
+	}
 	if bestPath != "" {
+		handedOff = true
 		return bestPath, bestNote, downloadpolicy.ClassDownload, true
 	}
 	return "", "qobuz 未能取得可入库无损音频：" + strings.Join(notes, "；"), bestClass, true

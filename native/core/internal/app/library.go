@@ -1701,7 +1701,8 @@ func (a *App) quarantineFileContext(ctx context.Context, receipt *mergeReceipt, 
 	// Both spellings are moved: the standard "<track>.lrc" this build writes
 	// and the older "<track>.flac.lrc" an earlier build left behind.
 	for _, sidecarFrom := range sidecarCandidates(from) {
-		data, err := os.ReadFile(sidecarFrom)
+		// 读取磁盘 .lrc 侧车前拒绝符号链接并校验 2 MiB 上限。
+		data, err := readSafeSidecarFile(sidecarFrom, maxLyricsSidecarReadBytes)
 		if err != nil {
 			continue
 		}

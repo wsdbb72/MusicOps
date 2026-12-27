@@ -9,12 +9,17 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/cookies"
 )
+
+var neteaseQRKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,256}$`)
 
 // neteaseCookieView reports whether a cookie is saved. The value never leaves
 // the Vault.
@@ -52,7 +57,13 @@ func (a *App) saveNeteaseCookie(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": err.Error()})
 		return
 	}
-	if _, err := a.vault.Set(neteaseStreamingRef, encoded, neteaseHost); err != nil {
+	a.neteaseCookieMu.Lock()
+	_, err = a.vault.Set(neteaseStreamingRef, encoded, neteaseHost)
+	if err == nil {
+		a.neteaseCookieSavedAt = a.now()
+	}
+	a.neteaseCookieMu.Unlock()
+	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
 		return
 	}
@@ -65,6 +76,18 @@ func (a *App) saveNeteaseCookie(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "saved": true, "playlist_ref": true})
+}
+
+type neteaseAccountResponse struct {
+	Code    int `json:"code"`
+	Profile *struct {
+		UserID   int64  `json:"userId"`
+		Nickname string `json:"nickname"`
+		VipType  int    `json:"vipType"`
+	} `json:"profile"`
+	Account *struct {
+		ID int64 `json:"id"`
+	} `json:"account"`
 }
 
 // neteaseCookieStatus checks the saved cookie against NetEase's account API.
@@ -89,27 +112,44 @@ func (a *App) neteaseCookieStatus(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var decoded struct {
-		Code    int `json:"code"`
-		Profile *struct {
-			UserID   int64  `json:"userId"`
-			Nickname string `json:"nickname"`
-			VipType  int    `json:"vipType"`
-		} `json:"profile"`
-		Account *struct {
-			ID int64 `json:"id"`
-		} `json:"account"`
-	}
+	var decoded neteaseAccountResponse
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		return nil, err
 	}
 	out["code"] = decoded.Code
-	loggedIn := decoded.Profile != nil && decoded.Profile.UserID != 0
-	if loggedIn {
+	if decoded.Profile != nil && decoded.Profile.UserID != 0 {
 		out["logged_in"] = true
 		out["vip_type"] = decoded.Profile.VipType
 		out["nickname"] = decoded.Profile.Nickname
 		return out, nil
+	}
+	// 首次返回 code==200 且 profile==nil 时可能是边缘节点抖动，不立即判失效：
+	// 短暂等待后改用 /api/nuser/account/get 二次复核，两次均未登录才判定过期。
+	if decoded.Code == 200 && decoded.Profile == nil {
+		wait := a.neteaseStatusRetryWait
+		if wait == 0 {
+			wait = 300 * time.Millisecond
+		}
+		if wait > 0 {
+			if err := playlistSleep(checkCtx, wait); err != nil {
+				return nil, err
+			}
+		}
+		refreshedCookie := a.neteaseCookie()
+		if refreshedCookie == "" {
+			refreshedCookie = cookie
+		}
+		retryBody, retryErr := a.neteaseGet(checkCtx, a.neteaseBase()+"/api/nuser/account/get", refreshedCookie)
+		if retryErr == nil {
+			var retryDecoded neteaseAccountResponse
+			if json.Unmarshal(retryBody, &retryDecoded) == nil && retryDecoded.Profile != nil && retryDecoded.Profile.UserID != 0 {
+				out["code"] = retryDecoded.Code
+				out["logged_in"] = true
+				out["vip_type"] = retryDecoded.Profile.VipType
+				out["nickname"] = retryDecoded.Profile.Nickname
+				return out, nil
+			}
+		}
 	}
 	out["expired"] = true
 	return out, nil
@@ -122,6 +162,190 @@ func (a *App) neteaseCookieStatusView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, status)
+}
+
+// neteaseQRStart 向网易云申请二维码登录 unikey，用于同机 IP 扫码建立独立会话。
+func (a *App) neteaseQRStart(w http.ResponseWriter, r *http.Request) {
+	checkCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	body, _, err := a.neteaseGetWithCookies(checkCtx, a.neteaseBase()+"/api/login/qrcode/unikey?type=1", "")
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "NETEASE_UNAVAILABLE", "error": err.Error()})
+		return
+	}
+	var decoded struct {
+		Code   int    `json:"code"`
+		Unikey string `json:"unikey"`
+		Data   *struct {
+			Unikey string `json:"unikey"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "NETEASE_UNAVAILABLE", "error": "网易云二维码响应无法解析"})
+		return
+	}
+	unikey := strings.TrimSpace(decoded.Unikey)
+	if unikey == "" && decoded.Data != nil {
+		unikey = strings.TrimSpace(decoded.Data.Unikey)
+	}
+	if decoded.Code != 200 || !neteaseQRKeyPattern.MatchString(unikey) {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "NETEASE_UNAVAILABLE", "error": "网易云未返回有效二维码 key"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"key":    unikey,
+		"qr_url": "https://" + neteaseHost + "/login?codekey=" + unikey,
+	})
+}
+
+func neteaseCookiesFromQR(respCookies []*http.Cookie, now time.Time) []cookies.Cookie {
+	if len(respCookies) == 0 {
+		return nil
+	}
+	list := make([]cookies.Cookie, 0, len(respCookies)+2)
+	indexByName := make(map[string]int, len(respCookies)+2)
+	for _, c := range respCookies {
+		converted, ok := neteaseHTTPToVaultCookie(c, now)
+		if !ok {
+			continue
+		}
+		converted.Path = "/"
+		if idx, exists := indexByName[converted.Name]; exists {
+			list[idx] = converted
+		} else {
+			indexByName[converted.Name] = len(list)
+			list = append(list, converted)
+		}
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	hasOS := false
+	hasAppver := false
+	for _, item := range list {
+		switch strings.ToLower(item.Name) {
+		case "os":
+			hasOS = true
+		case "appver":
+			hasAppver = true
+		}
+	}
+	if !hasOS {
+		list = append(list, cookies.Cookie{Name: "os", Value: neteaseDesktopOS, Domain: neteaseHost, Path: "/"})
+	}
+	if !hasAppver {
+		list = append(list, cookies.Cookie{Name: "appver", Value: neteaseDesktopAppver, Domain: neteaseHost, Path: "/"})
+	}
+	return list
+}
+
+// neteaseQRPoll 轮询网易云扫码状态；授权成功（803）时直接捕获 Set-Cookie 写入 Vault 并绑定歌单源。
+func (a *App) neteaseQRPoll(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Key string `json:"key"`
+	}
+	if err := decode(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
+		return
+	}
+	key := strings.TrimSpace(body.Key)
+	if !neteaseQRKeyPattern.MatchString(key) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "二维码 key 无效"})
+		return
+	}
+	checkCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	endpoint := a.neteaseBase() + "/api/login/qrcode/client/login?key=" + url.QueryEscape(key) + "&type=1"
+	raw, respCookies, err := a.neteaseGetWithCookies(checkCtx, endpoint, "")
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "NETEASE_UNAVAILABLE", "error": err.Error()})
+		return
+	}
+	var decoded struct {
+		Code      int    `json:"code"`
+		Message   string `json:"message"`
+		Nickname  string `json:"nickname"`
+		AvatarURL string `json:"avatarUrl"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "NETEASE_UNAVAILABLE", "error": "网易云扫码状态响应无法解析"})
+		return
+	}
+	switch decoded.Code {
+	case 800:
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "code": 800, "status": "expired", "message": decoded.Message})
+	case 801:
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "code": 801, "status": "waiting", "message": decoded.Message})
+	case 802:
+		resp := map[string]any{"ok": true, "code": 802, "status": "scanned", "message": decoded.Message}
+		if nick := strings.TrimSpace(decoded.Nickname); nick != "" {
+			resp["nickname"] = nick
+		}
+		if avatar := strings.TrimSpace(decoded.AvatarURL); avatar != "" {
+			resp["avatar_url"] = avatar
+		}
+		writeJSON(w, http.StatusOK, resp)
+	case 803:
+		if a.vault == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
+			return
+		}
+		parsed := neteaseCookiesFromQR(respCookies, a.now())
+		if len(parsed) == 0 {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "NETEASE_UNAVAILABLE", "error": "网易云授权成功但未返回有效 Cookie"})
+			return
+		}
+		encoded, err := cookies.Marshal(parsed)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "NETEASE_UNAVAILABLE", "error": err.Error()})
+			return
+		}
+		a.neteaseCookieMu.Lock()
+		_, err = a.vault.Set(neteaseStreamingRef, encoded, neteaseHost)
+		if err == nil {
+			a.neteaseCookieSavedAt = a.now()
+		}
+		a.neteaseCookieMu.Unlock()
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "SETTINGS_UNAVAILABLE"})
+			return
+		}
+		playlistRef := a.casSaveJSONIfAbsentOrPatch([]byte("app/settings/playlist-sources"), "netease", neteaseStreamingRef) == nil
+		resp := map[string]any{
+			"ok":           true,
+			"code":         803,
+			"status":       "authorized",
+			"saved":        true,
+			"playlist_ref": playlistRef,
+			"logged_in":    false,
+		}
+		if nick := strings.TrimSpace(decoded.Nickname); nick != "" {
+			resp["nickname"] = nick
+		}
+		if status, statusErr := a.neteaseCookieStatus(r.Context()); statusErr == nil {
+			if v, ok := status["logged_in"]; ok {
+				resp["logged_in"] = v
+			}
+			if v, ok := status["vip_type"]; ok {
+				resp["vip_type"] = v
+			}
+			if v, ok := status["nickname"]; ok && strings.TrimSpace(fmt.Sprint(v)) != "" {
+				resp["nickname"] = v
+			}
+			if v, ok := status["expired"]; ok {
+				resp["expired"] = v
+			}
+		}
+		writeJSON(w, http.StatusOK, resp)
+	default:
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"ok":           false,
+			"code":         "NETEASE_UNAVAILABLE",
+			"netease_code": decoded.Code,
+			"error":        firstNonEmpty(strings.TrimSpace(decoded.Message), "网易云二维码状态异常"),
+		})
+	}
 }
 
 // casSaveJSONIfAbsentOrPatch writes {"<platform>": {"credential_ref": ref}}

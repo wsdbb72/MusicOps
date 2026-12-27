@@ -18,7 +18,54 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 )
 
-const defaultLyricsFallbackURL = "https://lrclib.net/api/search"
+const (
+	defaultLyricsFallbackURL  = "https://lrclib.net/api/search"
+	maxLyricsSidecarReadBytes = 2 << 20  // 2 MiB
+	maxCoverSidecarReadBytes  = 10 << 20 // 10 MiB
+)
+
+var (
+	errSidecarSymlink  = errors.New("sidecar is a symlink")
+	errSidecarTooLarge = errors.New("sidecar exceeds size limit")
+	errSidecarNotFile  = errors.New("sidecar is not a regular file")
+)
+
+// readSafeSidecarFile 使用 os.Lstat 拒绝符号链接并校验常规文件与大小上限，
+// 再通过 LimitReader 读取，防止目录逃逸与超大伪造文件触发 OOM。
+func readSafeSidecarFile(path string, maxBytes int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, errSidecarSymlink
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errSidecarNotFile
+	}
+	if info.Size() <= 0 {
+		return nil, os.ErrInvalid
+	}
+	if maxBytes > 0 && info.Size() > maxBytes {
+		return nil, errSidecarTooLarge
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if maxBytes > 0 {
+		data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) > maxBytes {
+			return nil, errSidecarTooLarge
+		}
+		return data, nil
+	}
+	return io.ReadAll(file)
+}
 
 var maskedLyricsPattern = regexp.MustCompile(`(?i)(?:\*{2,}|[[:alpha:]]\*+[[:alpha:]]*)`)
 var lrcTimestampPattern = regexp.MustCompile(`\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]`)
@@ -52,6 +99,32 @@ func lyricsTextUsable(text string) bool {
 // 多值 LYRICS 标签需逐个检查，任一可用即视为可用，避免把有效歌词误判为缺失而覆盖。
 func embeddedLyricsUsable(embedded []string) bool {
 	return firstUsableLyrics(embedded) != ""
+}
+
+// embeddedHasExactInstrumentalLyrics reports whether embedded LYRICS tags
+// already hold the exact canonical two-line instrumental template.
+func embeddedHasExactInstrumentalLyrics(embedded []string) bool {
+	if len(embedded) != 1 {
+		return false
+	}
+	return lrc.IsInstrumentalLyrics(embedded[0])
+}
+
+// sidecarHasExactInstrumentalLyrics reports whether the standard .lrc sidecar
+// already holds the exact canonical two-line instrumental template (and no
+// legacy "<audio>.lrc" duplicate remains).
+func sidecarHasExactInstrumentalLyrics(audioPath string) bool {
+	standard := lyricsSidecarPath(audioPath)
+	if legacy := audioPath + ".lrc"; legacy != standard {
+		if _, err := os.Lstat(legacy); err == nil {
+			return false
+		}
+	}
+	body, err := readSafeSidecarFile(standard, maxLyricsSidecarReadBytes)
+	if err != nil {
+		return false
+	}
+	return lrc.IsInstrumentalLyrics(string(body))
 }
 
 // firstUsableLyrics 返回第一个不含屏蔽词占位符的非空歌词值。
@@ -95,17 +168,17 @@ func lyricsSidecarUsable(audioPath string) bool {
 }
 
 func lyricsSidecarFileUsable(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() <= 0 {
 		return false
 	}
-	if info.Size() > 4<<20 {
-		// An oversized sidecar is still the user's own lyrics file. It is not
-		// parsed here (cost), but it must not be reported as missing: doing so
-		// would let a scrape silently replace it.
+	if info.Size() > maxLyricsSidecarReadBytes {
+		// An oversized regular sidecar is still the user's own lyrics file. It is
+		// not read into memory (anti-OOM), and must not be reported as missing:
+		// doing so would let a scrape silently replace it.
 		return true
 	}
-	body, err := os.ReadFile(path)
+	body, err := readSafeSidecarFile(path, maxLyricsSidecarReadBytes)
 	if err != nil {
 		return false
 	}

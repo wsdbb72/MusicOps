@@ -16,7 +16,7 @@ import (
 // objects. The rest has to come from /api/v3/song/detail, and a playlist of a
 // few thousand tracks must not stop at an arbitrary batch count.
 func TestNeteasePlaylistReadsEveryTrackID(t *testing.T) {
-	const total = 250
+	const total = 450
 	var detailCalls atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v3/playlist/detail", func(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +66,7 @@ func TestNeteasePlaylistReadsEveryTrackID(t *testing.T) {
 		t.Fatalf("tracks=%d truncated=%v", len(remote.Tracks), remote.Truncated)
 	}
 	if detailCalls.Load() != 3 {
-		t.Fatalf("song/detail calls = %d, want 3 (100+100+48)", detailCalls.Load())
+		t.Fatalf("song/detail calls = %d, want 3 (200+200+48)", detailCalls.Load())
 	}
 	if remote.Tracks[0].Title != "第一首" || remote.Tracks[total-1].Title != fmt.Sprintf("曲目 %d", total) {
 		t.Fatalf("first=%q last=%q", remote.Tracks[0].Title, remote.Tracks[total-1].Title)

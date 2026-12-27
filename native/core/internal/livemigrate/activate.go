@@ -35,6 +35,8 @@ type Report struct {
 	SourceSHA256    string   `json:"source_sha256"`
 	SourceSize      int64    `json:"source_size,omitempty"`
 	SourceModTimeNS int64    `json:"source_mtime_ns,omitempty"`
+	WALSize         int64    `json:"wal_size,omitempty"`
+	WALModTimeNS    int64    `json:"wal_mtime_ns,omitempty"`
 	Library         int      `json:"library"`
 	Jobs            int      `json:"jobs"`
 	Tokens          int      `json:"tokens"`
@@ -73,9 +75,16 @@ func Activate(engine *dataengine.Engine, profile string, flows *workflow.Reposit
 	}
 	sourceSize := sourceInfo.Size()
 	sourceModTimeNS := sourceInfo.ModTime().UnixNano()
+	var walSize, walModTimeNS int64
+	if walInfo, walErr := os.Stat(sqlitePath + "-wal"); walErr == nil {
+		walSize = walInfo.Size()
+		walModTimeNS = walInfo.ModTime().UnixNano()
+	}
 	if old, ok, readErr := readReceipt(engine); readErr != nil {
 		return Report{}, readErr
-	} else if ok && old.SourceSHA256 != "" && old.SourceSize == sourceSize && old.SourceModTimeNS == sourceModTimeNS {
+	} else if ok && old.SourceSHA256 != "" &&
+		old.SourceSize == sourceSize && old.SourceModTimeNS == sourceModTimeNS &&
+		old.WALSize == walSize && old.WALModTimeNS == walModTimeNS {
 		old.Replayed = true
 		return old.Report, nil
 	}
@@ -90,9 +99,12 @@ func Activate(engine *dataengine.Engine, profile string, flows *workflow.Reposit
 			// 回执已存在但旧库内容已变化：必须在执行任何迁移副作用之前直接拒绝。
 			return Report{}, errors.New("迁移回执已存在且来源不同，拒绝覆盖")
 		}
-		if old.SourceSize != sourceSize || old.SourceModTimeNS != sourceModTimeNS {
+		if old.SourceSize != sourceSize || old.SourceModTimeNS != sourceModTimeNS ||
+			old.WALSize != walSize || old.WALModTimeNS != walModTimeNS {
 			old.SourceSize = sourceSize
 			old.SourceModTimeNS = sourceModTimeNS
+			old.WALSize = walSize
+			old.WALModTimeNS = walModTimeNS
 			var raw []byte
 			var found bool
 			if err := engine.View(func(v *dataengine.View) error {
@@ -131,7 +143,7 @@ func Activate(engine *dataengine.Engine, profile string, flows *workflow.Reposit
 	}
 	defer cleanup()
 	libraryRoot, dirErr := libraryDir(db)
-	report := Report{SourceSHA256: sum, SourceSize: sourceSize, SourceModTimeNS: sourceModTimeNS, Notes: []string{"音乐文件保持原路径，没有复制或改写", "旧库归档仍保留，回退时不会删除"}}
+	report := Report{SourceSHA256: sum, SourceSize: sourceSize, SourceModTimeNS: sourceModTimeNS, WALSize: walSize, WALModTimeNS: walModTimeNS, Notes: []string{"音乐文件保持原路径，没有复制或改写", "旧库归档仍保留，回退时不会删除"}}
 	if dirErr != nil {
 		report.Notes = append(report.Notes, "读取旧库音乐库目录失败："+dirErr.Error())
 	}

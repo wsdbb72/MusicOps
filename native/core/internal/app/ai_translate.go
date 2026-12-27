@@ -155,6 +155,20 @@ func aiTranslateCachePut(key, value string) {
 	aiTranslateCache.entries[key] = aiTranslateCacheEntry{value: value, at: time.Now()}
 }
 
+var aiTranslateGatewayRetryDelay = 300 * time.Millisecond
+
+// isAITranslateRetryableGatewayError 仅匹配 502/503/504 网关瞬态错误，
+// 429 限流、鉴权失败与普通 500 均不重试，避免放大上游压力。
+func isAITranslateRetryableGatewayError(err error) bool {
+	if !errors.Is(err, aiclient.ErrTransient) {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "HTTP 502") ||
+		strings.Contains(msg, "HTTP 503") ||
+		strings.Contains(msg, "HTTP 504")
+}
+
 // aiTranslateStopError 判断该错误是否应立即终止整次请求，而不是回退到逐条翻译。
 // 超时（含父上下文 deadline）也必须停止：逐条重试只会放大请求并长期占用槽位。
 func aiTranslateStopError(err error) bool {
@@ -261,8 +275,7 @@ func (a *App) translateTextsWithAI(ctx context.Context, texts []string, target, 
 	}
 	translateCall := func(prompt string) (string, error) {
 		var lastErr error
-		backoff := []time.Duration{400 * time.Millisecond, 1200 * time.Millisecond}
-		for attempt := 0; attempt <= len(backoff); attempt++ {
+		for attempt := 0; attempt < 2; attempt++ {
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
@@ -273,16 +286,18 @@ func (a *App) translateTextsWithAI(ctx context.Context, texts []string, target, 
 				return res, nil
 			}
 			lastErr = err
-			// 仅对瞬时 5xx 服务抖动做轻量退避重试；429 限流/鉴权失败/超时/取消立即返回，避免放大限流请求。
-			if attempt >= len(backoff) || !errors.Is(err, aiclient.ErrTransient) {
+			// 仅对 502/503/504 网关瞬态错误执行 1 次短暂退避重试；429 限流/鉴权失败/超时/取消立即止损。
+			if attempt >= 1 || !isAITranslateRetryableGatewayError(err) {
 				return "", err
 			}
-			timer := time.NewTimer(backoff[attempt])
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return "", ctx.Err()
-			case <-timer.C:
+			if aiTranslateGatewayRetryDelay > 0 {
+				timer := time.NewTimer(aiTranslateGatewayRetryDelay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return "", ctx.Err()
+				case <-timer.C:
+				}
 			}
 		}
 		return "", lastErr
@@ -341,13 +356,14 @@ func (a *App) translateTextsWithAI(ctx context.Context, texts []string, target, 
 	}
 	var group []int
 	groupRunes := 0
-	flushGroup := func() error {
-		if len(group) == 0 {
+	var translateBatch func(current []int, depth int) error
+	translateBatch = func(current []int, depth int) error {
+		if len(current) == 0 {
 			return nil
 		}
-		current := group
-		group = nil
-		groupRunes = 0
+		if len(current) == 1 {
+			return translateSingles(current)
+		}
 		var sb strings.Builder
 		sb.WriteString(extra)
 		sb.WriteString("目标语言：" + target + "\n请把下面每条文本翻译，每条一行输出 序号|译文，不要输出其它内容：\n\n")
@@ -359,9 +375,17 @@ func (a *App) translateTextsWithAI(ctx context.Context, texts []string, target, 
 		}
 		batchOut, err := translateCall(sb.String())
 		if err != nil {
-			// 单元素 group 失败后不能再用同样的文本重发一次逐条请求。
-			if aiTranslateStopError(err) || len(current) == 1 {
+			// 限流/鉴权/超时/瞬时失败直接止损，禁止降级扇出。
+			if aiTranslateStopError(err) {
 				return err
+			}
+			// 非止损错误且批次较大时按半拆分重试，避免扇出数十次单行请求。
+			if len(current) > 4 && depth < 2 {
+				mid := len(current) / 2
+				if err := translateBatch(current[:mid], depth+1); err != nil {
+					return err
+				}
+				return translateBatch(current[mid:], depth+1)
 			}
 			return translateSingles(current)
 		}
@@ -374,7 +398,32 @@ func (a *App) translateTextsWithAI(ctx context.Context, texts []string, target, 
 			}
 			missing = append(missing, idx)
 		}
+		if len(missing) == 0 {
+			return nil
+		}
+		// 缺失率 > 30% 时按半拆分批重试而非扇出大量单行请求，兼顾成功率与上游配额。
+		if len(missing)*10 > len(current)*3 && len(missing) > 1 {
+			if depth < 2 {
+				mid := len(missing) / 2
+				if err := translateBatch(missing[:mid], depth+1); err != nil {
+					return err
+				}
+				return translateBatch(missing[mid:], depth+1)
+			}
+			if len(missing) > 4 {
+				return aiclient.ErrEmptyOutput
+			}
+		}
 		return translateSingles(missing)
+	}
+	flushGroup := func() error {
+		if len(group) == 0 {
+			return nil
+		}
+		current := group
+		group = nil
+		groupRunes = 0
+		return translateBatch(current, 0)
 	}
 	for _, idx := range pending {
 		text := texts[idx]

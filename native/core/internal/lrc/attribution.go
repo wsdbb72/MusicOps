@@ -3,6 +3,7 @@ package lrc
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/songversion"
@@ -132,6 +133,53 @@ const maxAttributionTimestampSeconds = 99*60 + 58
 // The rest of the document is never rewritten: metadata tags ([ti:]/[ar:]/
 // [al:]), offset tags, multiple timestamps per line, bilingual text, line
 // order and even malformed lines are preserved byte for byte.
+// isStandaloneAttributionLine reports whether raw is a standalone MusicOps
+// attribution line (ignoring timestamps/metadata brackets and whitespace).
+func isStandaloneAttributionLine(raw string) bool {
+	content := strings.TrimSpace(attributionBracketRe.ReplaceAllString(raw, " "))
+	if content == "" {
+		return false
+	}
+	return content == LyricsAttributionText || content == TextAttributionText || legacyAttributionLineRe.MatchString(content)
+}
+
+// collapseTrailingLyricAttributions removes redundant consecutive attribution
+// lines at the end of a lyric document, preserving the first of those trailing
+// attribution lines (including any timestamp it carries).
+func collapseTrailingLyricAttributions(lyrics string) string {
+	newline := "\n"
+	if strings.Contains(lyrics, "\r\n") {
+		newline = "\r\n"
+	}
+	rawLines := strings.Split(strings.TrimRight(lyrics, " \t\v\f\r\n"), "\n")
+	lines := make([]string, len(rawLines))
+	for i, ln := range rawLines {
+		lines[i] = strings.TrimSuffix(ln, "\r")
+	}
+	trailingIdx := make([]int, 0, 4)
+	i := len(lines) - 1
+	for i >= 0 {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" {
+			i--
+			continue
+		}
+		if isStandaloneAttributionLine(trimmed) {
+			trailingIdx = append(trailingIdx, i)
+			i--
+			continue
+		}
+		break
+	}
+	if len(trailingIdx) < 2 {
+		return lyrics
+	}
+	// trailingIdx is in reverse order; keep lines up through the earliest
+	// trailing attribution line so its timestamp (if any) is preserved.
+	keepEnd := trailingIdx[len(trailingIdx)-1] + 1
+	return strings.Join(lines[:keepEnd], newline)
+}
+
 func AppendMusicOpsLyricsAttribution(lyrics string) string {
 	if strings.TrimSpace(lyrics) == "" {
 		return lyrics
@@ -140,6 +188,7 @@ func AppendMusicOpsLyricsAttribution(lyrics string) string {
 		return InstrumentalLyricsText
 	}
 	lyrics = normalizeLegacyLyricAttribution(lyrics)
+	lyrics = collapseTrailingLyricAttributions(lyrics)
 	if ContainsAttribution(lyrics) {
 		return lyrics
 	}
@@ -192,36 +241,132 @@ func normalizeLegacyAttributionLines(document, target string) string {
 	return strings.Join(lines, "\n")
 }
 
+// StripTextAttribution removes every standalone MusicOps attribution line
+// anywhere in a plain description/bio text (both interior and trailing lines,
+// including legacy variants), while leaving inline prose mentions untouched.
+func StripTextAttribution(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return text
+	}
+	rawLines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	kept := make([]string, 0, len(rawLines))
+	droppedPrev := false
+	for _, raw := range rawLines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed != "" && isStandaloneAttributionLine(trimmed) {
+			droppedPrev = true
+			continue
+		}
+		// Dropping an interior attribution line between blank lines must not
+		// leave extra blank lines behind.
+		if trimmed == "" && droppedPrev && len(kept) > 0 && strings.TrimSpace(kept[len(kept)-1]) == "" {
+			continue
+		}
+		kept = append(kept, raw)
+		droppedPrev = false
+	}
+	return strings.Trim(strings.Join(kept, "\n"), " \t\v\f\r\n")
+}
+
 // AppendMusicOpsTextAttribution appends the MusicOps attribution to a plain
-// description/bio text. It normalizes any legacy signature in place, collapses
-// duplicate trailing attribution lines into one, is idempotent when
-// TextAttributionText is already at the end, and leaves empty text unchanged.
+// description/bio text. It strips any standalone MusicOps signature lines
+// (interior or trailing, including legacy variants) so appending a source note
+// or re-signing can never produce duplicate signatures, and leaves empty text
+// unchanged.
 func AppendMusicOpsTextAttribution(text string) string {
 	if strings.TrimSpace(text) == "" {
 		return text
 	}
-	normalized := normalizeLegacyTextAttribution(text)
-	lines := strings.Split(strings.TrimRight(normalized, " \t\v\f\r\n"), "\n")
-	// Strip all trailing attribution lines (and blank lines between them) so
-	// previously duplicated signatures collapse cleanly into a single trailing line.
-	end := len(lines)
-	for end > 0 {
-		trimmedLine := strings.TrimSpace(lines[end-1])
-		if trimmedLine == "" {
-			end--
-			continue
-		}
-		if trimmedLine == TextAttributionText || trimmedLine == LyricsAttributionText || legacyAttributionLineRe.MatchString(trimmedLine) {
-			end--
-			continue
-		}
-		break
-	}
-	body := strings.TrimRight(strings.Join(lines[:end], "\n"), " \t\v\f\r\n")
+	body := StripTextAttribution(text)
 	if body == "" {
 		return TextAttributionText
 	}
 	return body + "\n" + TextAttributionText
+}
+
+// FoldOffsetPreservingLines folds any [offset:+/-ms] tag into leading
+// [mm:ss.xx] timestamps in place and removes the [offset:] tag, while keeping
+// all untimed lines (such as bilingual Chinese translations, instrumental
+// two-line text and attribution lines) intact.
+func FoldOffsetPreservingLines(lyrics string) string {
+	if strings.TrimSpace(lyrics) == "" {
+		return lyrics
+	}
+	if !strings.Contains(strings.ToLower(lyrics), "[offset:") {
+		return lyrics
+	}
+	newline := "\n"
+	if strings.Contains(lyrics, "\r\n") {
+		newline = "\r\n"
+	}
+	rawLines := strings.Split(lyrics, "\n")
+	var offsetMS int64
+	hasOffset := false
+	for _, raw := range rawLines {
+		rest := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
+		for strings.HasPrefix(rest, "[") {
+			end := strings.IndexByte(rest, ']')
+			if end < 0 {
+				break
+			}
+			inside := rest[1:end]
+			rest = strings.TrimSpace(rest[end+1:])
+			if m := offsetRe.FindStringSubmatch(inside); m != nil {
+				if v, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+					offsetMS = v
+					hasOffset = true
+				}
+			}
+		}
+	}
+	if !hasOffset {
+		return lyrics
+	}
+	out := make([]string, 0, len(rawLines))
+	for _, raw := range rawLines {
+		line := strings.TrimSuffix(raw, "\r")
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "[") {
+			out = append(out, line)
+			continue
+		}
+		var prefix strings.Builder
+		rest := trimmed
+		removedOffset := false
+		for strings.HasPrefix(rest, "[") {
+			end := strings.IndexByte(rest, ']')
+			if end < 0 {
+				break
+			}
+			inside := rest[1:end]
+			after := rest[end+1:]
+			if m := offsetRe.FindStringSubmatch(inside); m != nil {
+				if _, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+					removedOffset = true
+					rest = strings.TrimLeft(after, " \t")
+					continue
+				}
+			}
+			if ms, valid, _ := parseTimestamp(inside); valid {
+				shifted := ms + offsetMS
+				if shifted < 0 {
+					shifted = 0
+				}
+				totalSeconds := shifted / 1000
+				fmt.Fprintf(&prefix, "[%02d:%02d.%02d]", totalSeconds/60, totalSeconds%60, (shifted%1000)/10)
+				rest = after
+				continue
+			}
+			prefix.WriteString(rest[:end+1])
+			rest = after
+		}
+		rebuilt := prefix.String() + rest
+		if removedOffset && strings.TrimSpace(rebuilt) == "" {
+			continue
+		}
+		out = append(out, rebuilt)
+	}
+	return strings.Join(out, newline)
 }
 
 // TrimAttribution removes a trailing MusicOps attribution line from a lyric

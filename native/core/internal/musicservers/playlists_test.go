@@ -14,9 +14,13 @@ import (
 
 func assertSubsonicAuth(t *testing.T, r *http.Request, password string) {
 	t.Helper()
-	q := r.URL.Query()
+	if err := r.ParseForm(); err != nil {
+		t.Errorf("%s: parse form: %v", r.URL.Path, err)
+		return
+	}
+	q := r.Form
 	if q.Get("u") != "alice" || q.Get("v") != "1.16.1" || q.Get("c") != "MusicOps" || q.Get("f") != "json" {
-		t.Errorf("%s: unexpected subsonic query: %s", r.URL.Path, r.URL.RawQuery)
+		t.Errorf("%s: unexpected subsonic params: %v", r.URL.Path, q)
 	}
 	salt := q.Get("s")
 	if len(salt) != 32 {
@@ -47,7 +51,7 @@ func TestNavidromeSyncPlaylistCreatesAndUpdates(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertSubsonicAuth(t, r, password)
 		w.Header().Set("Content-Type", "application/json")
-		q := r.URL.Query()
+		q := r.Form
 		switch r.URL.Path {
 		case "/rest/getPlaylists":
 			mu.Lock()
@@ -71,6 +75,9 @@ func TestNavidromeSyncPlaylistCreatesAndUpdates(t *testing.T) {
 				"status": "ok", "searchResult3": map[string]any{"song": list},
 			}})
 		case "/rest/createPlaylist":
+			if r.Method != http.MethodPost || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+				t.Errorf("createPlaylist must use POST form, got method=%s content-type=%q", r.Method, r.Header.Get("Content-Type"))
+			}
 			mu.Lock()
 			createCalls++
 			created = true
@@ -98,6 +105,9 @@ func TestNavidromeSyncPlaylistCreatesAndUpdates(t *testing.T) {
 				"status": "ok", "playlist": map[string]any{"id": q.Get("id"), "entry": payloadEntries},
 			}})
 		case "/rest/updatePlaylist":
+			if r.Method != http.MethodPost || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+				t.Errorf("updatePlaylist must use POST form, got method=%s content-type=%q", r.Method, r.Header.Get("Content-Type"))
+			}
 			mu.Lock()
 			updateCalls++
 			updatePlaylistID = q.Get("playlistId")

@@ -189,26 +189,64 @@ func canonicalPlaylist(platform, id string) playlistLocator {
 	return locator
 }
 
+var (
+	neteasePlaylistPathPattern    = regexp.MustCompile(`^/(?:(?:my/m/music|m)/)?playlist/([0-9]+)(?:/|$)`)
+	qqmusicPlaylistPathPattern    = regexp.MustCompile(`/playlist/([0-9]+)`)
+	qishuiPlaylistPathPattern     = regexp.MustCompile(`/playlist/([A-Za-z0-9_-]+)`)
+	kugouPlaylistPathPattern      = regexp.MustCompile(`/(?:special/single|songlist)/((?:collection|gcid)_[A-Za-z0-9_-]+|[0-9]+)`)
+	kuwoPlaylistPathPattern       = regexp.MustCompile(`/(?:playlist_detail|playlist|npl)/([0-9]+)`)
+	miguPlaylistPathPattern       = regexp.MustCompile(`/playlist/([A-Za-z0-9]+)`)
+	bilibiliPlaylistPathPattern   = regexp.MustCompile(`/medialist/detail/ml(\d+)`)
+	appleMusicPlaylistPathPattern = regexp.MustCompile(`(?i)^/(?:([a-z]{2})/)?playlist/(?:[^/]+/)?(pl\.[A-Za-z0-9.-]{1,80})`)
+	spotifyPlaylistPathPattern    = regexp.MustCompile(`/playlist/([A-Za-z0-9]+)`)
+)
+
 func playlistIDFromURL(platform string, parsed *url.URL) string {
-	path := parsed.EscapedPath()
-	query := parsed.Query()
+	if parsed == nil {
+		return ""
+	}
+	if id := playlistIDFromPathQuery(platform, parsed.EscapedPath(), parsed.Query()); id != "" {
+		return id
+	}
+	if parsed.Fragment == "" {
+		return ""
+	}
+	frag := strings.TrimLeft(strings.TrimSpace(parsed.Fragment), "#!")
+	if frag == "" {
+		return ""
+	}
+	if !strings.HasPrefix(frag, "/") {
+		frag = "/" + frag
+	}
+	fragParsed, err := url.Parse(frag)
+	if err != nil || fragParsed == nil {
+		return ""
+	}
+	return playlistIDFromPathQuery(platform, fragParsed.EscapedPath(), fragParsed.Query())
+}
+
+func playlistIDFromPathQuery(platform, path string, query url.Values) string {
 	switch platform {
 	case "netease":
-		if strings.TrimRight(path, "/") == "/playlist" || strings.TrimRight(path, "/") == "/m/playlist" {
+		trimmed := strings.TrimRight(path, "/")
+		if trimmed == "/playlist" || trimmed == "/m/playlist" || trimmed == "/my/m/music/playlist" || trimmed == "/discover/toplist" {
 			return oneQuery(query, "id")
 		}
+		if match := neteasePlaylistPathPattern.FindStringSubmatch(path); match != nil && validPlaylistExternalID(match[1]) {
+			return match[1]
+		}
 	case "qqmusic":
-		if match := regexp.MustCompile(`/playlist/([0-9]+)`).FindStringSubmatch(path); match != nil {
+		if match := qqmusicPlaylistPathPattern.FindStringSubmatch(path); match != nil {
 			return match[1]
 		}
 		return oneQuery(query, "id", "disstid", "dissid", "songlistid")
 	case "qishui":
-		if match := regexp.MustCompile(`/playlist/([A-Za-z0-9_-]+)`).FindStringSubmatch(path); match != nil {
+		if match := qishuiPlaylistPathPattern.FindStringSubmatch(path); match != nil {
 			return match[1]
 		}
 		return oneQuery(query, "playlist_id", "playlistId", "id")
 	case "kugou":
-		if match := regexp.MustCompile(`/(?:special/single|songlist)/((?:collection|gcid)_[A-Za-z0-9_-]+|[0-9]+)`).FindStringSubmatch(path); match != nil {
+		if match := kugouPlaylistPathPattern.FindStringSubmatch(path); match != nil {
 			return match[1]
 		}
 		if id := oneQuery(query, "gcid", "global_collection_id"); id != "" {
@@ -216,26 +254,26 @@ func playlistIDFromURL(platform string, parsed *url.URL) string {
 		}
 		return oneQuery(query, "specialid", "specialId", "collectionid", "id")
 	case "kuwo":
-		if match := regexp.MustCompile(`/(?:playlist_detail|playlist|npl)/([0-9]+)`).FindStringSubmatch(path); match != nil {
+		if match := kuwoPlaylistPathPattern.FindStringSubmatch(path); match != nil {
 			return match[1]
 		}
 		return oneQuery(query, "pid", "id")
 	case "migu":
-		if match := regexp.MustCompile(`/playlist/([A-Za-z0-9]+)`).FindStringSubmatch(path); match != nil {
+		if match := miguPlaylistPathPattern.FindStringSubmatch(path); match != nil {
 			return match[1]
 		}
 		return oneQuery(query, "playlistId", "playlistid", "id")
 	case "bilibili":
-		if match := regexp.MustCompile(`/medialist/detail/ml(\d+)`).FindStringSubmatch(path); match != nil {
+		if match := bilibiliPlaylistPathPattern.FindStringSubmatch(path); match != nil {
 			return match[1]
 		}
 		return oneQuery(query, "fid", "media_id")
 	case "applemusic":
-		if match := regexp.MustCompile(`(?i)^/(?:([a-z]{2})/)?playlist/(?:[^/]+/)?(pl\.[A-Za-z0-9.-]{1,80})`).FindStringSubmatch(path); match != nil {
+		if match := appleMusicPlaylistPathPattern.FindStringSubmatch(path); match != nil {
 			return match[2]
 		}
 	case "spotify":
-		if match := regexp.MustCompile(`/playlist/([A-Za-z0-9]+)`).FindStringSubmatch(path); match != nil {
+		if match := spotifyPlaylistPathPattern.FindStringSubmatch(path); match != nil {
 			return match[1]
 		}
 	case "youtube":

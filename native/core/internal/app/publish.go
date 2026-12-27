@@ -277,12 +277,14 @@ func (a *App) failPublish(execution *scheduler.Execution, receipt publishPayload
 // never fails the publish, the way Python's pipeline._notifying does it.
 func (a *App) completePublish(ctx context.Context, execution *scheduler.Execution, receipt publishPayload, message string, evidence []workflow.EvidenceInput, result []byte) error {
 	token := execution.Token()
-	// 发布收据校验通过后，把本次成功入库的歌单曲目插回原歌单记录的位置；
-	// 失败只记录日志并保留待回填账本，不阻断发布完成。
-	a.applyPlaylistPlacementsForPublish(ctx, receipt)
+	// 先触发 Plex / Navidrome 扫库，再执行歌单落盘与远端歌单同步，
+	// 避免新入库曲目尚未进入媒体服务器索引时就同步导致漏曲或空匹配。
 	if note := a.notifyServers(ctx); note != "" {
 		message += note
 	}
+	// 发布收据校验通过后，把本次成功入库的歌单曲目插回原歌单记录的位置；
+	// 失败只记录日志并保留待回填账本，不阻断发布完成。
+	a.applyPlaylistPlacementsForPublish(ctx, receipt)
 	message = truncateUTF8Bytes(message, 4000)
 	_, err := a.flows.Complete(intentID("publish", token.ID, token.Fence), token, workflow.Complete{
 		Edge: workflow.EdgeTerminal, NextStage: "completed", TaskState: "completed",

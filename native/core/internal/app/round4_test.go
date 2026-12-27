@@ -23,11 +23,11 @@ func TestNeteaseTrackIDsPageThroughSongDetail(t *testing.T) {
 	var detailCalls atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v3/playlist/detail", func(w http.ResponseWriter, r *http.Request) {
-		ids := make([]string, 101)
+		ids := make([]string, playlistSongDetailBatch+1)
 		for i := range ids {
 			ids[i] = fmt.Sprintf(`{"id":%d}`, i+1)
 		}
-		_, _ = io.WriteString(w, `{"code":200,"playlist":{"id":1001,"name":"只有编号","trackCount":101,"trackIds":[`+strings.Join(ids, ",")+`]}}`)
+		_, _ = io.WriteString(w, fmt.Sprintf(`{"code":200,"playlist":{"id":1001,"name":"只有编号","trackCount":%d,"trackIds":[%s]}}`, len(ids), strings.Join(ids, ",")))
 	})
 	mux.HandleFunc("/api/v3/song/detail", func(w http.ResponseWriter, r *http.Request) {
 		detailCalls.Add(1)
@@ -55,7 +55,7 @@ func TestNeteaseTrackIDsPageThroughSongDetail(t *testing.T) {
 	fetched := post(t, application, "/v1/playlists/fetch", map[string]any{
 		"platform": "netease", "playlist_id": "1001", "base_url": server.URL,
 	})
-	if fetched["downloaded"] != false || fetched["track_count"] != float64(101) || fetched["name"] != "只有编号" || detailCalls.Load() != 2 {
+	if fetched["downloaded"] != false || fetched["track_count"] != float64(playlistSongDetailBatch+1) || fetched["name"] != "只有编号" || detailCalls.Load() != 2 {
 		t.Fatal(fetched, detailCalls.Load())
 	}
 	if strings.Contains(fmt.Sprint(fetched["note"]), "已入库") {

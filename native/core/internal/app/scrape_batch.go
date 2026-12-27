@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -40,7 +41,87 @@ const (
 	// large library from spending hours waiting on two serial HTTP calls at a
 	// time while still avoiding an unbounded request burst.
 	scrapeArtworkWorkers = 6
+	// 批量刮削摘要失败列表上限，以及为文件损坏/读写致命错误保留的固定槽位数，
+	// 避免大量普通跳过项把真正的坏文件错误淹没。
+	scrapeSummaryMaxErrors  = 20
+	scrapeSummaryFatalSlots = 8
 )
+
+func isScrapeFatalCode(code string) bool {
+	switch code {
+	case "TAG_READ_FAILED", "AUDIO_UNREADABLE", "FILE_CORRUPTED",
+		"TAG_WRITE_FAILED", "COVER_WRITE_FAILED", "LYRICS_WRITE_FAILED",
+		"RELEASE_REFRESH_FAILED", "PANIC_RECOVERED":
+		return true
+	default:
+		return false
+	}
+}
+
+func safeReadFLACTags(path string) (tags *flactags.Tags, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			tags = nil
+			err = fmt.Errorf("flac decode panic: %v", r)
+		}
+	}()
+	return flactags.ReadFile(path)
+}
+
+func collectScrapeFailureSummary(files []scrapeFileResult, maxItems, reservedFatal int) (summary []scrapeFileResult, fatal []scrapeFileResult, totalFatal int) {
+	if maxItems <= 0 {
+		return []scrapeFileResult{}, []scrapeFileResult{}, 0
+	}
+	if reservedFatal < 0 {
+		reservedFatal = 0
+	}
+	if reservedFatal > maxItems {
+		reservedFatal = maxItems
+	}
+	allFatal := make([]scrapeFileResult, 0)
+	allOther := make([]scrapeFileResult, 0)
+	for _, f := range files {
+		if f.Status != "failed" && f.Status != "skipped" {
+			continue
+		}
+		if isScrapeFatalCode(f.Code) {
+			allFatal = append(allFatal, f)
+		} else {
+			allOther = append(allOther, f)
+		}
+	}
+	totalFatal = len(allFatal)
+	fatalKeep := len(allFatal)
+	if fatalKeep > maxItems {
+		fatalKeep = maxItems
+	}
+	fatal = make([]scrapeFileResult, fatalKeep)
+	copy(fatal, allFatal[:fatalKeep])
+
+	// 先保留至少 reservedFatal 个致命错误槽位，再用其余跳过/非致命失败填补剩余额度，
+	// 若仍有空余则继续补充剩余致命错误。
+	guaranteedFatal := len(allFatal)
+	if guaranteedFatal > reservedFatal {
+		guaranteedFatal = reservedFatal
+	}
+	summary = make([]scrapeFileResult, 0, maxItems)
+	summary = append(summary, allFatal[:guaranteedFatal]...)
+	remainingSlots := maxItems - len(summary)
+	otherTake := len(allOther)
+	if otherTake > remainingSlots {
+		otherTake = remainingSlots
+	}
+	summary = append(summary, allOther[:otherTake]...)
+	remainingSlots = maxItems - len(summary)
+	if remainingSlots > 0 && len(allFatal) > guaranteedFatal {
+		extraFatal := allFatal[guaranteedFatal:]
+		if len(extraFatal) > remainingSlots {
+			extraFatal = extraFatal[:remainingSlots]
+		}
+		summary = append(summary, extraFatal...)
+	}
+	return summary, fatal, totalFatal
+}
 
 type scrapeArtworkLookup struct {
 	Path, Artist, Album, Title string
@@ -117,6 +198,11 @@ func (a *App) fetchScrapeArtworkBatch(ctx context.Context, requests []scrapeArtw
 // scraper. It never changes the audio stream, so an unconfirmed release can
 // still receive its independently verified .lrc and .jpg sidecars.
 func (a *App) writeScrapeArtworkSidecars(path string, data scrapeArtworkData, overwrite bool) (bool, bool, error) {
+	_, _, inferredTitle := scrapeIdentityFromPath(path)
+	return a.writeScrapeArtworkSidecarsForTitle(path, inferredTitle, data, overwrite)
+}
+
+func (a *App) writeScrapeArtworkSidecarsForTitle(path, title string, data scrapeArtworkData, overwrite bool) (bool, bool, error) {
 	if data.Err != nil {
 		return false, false, data.Err
 	}
@@ -129,7 +215,17 @@ func (a *App) writeScrapeArtworkSidecars(path string, data scrapeArtworkData, ov
 			break
 		}
 	}
-	wantLyrics := !lyricsLocked && lyricsTextUsable(data.Lyrics) && (overwrite || !hasLyricsSidecar(path))
+	normalizedLyrics := lrc.NormalizeLyricsForTrack(data.Lyrics, title)
+	isInstrumental := lrc.IsInstrumentalTitle(title)
+	wantLyrics := false
+	if !lyricsLocked {
+		if isInstrumental {
+			// 纯音乐无论原来无歌词、占位还是错配人声歌词，都统一规范为固定两行。
+			wantLyrics = overwrite || !sidecarHasExactInstrumentalLyrics(path)
+		} else {
+			wantLyrics = lyricsTextUsable(normalizedLyrics) && (overwrite || !hasLyricsSidecar(path))
+		}
+	}
 	wantCover := validCoverBytes(data.Cover)
 	if wantCover {
 		wantCover = overwrite || (!validCoverSidecar(coverPath) && !folderHasValidCover(filepath.Dir(path)))
@@ -146,7 +242,7 @@ func (a *App) writeScrapeArtworkSidecars(path string, data scrapeArtworkData, ov
 	}
 	lyricsWritten, coverWritten := false, false
 	if wantLyrics {
-		if err := writeLyricsSidecar(path, data.Lyrics); err != nil {
+		if err := writeLyricsSidecar(path, normalizedLyrics); err != nil {
 			return rollback(err)
 		}
 		lyricsWritten = true
@@ -283,9 +379,9 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 			genericRaw[full] = raw
 			continue
 		}
-		tags, err := flactags.ReadFile(full)
+		tags, err := safeReadFLACTags(full)
 		if err != nil {
-			result.Status, result.Code, result.Note = "skipped", "TAG_READ_FAILED", "标签读不出来"
+			result.Status, result.Code, result.Note = "skipped", "TAG_READ_FAILED", "标签读不出来（文件可能损坏）"
 			continue
 		}
 		duration, ok := flacDuration(tags.StreamInfo)
@@ -362,7 +458,7 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 				if !body.WithArtwork || body.DryRun {
 					continue
 				}
-				lyrics, cover, artErr := a.writeScrapeArtworkSidecars(entry.full, artworkByPath[entry.apiPath], body.Overwrite)
+				lyrics, cover, artErr := a.writeScrapeArtworkSidecarsForTitle(entry.full, entry.title, artworkByPath[entry.apiPath], body.Overwrite)
 				if artErr != nil {
 					result.Code = "ARTWORK_UNAVAILABLE"
 					result.Note = note + "；歌词或封面读取失败：" + scrub(artErr.Error())
@@ -399,279 +495,347 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 		groupDescriptions := a.scrapeDescriptionTags(r.Context(), group.artist, group.album, view.ArtistIDs)
 		for i, entry := range group.entries {
 			result := results[entry.apiPath]
-			if i >= len(lookup.Results) || !lookup.Results[i].IdentityConfirmed {
-				result.Status, result.Code, result.Note = "failed", "CATALOG_UNCONFIRMED", "目录没有确认这首曲目"
-				continue
-			}
-			track, found := matchCatalogTrackForResult(view, entry.title, entry.duration, true)
-			if !found {
-				result.Status, result.Code, result.Note = "failed", "TRACK_NOT_FOUND", "目录里没有找到对应曲目"
-				continue
-			}
-			desired := desiredTags(view, track)
-			// 尽力而为地补齐专辑/歌手简介：已有的字段照常走“保留/覆盖”决策。
-			for key, values := range groupDescriptions {
-				if _, exists := desired[key]; !exists {
-					desired[key] = values
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						result.Status = "failed"
+						result.Code = "FILE_CORRUPTED"
+						result.Note = fmt.Sprintf("音频文件损坏或解码异常，已隔离不影响其余曲目：%v", r)
+					}
+				}()
+				if i >= len(lookup.Results) || !lookup.Results[i].IdentityConfirmed {
+					result.Status, result.Code, result.Note = "failed", "CATALOG_UNCONFIRMED", "目录没有确认这首曲目"
+					return
 				}
-			}
-			updates, completion := planTagWrite(entry.tags, desired, body.Overwrite)
-			var locked []string
-			updates, locked = a.applyFieldLocks(filepath.Dir(entry.full), updates)
-			result.LockedFields = locked
-			if len(locked) > 0 {
-				isLocked := map[string]bool{}
-				for _, field := range locked {
-					isLocked[field] = true
+				track, found := matchCatalogTrackForResult(view, entry.title, entry.duration, true)
+				if !found {
+					result.Status, result.Code, result.Note = "failed", "TRACK_NOT_FOUND", "目录里没有找到对应曲目"
+					return
 				}
-				written := completion.Written[:0]
-				for _, name := range completion.Written {
-					if !isLocked[name] {
-						written = append(written, name)
+				desired := desiredTags(view, track)
+				// 尽力而为地补齐专辑/歌手简介：已有的字段照常走“保留/覆盖”决策。
+				for key, values := range groupDescriptions {
+					if _, exists := desired[key]; !exists {
+						desired[key] = values
 					}
 				}
-				completion.Written = written
-			}
-			// Lyrics and cover are per-file reads against the saved service.
-			// A dry run never fetches them: the point of a dry run is to see
-			// the plan without spending requests.
-			var cover []byte
-			// lyricsText is the sidecar text; the embedded tag and the sidecar
-			// are decided independently so a missing tag never replaces a usable
-			// .lrc and a clean tag never authorizes replacing a user sidecar.
-			lyricsText := ""
-			lyricsTagWritten := false
-			lyricsSidecarWritten := false
-			addLocked := func(field string) {
-				for _, existing := range result.LockedFields {
-					if existing == field {
+				updates, completion := planTagWrite(entry.tags, desired, body.Overwrite)
+				var locked []string
+				updates, locked = a.applyFieldLocks(filepath.Dir(entry.full), updates)
+				result.LockedFields = locked
+				if len(locked) > 0 {
+					isLocked := map[string]bool{}
+					for _, field := range locked {
+						isLocked[field] = true
+					}
+					written := completion.Written[:0]
+					for _, name := range completion.Written {
+						if !isLocked[name] {
+							written = append(written, name)
+						}
+					}
+					completion.Written = written
+				}
+				// Lyrics and cover are per-file reads against the saved service.
+				// A dry run never fetches them: the point of a dry run is to see
+				// the plan without spending requests.
+				var cover []byte
+				embedCover := false
+				writeCoverSidecar := false
+				removeCoverSidecar := false
+				// lyricsText is the sidecar text; the embedded tag and the sidecar
+				// are decided independently so a missing tag never replaces a usable
+				// .lrc and a clean tag never authorizes replacing a user sidecar.
+				lyricsText := ""
+				lyricsTagWritten := false
+				lyricsSidecarWritten := false
+				addLocked := func(field string) {
+					for _, existing := range result.LockedFields {
+						if existing == field {
+							return
+						}
+					}
+					result.LockedFields = append(result.LockedFields, field)
+				}
+				if body.WithArtwork {
+					if body.DryRun {
+						result.ArtworkPlanned = true
+					} else {
+						art := artworkByPath[entry.apiPath]
+						if art.Err != nil {
+							result.Status, result.Code = "failed", "ARTWORK_UNAVAILABLE"
+							result.Note = "歌词或封面没有读到，文件没有改：" + scrub(art.Err.Error())
+							return
+						}
+						if validCoverBytes(art.Cover) {
+							sidecarCoverPath := strings.TrimSuffix(entry.full, filepath.Ext(entry.full)) + ".jpg"
+							hasEmbeddedCover := false
+							if !body.Overwrite {
+								if rawAudio, readErr := os.ReadFile(entry.full); readErr == nil && imageBytes(flactags.FrontCover(rawAudio)) {
+									hasEmbeddedCover = true
+								}
+							}
+							if body.Overwrite || !hasEmbeddedCover {
+								embedCover = true
+							}
+							if coverMode == "sidecar" {
+								if body.Overwrite || (!validCoverSidecar(sidecarCoverPath) && !folderHasValidCover(filepath.Dir(entry.full))) {
+									writeCoverSidecar = true
+								}
+							} else if body.Overwrite || embedCover {
+								removeCoverSidecar = true
+							}
+							if embedCover || writeCoverSidecar || removeCoverSidecar {
+								cover = art.Cover
+							}
+						}
+						effectiveTitle := entry.title
+						if lrc.IsInstrumentalTitle(track.Title) {
+							effectiveTitle = track.Title
+						}
+						isInstrumental := lrc.IsInstrumentalTitle(effectiveTitle)
+						fetchedLyrics := lrc.NormalizeLyricsForTrack(art.Lyrics, effectiveTitle)
+						lyricsLocked := false
+						for _, field := range a.guardFor(filepath.Dir(entry.full)).Fields {
+							if strings.EqualFold(strings.TrimSpace(field), "lyrics") {
+								lyricsLocked = true
+								break
+							}
+						}
+						if lyricsLocked {
+							if isInstrumental || lyricsTextUsable(fetchedLyrics) || embeddedLyricsUsable(entry.tags.Raw["LYRICS"]) {
+								addLocked("lyrics")
+							}
+						} else if isInstrumental {
+							// 纯音乐无论原来无歌词、占位还是错配人声歌词，内嵌与侧车都统一落为固定两行。
+							wantTag := !embeddedHasExactInstrumentalLyrics(entry.tags.Raw["LYRICS"])
+							if wantTag {
+								updates["LYRICS"] = []string{lrc.InstrumentalLyricsText}
+								completion.Written = append(completion.Written, "lyrics")
+								lyricsTagWritten = true
+							}
+							if body.Overwrite || !sidecarHasExactInstrumentalLyrics(entry.full) {
+								lyricsText = lrc.InstrumentalLyricsText
+							}
+							if wantTag {
+								var extra []string
+								updates, extra = a.applyFieldLocks(filepath.Dir(entry.full), updates)
+								for _, field := range extra {
+									addLocked(field)
+									if field == "lyrics" {
+										lyricsTagWritten = false
+										lyricsText = ""
+									}
+								}
+								if len(extra) > 0 {
+									written := completion.Written[:0]
+									for _, name := range completion.Written {
+										if name != "lyrics" {
+											written = append(written, name)
+										}
+									}
+									completion.Written = written
+								}
+							}
+						} else {
+							existingLyrics := firstUsableLyrics(entry.tags.Raw["LYRICS"])
+							wantTag := lyricsTextUsable(fetchedLyrics) && (body.Overwrite || !embeddedLyricsUsable(entry.tags.Raw["LYRICS"]))
+							sidecarText := ""
+							if wantTag {
+								updates["LYRICS"] = []string{lrc.NormalizeLyricsForTrack(fetchedLyrics, effectiveTitle)}
+								completion.Written = append(completion.Written, "lyrics")
+								lyricsTagWritten = true
+								sidecarText = fetchedLyrics
+							} else if existingLyrics != "" {
+								if lyricsTextUsable(fetchedLyrics) {
+									completion.Kept = append(completion.Kept, tagConflict{Field: "lyrics", Current: "已有歌词", Catalog: "目录歌词"})
+								}
+								sidecarText = existingLyrics
+							} else if lyricsTextUsable(fetchedLyrics) {
+								sidecarText = fetchedLyrics
+							}
+							if sidecarText != "" && (body.Overwrite || !lyricsSidecarUsable(entry.full)) {
+								lyricsText = sidecarText
+							}
+							if wantTag {
+								// A locked lyrics field wins over the fetch, exactly as
+								// it wins over the catalogue.
+								var extra []string
+								updates, extra = a.applyFieldLocks(filepath.Dir(entry.full), updates)
+								for _, field := range extra {
+									addLocked(field)
+									if field == "lyrics" {
+										// The tag and sidecar are one user-visible field. A
+										// lock on LYRICS must suppress both writes.
+										lyricsTagWritten = false
+										lyricsText = ""
+									}
+								}
+								if len(extra) > 0 {
+									written := completion.Written[:0]
+									for _, name := range completion.Written {
+										if name != "lyrics" {
+											written = append(written, name)
+										}
+									}
+									completion.Written = written
+								}
+							}
+						}
+					}
+				}
+				if body.DryRun {
+					result.Status = "planned"
+					result.WrittenFields = completion.Written
+					result.KeptFields = completion.Kept
+					result.UnchangedFields = completion.Unchanged
+					if len(completion.Written) == 0 {
+						result.Status = "unchanged"
+					}
+					return
+				}
+				if len(updates) == 0 && !embedCover && !writeCoverSidecar && !removeCoverSidecar && lyricsText == "" {
+					result.Status, result.UnchangedFields = "unchanged", completion.Unchanged
+					return
+				}
+				// One backup covers both writes: tags first, then the embedded
+				// cover, so a failed cover leaves the original file in place.
+				backup := ""
+				// 无论封面最终是否写 sidecar，内嵌封面都会改写音频容器，
+				// 因此任何会触碰音频内容的路径都必须先检查硬链接。
+				if len(updates) > 0 || embedCover {
+					if err := checkNotHardlinked(entry.full); err != nil {
+						result.Status, result.Code, result.Note = "failed", "HARDLINK_EDIT_FORBIDDEN", "硬链接文件不能原地写标签或内嵌内容"
 						return
 					}
 				}
-				result.LockedFields = append(result.LockedFields, field)
-			}
-			if body.WithArtwork {
-				if body.DryRun {
-					result.ArtworkPlanned = true
-				} else {
-					art := artworkByPath[entry.apiPath]
-					if art.Err != nil {
-						result.Status, result.Code = "failed", "ARTWORK_UNAVAILABLE"
-						result.Note = "歌词或封面没有读到，文件没有改：" + scrub(art.Err.Error())
-						continue
+				if len(updates) > 0 || embedCover {
+					if backup, err = backupFile(entry.full); err != nil {
+						result.Status, result.Code, result.Note = "failed", "TAG_UNAVAILABLE", "备份失败，文件没有改"
+						return
 					}
-					cover = art.Cover
-					fetchedLyrics := art.Lyrics
-					lyricsLocked := false
-					for _, field := range a.guardFor(filepath.Dir(entry.full)).Fields {
-						if strings.EqualFold(strings.TrimSpace(field), "lyrics") {
-							lyricsLocked = true
-							break
+				}
+				sidecar := strings.TrimSuffix(entry.full, filepath.Ext(entry.full)) + ".jpg"
+				sidecarPaths := []string{}
+				if lyricsText != "" {
+					sidecarPaths = append(sidecarPaths, lyricsSidecarPath(entry.full), entry.full+".lrc")
+				}
+				if writeCoverSidecar || removeCoverSidecar {
+					sidecarPaths = append(sidecarPaths, sidecar)
+				}
+				sidecars, snapshotErr := snapshotFiles(sidecarPaths...)
+				if snapshotErr != nil {
+					if backup != "" {
+						_ = os.Remove(backup)
+					}
+					result.Status, result.Code, result.Note = "failed", "TAG_UNAVAILABLE", "sidecar 备份失败，文件没有改"
+					return
+				}
+				audioWritten := false
+				rollback := func(cause error) (bool, error) {
+					restored := true
+					resultErr := cause
+					if backup != "" {
+						if audioWritten {
+							restored, resultErr = restoreBackupOnFailure(entry.full, backup, cause)
+						} else {
+							_ = os.Remove(backup)
 						}
 					}
-					if lyricsLocked {
-						if lyricsTextUsable(fetchedLyrics) || embeddedLyricsUsable(entry.tags.Raw["LYRICS"]) {
-							addLocked("lyrics")
-						}
+					if sidecarErr := restoreFileSnapshots(sidecars); sidecarErr != nil {
+						return false, errors.Join(resultErr, sidecarErr)
+					}
+					return restored, resultErr
+				}
+				fail := func(code string, cause error) {
+					restored, resultErr := rollback(cause)
+					result.Status, result.Code = "failed", code
+					if restored {
+						result.Note = "操作失败，原文件已恢复：" + resultErr.Error()
 					} else {
-						existingLyrics := firstUsableLyrics(entry.tags.Raw["LYRICS"])
-						wantTag := lyricsTextUsable(fetchedLyrics) && (body.Overwrite || !embeddedLyricsUsable(entry.tags.Raw["LYRICS"]))
-						sidecarText := ""
-						if wantTag {
-							updates["LYRICS"] = []string{lrc.AppendMusicOpsLyricsAttribution(fetchedLyrics)}
-							completion.Written = append(completion.Written, "lyrics")
-							lyricsTagWritten = true
-							sidecarText = fetchedLyrics
-						} else if existingLyrics != "" {
-							if lyricsTextUsable(fetchedLyrics) {
-								completion.Kept = append(completion.Kept, tagConflict{Field: "lyrics", Current: "已有歌词", Catalog: "目录歌词"})
-							}
-							sidecarText = existingLyrics
-						} else if lyricsTextUsable(fetchedLyrics) {
-							sidecarText = fetchedLyrics
-						}
-						if sidecarText != "" && (body.Overwrite || !lyricsSidecarUsable(entry.full)) {
-							lyricsText = sidecarText
-						}
-						if wantTag {
-							// A locked lyrics field wins over the fetch, exactly as
-							// it wins over the catalogue.
-							var extra []string
-							updates, extra = a.applyFieldLocks(filepath.Dir(entry.full), updates)
-							for _, field := range extra {
-								addLocked(field)
-								if field == "lyrics" {
-									// The tag and sidecar are one user-visible field. A
-									// lock on LYRICS must suppress both writes.
-									lyricsTagWritten = false
-									lyricsText = ""
-								}
-							}
-							if len(extra) > 0 {
-								written := completion.Written[:0]
-								for _, name := range completion.Written {
-									if name != "lyrics" {
-										written = append(written, name)
-									}
-								}
-								completion.Written = written
-							}
-						}
+						result.Note = "操作失败且恢复未完成；原文件备份已保留：" + resultErr.Error()
 					}
 				}
-			}
-			if body.DryRun {
-				result.Status = "planned"
-				result.WrittenFields = completion.Written
-				result.KeptFields = completion.Kept
-				result.UnchangedFields = completion.Unchanged
-				if len(completion.Written) == 0 {
-					result.Status = "unchanged"
+				if len(updates) > 0 {
+					if err := writeFLACTags(entry.full, updates); err != nil {
+						fail("TAG_WRITE_FAILED", err)
+						return
+					}
+					audioWritten = true
 				}
-				continue
-			}
-			if len(updates) == 0 && cover == nil && lyricsText == "" {
-				result.Status, result.UnchangedFields = "unchanged", completion.Unchanged
-				continue
-			}
-			// One backup covers both writes: tags first, then the embedded
-			// cover, so a failed cover leaves the original file in place.
-			backup := ""
-			// 无论封面最终是否写 sidecar，内嵌封面都会改写音频容器，
-			// 因此任何会触碰音频内容的路径都必须先检查硬链接。
-			if len(updates) > 0 || cover != nil {
-				if err := checkNotHardlinked(entry.full); err != nil {
-					result.Status, result.Code, result.Note = "failed", "HARDLINK_EDIT_FORBIDDEN", "硬链接文件不能原地写标签或内嵌内容"
-					continue
+				if embedCover && cover != nil {
+					updated, readErr := os.ReadFile(entry.full)
+					if readErr != nil {
+						fail("COVER_WRITE_FAILED", readErr)
+						return
+					}
+					embedded, embedErr := flactags.EmbedFrontCover(updated, cover)
+					if embedErr != nil || !bytes.Equal(flactags.FrontCover(embedded), cover) {
+						if embedErr == nil {
+							embedErr = errors.New("front cover readback mismatch")
+						}
+						fail("COVER_WRITE_FAILED", embedErr)
+						return
+					}
+					if err := replaceFileAtomically(entry.full, embedded, 0); err != nil {
+						fail("COVER_WRITE_FAILED", err)
+						return
+					}
+					audioWritten = true
 				}
-			}
-			if len(updates) > 0 || cover != nil {
-				if backup, err = backupFile(entry.full); err != nil {
-					result.Status, result.Code, result.Note = "failed", "TAG_UNAVAILABLE", "备份失败，文件没有改"
-					continue
+				if lyricsText != "" {
+					if err := writeLyricsSidecar(entry.full, lyricsText); err != nil {
+						fail("LYRICS_WRITE_FAILED", err)
+						return
+					}
+					lyricsSidecarWritten = true
 				}
-			}
-			sidecar := strings.TrimSuffix(entry.full, filepath.Ext(entry.full)) + ".jpg"
-			sidecarPaths := []string{}
-			if lyricsText != "" {
-				sidecarPaths = append(sidecarPaths, lyricsSidecarPath(entry.full), entry.full+".lrc")
-			}
-			if cover != nil {
-				sidecarPaths = append(sidecarPaths, sidecar)
-			}
-			sidecars, snapshotErr := snapshotFiles(sidecarPaths...)
-			if snapshotErr != nil {
-
+				// Apply the cover sidecar only after every operation that can fail
+				// on the audio. Atomic sidecar writes preserve an existing jpg when
+				// the final rename cannot commit.
+				if embedCover || writeCoverSidecar || removeCoverSidecar {
+					if writeCoverSidecar {
+						if err := replaceFileAtomically(sidecar, cover, 0o600); err != nil {
+							fail("COVER_WRITE_FAILED", err)
+							return
+						}
+					} else if removeCoverSidecar {
+						if err := os.Remove(sidecar); err != nil && !os.IsNotExist(err) {
+							fail("COVER_WRITE_FAILED", err)
+							return
+						}
+					}
+					result.Cover = true
+					coverWritten++
+				}
+				if len(updates) > 0 || audioWritten || lyricsSidecarWritten {
+					if err := a.refreshPublishedDigests(entry.full); err != nil {
+						fail("RELEASE_REFRESH_FAILED", err)
+						return
+					}
+				}
 				if backup != "" {
 					_ = os.Remove(backup)
 				}
-				result.Status, result.Code, result.Note = "failed", "TAG_UNAVAILABLE", "sidecar 备份失败，文件没有改"
-				continue
-			}
-			audioWritten := false
-			rollback := func(cause error) (bool, error) {
-				restored := true
-				resultErr := cause
-				if backup != "" {
-					if audioWritten {
-						restored, resultErr = restoreBackupOnFailure(entry.full, backup, cause)
-					} else {
-						_ = os.Remove(backup)
+				_ = commitFileSnapshots(sidecars)
+				result.Status = "written"
+				result.WrittenFields = completion.Written
+				result.KeptFields = completion.Kept
+				for _, field := range completion.Written {
+					if field == "genre" {
+						genreWritten++
 					}
 				}
-				if sidecarErr := restoreFileSnapshots(sidecars); sidecarErr != nil {
-					return false, errors.Join(resultErr, sidecarErr)
+				if lyricsTagWritten {
+					result.Lyrics = true
 				}
-				return restored, resultErr
-			}
-			fail := func(code string, cause error) {
-				restored, resultErr := rollback(cause)
-				result.Status, result.Code = "failed", code
-				if restored {
-					result.Note = "操作失败，原文件已恢复：" + resultErr.Error()
-				} else {
-					result.Note = "操作失败且恢复未完成；原文件备份已保留：" + resultErr.Error()
+				if lyricsSidecarWritten {
+					result.LyricsSidecar = true
 				}
-			}
-			if len(updates) > 0 {
-				if err := writeFLACTags(entry.full, updates); err != nil {
-					fail("TAG_WRITE_FAILED", err)
-					continue
+				if lyricsTagWritten || lyricsSidecarWritten {
+					lyricsWritten++
 				}
-				audioWritten = true
-			}
-			if cover != nil {
-				updated, readErr := os.ReadFile(entry.full)
-				if readErr != nil {
-					fail("COVER_WRITE_FAILED", readErr)
-					continue
-				}
-				embedded, embedErr := flactags.EmbedFrontCover(updated, cover)
-				if embedErr != nil || !bytes.Equal(flactags.FrontCover(embedded), cover) {
-					if embedErr == nil {
-						embedErr = errors.New("front cover readback mismatch")
-					}
-					fail("COVER_WRITE_FAILED", embedErr)
-					continue
-				}
-				if err := replaceFileAtomically(entry.full, embedded, 0); err != nil {
-					fail("COVER_WRITE_FAILED", err)
-					continue
-				}
-				audioWritten = true
-			}
-			if lyricsText != "" {
-				if err := writeLyricsSidecar(entry.full, lyricsText); err != nil {
-					fail("LYRICS_WRITE_FAILED", err)
-					continue
-				}
-				lyricsSidecarWritten = true
-			}
-			// Apply the cover sidecar only after every operation that can fail
-			// on the audio. Atomic sidecar writes preserve an existing jpg when
-			// the final rename cannot commit.
-			if cover != nil {
-				if coverMode == "sidecar" {
-					if err := replaceFileAtomically(sidecar, cover, 0o600); err != nil {
-						fail("COVER_WRITE_FAILED", err)
-						continue
-					}
-				} else {
-					if err := os.Remove(sidecar); err != nil && !os.IsNotExist(err) {
-						fail("COVER_WRITE_FAILED", err)
-						continue
-					}
-				}
-				result.Cover = true
-				coverWritten++
-			}
-			if len(updates) > 0 || cover != nil || lyricsSidecarWritten {
-				if err := a.refreshPublishedDigests(entry.full); err != nil {
-					fail("RELEASE_REFRESH_FAILED", err)
-					continue
-				}
-			}
-			if backup != "" {
-				_ = os.Remove(backup)
-			}
-			_ = commitFileSnapshots(sidecars)
-			result.Status = "written"
-			result.WrittenFields = completion.Written
-			result.KeptFields = completion.Kept
-			for _, field := range completion.Written {
-				if field == "genre" {
-					genreWritten++
-				}
-			}
-			if lyricsTagWritten {
-				result.Lyrics = true
-			}
-			if lyricsSidecarWritten {
-				result.LyricsSidecar = true
-			}
-			if lyricsTagWritten || lyricsSidecarWritten {
-				lyricsWritten++
-			}
+			}()
 		}
 		summary = append(summary, albumRow)
 	}
@@ -699,15 +863,20 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 		counts[result.Status]++
 		files = append(files, *result)
 	}
+	failureSummary, fatalErrors, fatalCount := collectScrapeFailureSummary(files, scrapeSummaryMaxErrors, scrapeSummaryFatalSlots)
 	note := "批量刮削只写标签；勾选歌词封面后才会从设置里的歌词服务取，一次最多 30 首，歌词同时写成同名 lrc（Roon / Plex / Navidrome 读文件）。"
 	if body.DryRun {
 		note = "预演：只报告会写哪些字段，文件没有改，也不取歌词封面。"
+	}
+	if fatalCount > 0 {
+		note += fmt.Sprintf(" 另有 %d 个文件存在损坏或读写错误，已隔离不影响其余曲目。", fatalCount)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "dry_run": body.DryRun, "files": files, "albums": summary,
 		"written": counts["written"], "planned": counts["planned"], "unchanged": counts["unchanged"],
 		"skipped": counts["skipped"], "failed": counts["failed"], "genre_written": genreWritten,
 		"with_artwork": body.WithArtwork, "lyrics_written": lyricsWritten, "cover_written": coverWritten,
+		"fatal_count": fatalCount, "fatal_errors": fatalErrors, "failure_summary": failureSummary,
 		"note": note,
 	})
 }

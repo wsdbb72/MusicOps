@@ -146,8 +146,11 @@ func (a *App) bioInPreferredLanguage(ctx context.Context, fetch func(lang string
 		if err != nil || strings.TrimSpace(bio.Text) == "" {
 			continue
 		}
-		text := strings.TrimSpace(bio.Text)
-		if zh := a.translateMetadataText(ctx, text, contextText, instruction); zh != "" {
+		text := lrc.StripTextAttribution(strings.TrimSpace(bio.Text))
+		if text == "" {
+			continue
+		}
+		if zh := lrc.StripTextAttribution(a.translateMetadataText(ctx, text, contextText, instruction)); zh != "" {
 			return lrc.AppendMusicOpsTextAttribution(zh + "\n（简介由 " + bio.Source + " 提供，MusicOps AI 译为简体中文；" + bio.SourceURL + "）"), false
 		}
 		if textLooksChinese(text) || lang == "en" {

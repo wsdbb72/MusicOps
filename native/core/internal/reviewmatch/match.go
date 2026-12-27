@@ -175,10 +175,14 @@ func artistsAgree(expected string, observed []string) bool {
 	return true
 }
 
-// A bilingual tracker credit sometimes spells one artist as "中文 (Latin)"
-// or "Latin (中文)". Only accept an exact half of that two-script credit.
+// A bilingual credit sometimes spells one artist or title as "中文 (Latin)"
+// or "Latin (中文)". Accept an exact half of that two-script credit in either direction.
 func creditAliasMatches(expected, observed string) bool {
-	main, alias, found := strings.Cut(observed, "(")
+	return singleCreditAliasMatches(expected, observed) || singleCreditAliasMatches(observed, expected)
+}
+
+func singleCreditAliasMatches(single, bilingual string) bool {
+	main, alias, found := strings.Cut(bilingual, "(")
 	if !found || !strings.HasSuffix(alias, ")") || strings.ContainsAny(alias[:len(alias)-1], "()") {
 		return false
 	}
@@ -197,11 +201,13 @@ func creditAliasMatches(expected, observed string) bool {
 	if !(isHan(main) && isLatin(alias) || isLatin(main) && isHan(alias)) {
 		return false
 	}
-	return expected == main || expected == alias
+	return single == main || single == alias
 }
 
 func editionKey(title, edition string) string {
-	text := fold(title + " " + edition)
+	raw := strings.TrimSpace(title + " " + edition)
+	stripped := songversion.StripPromoAnnotations(raw)
+	text := fold(stripped)
 	seen := map[string]bool{}
 	var names []string
 	add := func(name string) {
@@ -215,12 +221,9 @@ func editionKey(title, edition string) string {
 			add(item.name)
 		}
 	}
-	// 统一复用 songversion 的词边界版本词规则（acoustic/伴奏/cover/sped up/0.8x 等），
-	// 但 remaster 历史语义是与录音室版等价，因此不参与 review 区分。
-	for _, token := range songversion.Tokens(text) {
-		if token == "remaster" {
-			continue
-		}
+	// 统一复用 songversion.TokensForStreaming（先剥离明确宣发括号并忽略 remaster），
+	// 避免网易云影视剧“中文主题曲”括号被误算成 lang-zh 拒绝 PT 原版。
+	for _, token := range songversion.TokensForStreaming(raw) {
 		add(token)
 	}
 	sort.Strings(names)

@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -144,6 +146,9 @@ type App struct {
 	duplicateScanReport          duplicateScanReport
 	duplicateScanLatest          *duplicateScanResult
 	neteaseRecoveryMu            sync.Mutex
+	neteaseCookieMu              sync.Mutex
+	neteaseCookieSavedAt         time.Time
+	neteaseStatusRetryWait       time.Duration
 	playlistAuditMu              sync.Mutex
 	proxySaveMu                  sync.Mutex
 	panicLogMu                   sync.Mutex
@@ -160,6 +165,9 @@ type App struct {
 	autoReviewAttempts           map[string]int
 	autoReviewRuntime            autoReviewRuntime
 	jobCountRollup               jobCountCache
+	subReusableMu                sync.Mutex
+	subReusableLoaded            bool
+	subReusableByBase            map[string]string
 	// lastTokenRead bounds the background balance reads to one per site per
 	// minute. The ledger's read hold only exists for failures; a successful
 	// read leaves no trace there, and a 30-second ticker would otherwise read
@@ -274,29 +282,32 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 	// (P0-4). The failure is reported on GET /v1/migration and the next
 	// start retries; nothing is deleted or overwritten.
 	var migrationFailure string
-	progress("legacy_config", "checking the optional legacy profile")
-	if _, statErr := os.Stat(legacyDB); statErr == nil {
-		// Config migration opens the native store itself, so it has to
-		// finish before this process keeps the store open.
-		if _, err = configmigrate.MaybeMigrate(profile); err != nil {
-			migrationFailure = "旧版配置迁移失败：" + scrub(err.Error())
-			progress("legacy_config", migrationFailure)
-		}
-	}
 	progress("native_store_open", "opening Pebble; WAL replay may be in progress")
 	engine, err := dataengine.Open(dir)
 	if err != nil {
 		return nil, fmt.Errorf("open native Pebble store: %w", err)
 	}
 	progress("native_store_ready", "Pebble opened and schema checked")
+	legacyInfo, legacyStatErr := os.Stat(legacyDB)
+	hasLegacyDB := legacyStatErr == nil
+	if hasLegacyDB {
+		progress("legacy_config", "checking the optional legacy profile")
+		// 复用已打开的 Pebble 实例，避免冷启动阶段重复开关并重放两次 WAL。
+		var cfgErr error
+		if filepath.Clean(absDir) == filepath.Clean(filepath.Join(profile, "state", "native")) {
+			_, cfgErr = configmigrate.MaybeMigrateEngine(profile, engine)
+		} else {
+			_, cfgErr = configmigrate.MaybeMigrate(profile)
+		}
+		if cfgErr != nil {
+			migrationFailure = "旧版配置迁移失败：" + scrub(cfgErr.Error())
+			progress("legacy_config", migrationFailure)
+		}
+	}
 	app := &App{Dir: dir, Backup: backup, password: password, engine: engine, tasks: taskrepo.New(engine), searcher: &trackersearch.Client{ReadInterval: 2 * time.Second}, now: time.Now, secrets: map[string]string{}, secretGen: map[string]uint64{}, autoReviewRetryAt: map[string]time.Time{}, libraryAutomation: &libraryAutomationState{}}
 	app.initLifecycle()
 	engine.SetChangeObserver(app.observeNativeChanges)
 	app.tagWriteback = tagwriteback.New(engine, &tagWritebackBackend{app: app})
-	if _, err := app.tagWriteback.RecoverInterrupted(); err != nil {
-		engine.Close()
-		return nil, fmt.Errorf("recover tag writeback runs: %w", err)
-	}
 	progress("outbound_proxy", "loading saved proxy before the scheduler starts")
 	if proxyErr := app.restoreOutboundProxy(); proxyErr != nil {
 		progress("outbound_proxy", "saved proxy could not be applied; local services remain available")
@@ -320,12 +331,21 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 	app.refreshReviewModel()
 	app.flows = workflow.New(engine, app.tasks)
 	app.loadPipelinePause()
-	if _, statErr := os.Stat(legacyDB); statErr == nil {
-		progress("legacy_migration", "importing the legacy profile into the native store")
-		if backupErr := app.backupBeforeLiveMigration(); backupErr != nil {
-			migrationFailure = "迁移前备份失败，旧库未导入：" + scrub(backupErr.Error())
-		} else if _, err = livemigrate.Activate(engine, profile, app.flows, app.ledger, app.now()); err != nil {
-			migrationFailure = "旧库导入失败，旧库与音乐文件未改动：" + scrub(err.Error())
+	if hasLegacyDB {
+		if cooledFailure, skip := app.liveMigrationInCooldown(legacyInfo); skip {
+			migrationFailure = cooledFailure
+			progress("legacy_migration", "skipping live migration during failure cooldown")
+		} else {
+			progress("legacy_migration", "importing the legacy profile into the native store")
+			if backupErr := app.backupBeforeLiveMigration(); backupErr != nil {
+				migrationFailure = "迁移前备份失败，旧库未导入：" + scrub(backupErr.Error())
+				app.recordLiveMigrationFailure(legacyInfo, migrationFailure)
+			} else if _, err = livemigrate.Activate(engine, profile, app.flows, app.ledger, app.currentNow()); err != nil {
+				migrationFailure = "旧库导入失败，旧库与音乐文件未改动：" + scrub(err.Error())
+				app.recordLiveMigrationFailure(legacyInfo, migrationFailure)
+			} else {
+				app.clearLiveMigrationFailure()
+			}
 		}
 	}
 	app.migrationFailure = migrationFailure
@@ -398,13 +418,21 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 	// on loaded storage no longer block :8080 / /healthz for tens of minutes.
 	bootstrapDone := make(chan error, 1)
 	app.startBackgroundContext("scheduler-bootstrap", func(ctx context.Context) {
-		app.normalizeLegacyRetrySchedules(progress)
+		progress("tag_writeback", "recovering interrupted tag writeback runs")
+		if _, recoverErr := app.tagWriteback.RecoverInterruptedContext(ctx); recoverErr != nil && !errors.Is(recoverErr, context.Canceled) {
+			progress("tag_writeback", "recover tag writeback runs failed: "+scrub(recoverErr.Error()))
+		}
+		if ctx.Err() != nil {
+			bootstrapDone <- nil
+			return
+		}
+		app.normalizeLegacyRetrySchedules(ctx, progress)
 		if ctx.Err() != nil {
 			bootstrapDone <- nil
 			return
 		}
 		progress("task_recovery", "recovering orphaned tasks before starting scheduler workers")
-		app.recoverOrphanedTasks(runner.Owner(), progress)
+		app.recoverOrphanedTasks(ctx, runner.Owner(), progress)
 		if ctx.Err() != nil {
 			bootstrapDone <- nil
 			return
@@ -466,6 +494,136 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 	return app, nil
 }
 
+const (
+	preMigrationBackupReuseWindow = 24 * time.Hour
+	liveMigrationFailureKey       = "app/migration/live-failure"
+)
+
+type liveMigrationFailureRecord struct {
+	SourceSize      int64  `json:"source_size"`
+	SourceModTimeNS int64  `json:"source_mtime_ns"`
+	FailedAtNS      int64  `json:"failed_at_ns"`
+	Attempts        int    `json:"attempts"`
+	LastError       string `json:"last_error"`
+}
+
+func liveMigrationFailureCooldown(attempts int) time.Duration {
+	switch {
+	case attempts <= 1:
+		return 15 * time.Minute
+	case attempts == 2:
+		return 30 * time.Minute
+	default:
+		return time.Hour
+	}
+}
+
+func (a *App) liveMigrationInCooldown(legacyInfo os.FileInfo) (string, bool) {
+	if a.engine == nil || legacyInfo == nil {
+		return "", false
+	}
+	var raw []byte
+	var found bool
+	if err := a.engine.View(func(v *dataengine.View) error {
+		var readErr error
+		raw, found, readErr = v.Get([]byte(liveMigrationFailureKey))
+		return readErr
+	}); err != nil || !found {
+		return "", false
+	}
+	var rec liveMigrationFailureRecord
+	if json.Unmarshal(raw, &rec) != nil || rec.LastError == "" || rec.FailedAtNS <= 0 {
+		return "", false
+	}
+	if rec.SourceSize != legacyInfo.Size() || rec.SourceModTimeNS != legacyInfo.ModTime().UnixNano() {
+		return "", false
+	}
+	elapsed := a.currentNow().Sub(time.Unix(0, rec.FailedAtNS))
+	if elapsed < 0 || elapsed >= liveMigrationFailureCooldown(rec.Attempts) {
+		return "", false
+	}
+	return rec.LastError, true
+}
+
+func (a *App) recordLiveMigrationFailure(legacyInfo os.FileInfo, reason string) {
+	if a.engine == nil || legacyInfo == nil || strings.TrimSpace(reason) == "" {
+		return
+	}
+	var prevRaw []byte
+	var found bool
+	var prev liveMigrationFailureRecord
+	if err := a.engine.View(func(v *dataengine.View) error {
+		var readErr error
+		prevRaw, found, readErr = v.Get([]byte(liveMigrationFailureKey))
+		return readErr
+	}); err == nil && found {
+		_ = json.Unmarshal(prevRaw, &prev)
+	}
+	attempts := 1
+	if prev.SourceSize == legacyInfo.Size() && prev.SourceModTimeNS == legacyInfo.ModTime().UnixNano() && prev.Attempts > 0 {
+		attempts = prev.Attempts + 1
+	}
+	next := liveMigrationFailureRecord{
+		SourceSize:      legacyInfo.Size(),
+		SourceModTimeNS: legacyInfo.ModTime().UnixNano(),
+		FailedAtNS:      a.currentNow().UnixNano(),
+		Attempts:        attempts,
+		LastError:       reason,
+	}
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return
+	}
+	cond := dataengine.Condition{Key: []byte(liveMigrationFailureKey), Absent: !found}
+	if found {
+		cond.Value = prevRaw
+	}
+	_, _ = a.engine.CompareAndSwap([]dataengine.Condition{cond}, []dataengine.Mutation{{Key: []byte(liveMigrationFailureKey), Value: encoded}})
+}
+
+func (a *App) clearLiveMigrationFailure() {
+	if a.engine == nil {
+		return
+	}
+	_, _ = a.engine.CompareAndSwap(nil, []dataengine.Mutation{{Key: []byte(liveMigrationFailureKey), Delete: true}})
+}
+
+// hasRecentPreMigrationBackup reports whether a valid non-empty pre-migration-*
+// checkpoint already exists within preMigrationBackupReuseWindow, preventing
+// crash-loop restarts from repeatedly copying the entire Pebble store.
+func (a *App) hasRecentPreMigrationBackup(now time.Time) bool {
+	entries, err := os.ReadDir(a.Backup)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "pre-migration-") {
+			continue
+		}
+		dirPath := filepath.Join(a.Backup, entry.Name())
+		children, readErr := os.ReadDir(dirPath)
+		if readErr != nil || len(children) == 0 {
+			continue
+		}
+		stamp := strings.TrimPrefix(entry.Name(), "pre-migration-")
+		var createdAt time.Time
+		if parsed, parseErr := time.Parse("20060102-150405.000000000", stamp); parseErr == nil {
+			createdAt = parsed
+		} else if parsed, parseErr := time.Parse("20060102-150405", stamp); parseErr == nil {
+			createdAt = parsed
+		} else if info, infoErr := entry.Info(); infoErr == nil {
+			createdAt = info.ModTime().UTC()
+		} else {
+			continue
+		}
+		age := now.UTC().Sub(createdAt)
+		if age >= -5*time.Minute && age <= preMigrationBackupReuseWindow {
+			return true
+		}
+	}
+	return false
+}
+
 // backupBeforeLiveMigration copies the current store into the backup
 // directory before a legacy import writes into it. A first successful import
 // already leaves both the receipt and this backup, so later starts skip the
@@ -478,7 +636,11 @@ func (a *App) backupBeforeLiveMigration() error {
 	if err := os.MkdirAll(a.Backup, 0o700); err != nil {
 		return err
 	}
-	destination := filepath.Join(a.Backup, "pre-migration-"+a.now().UTC().Format("20060102-150405.000000000"))
+	now := a.currentNow()
+	if a.hasRecentPreMigrationBackup(now) {
+		return nil
+	}
+	destination := filepath.Join(a.Backup, "pre-migration-"+now.UTC().Format("20060102-150405.000000000"))
 	return a.engine.Checkpoint(destination)
 }
 

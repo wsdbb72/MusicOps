@@ -455,6 +455,9 @@ func (a *App) discardSupersededStreamStaging(path string) {
 	if err != nil {
 		return
 	}
+	if resolvedDir, dirErr := filepath.EvalSymlinks(filepath.Dir(abs)); dirErr == nil {
+		abs = filepath.Join(resolvedDir, filepath.Base(abs))
+	}
 	rel, err := filepath.Rel(incoming, abs)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return
@@ -470,6 +473,8 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 		return ctx.Err()
 	}
 	if err := checkCancel("streaming_fallback", "准备流媒体回退"); err != nil {
+		a.discardSupersededStreamStaging(plan.QobuzStagedPath)
+		a.discardSupersededStreamStaging(plan.GamdlStagedPath)
 		return scheduler.Outcome{}, err
 	}
 	if staged := strings.TrimSpace(plan.QobuzStagedPath); staged != "" {
@@ -478,6 +483,7 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 				plan.PlaylistTrack = strings.TrimSpace(plan.ExpectedTitle)
 			}
 			if err := checkCancel("streaming_publish", "准备入库暂存流媒体"); err != nil {
+				a.discardSupersededStreamStaging(staged)
 				return scheduler.Outcome{}, err
 			}
 			return a.publishPlaylistStream(ctx, held, job, plan, staged)
@@ -489,6 +495,7 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 				plan.PlaylistTrack = strings.TrimSpace(plan.ExpectedTitle)
 			}
 			if err := checkCancel("streaming_publish", "准备入库暂存流媒体"); err != nil {
+				a.discardSupersededStreamStaging(staged)
 				return scheduler.Outcome{}, err
 			}
 			return a.publishPlaylistStream(ctx, held, job, plan, staged)
@@ -524,6 +531,12 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 	var importedName string
 	validated := ""
 	validatedRank := candidateQualityRank{}
+	handedOff := false
+	defer func() {
+		if !handedOff && validated != "" {
+			a.discardSupersededStreamStaging(validated)
+		}
+	}()
 	const maxHiResProbeSteps = 2
 	hiResProbeBudget := maxHiResProbeSteps
 	// 网易云歌单回退保持来源约束：一旦由网易云路径取得候选，Hi-Res 探测也
@@ -666,6 +679,9 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 			}
 		}
 		if err := checkCancel("streaming_"+step.Name, "流媒体回退完成："+step.Name); err != nil {
+			if stepValidated != "" && stepValidated != validated {
+				a.discardSupersededStreamStaging(stepValidated)
+			}
 			return scheduler.Outcome{}, err
 		}
 		if stepValidated != "" {
@@ -728,6 +744,7 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 		if err := checkCancel("streaming_publish", "准备入库流媒体音频"); err != nil {
 			return scheduler.Outcome{}, err
 		}
+		handedOff = true
 		return a.publishPlaylistStream(ctx, held, job, plan, validated)
 	}
 	complete.Evidence = []workflow.EvidenceInput{{
@@ -747,6 +764,7 @@ func (a *App) acquireFallback(ctx context.Context, execution *scheduler.Executio
 	if _, err := a.flows.Complete(intentID("streaming", held.ID, held.Fence), held, complete); err != nil {
 		return scheduler.Outcome{}, err
 	}
+	handedOff = true
 	return scheduler.Outcome{State: "blocked", Message: complete.Message}, nil
 }
 

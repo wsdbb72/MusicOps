@@ -1,10 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -24,6 +26,13 @@ func shouldPublishPlaylistStream(plan SearchPlan, validated string) bool {
 func playlistStreamReplacementPath(plan SearchPlan) string {
 	if plan.Scene == "upgrade" && len(plan.LibraryTracks) > 0 {
 		return plan.LibraryTracks[0].Path
+	}
+	return ""
+}
+
+func playlistStreamReplacementCodec(plan SearchPlan) string {
+	if plan.Scene == "upgrade" && len(plan.LibraryTracks) > 0 {
+		return strings.TrimSpace(plan.LibraryTracks[0].Codec)
 	}
 	return ""
 }
@@ -136,7 +145,7 @@ func (a *App) ingestPlaylistStream(ctx context.Context, job workflow.Job, plan S
 	}
 	// 歌词写入成功后才清理旧有损文件；顺序颠倒时歌词失败回滚会把新旧两份都删掉。
 	if source := playlistStreamReplacementPath(plan); source != "" && !sameLibraryPath(source, placed) {
-		if err := a.removeSupersededLibrarySource(source, placed); err != nil {
+		if err := a.removeSupersededLibrarySourceWithCodec(ctx, source, placed, playlistStreamReplacementCodec(plan)); err != nil {
 			// 旧文件已不存在时它已被移除或本来缺失，新文件是唯一副本，绝不能回滚删除。
 			if _, statErr := os.Lstat(source); os.IsNotExist(statErr) {
 				log.Printf("旧有损文件已不在，保留新发布文件并继续: source=%s err=%v", source, err)
@@ -191,10 +200,80 @@ func (a *App) rollbackPublishedStreamRelease(id, rootID string, position int, re
 	removePublishedStreamStaging(stagingRoot, stagedPath, stagedName)
 }
 
+// sniffAudioContainerCodec 在 ffprobe 不可用或单测环境下，从容器头部识别
+// .m4a/.mp4（区分有损 AAC 与无损 ALAC）及 .ogg/.oga（区分 Vorbis/Opus 与无损 FLAC）。
+func sniffAudioContainerCodec(path string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	buf := make([]byte, 64<<10)
+	n, readErr := io.ReadFull(file, buf)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		return ""
+	}
+	head := buf[:n]
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+	switch ext {
+	case "m4a", "mp4":
+		// MP4/M4A 中若含 alac sample entry 则为无损 ALAC，绝不能当作有损清理。
+		if bytes.Contains(head, []byte("alac")) {
+			return "alac"
+		}
+		if bytes.Contains(head, []byte("mp4a")) {
+			return "aac"
+		}
+	case "ogg", "oga":
+		if bytes.Contains(head, []byte("\x7fFLAC")) {
+			return "flac"
+		}
+		if bytes.Contains(head, []byte("OpusHead")) {
+			return "opus"
+		}
+		if bytes.Contains(head, []byte("\x01vorbis")) {
+			return "vorbis"
+		}
+	}
+	return ""
+}
+
+// resolveSupersededSourceCodec 优先使用已探测并随任务计划保存的真实编解码器，
+// 避免把容器扩展名 "m4a"/"ogg" 直接交给只认编解码器名的 isLossyUpgradeSource。
+// 未传入编解码器且属于多编码容器（m4a/mp4/ogg/oga）时，实测音频编码后再决定是否放行。
+func resolveSupersededSourceCodec(ctx context.Context, sourceAbs, knownCodec string) string {
+	if codec := strings.ToLower(strings.TrimSpace(knownCodec)); codec != "" && codec != "m4a" && codec != "mp4" && codec != "ogg" && codec != "oga" {
+		return codec
+	}
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(sourceAbs)), ".")
+	if isLossyUpgradeSource(ext) {
+		return ext
+	}
+	switch ext {
+	case "m4a", "mp4", "ogg", "oga":
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if info, err := probeGenericAudio(ctx, sourceAbs); err == nil {
+			if codec := strings.ToLower(strings.TrimSpace(info.Codec)); codec != "" {
+				return codec
+			}
+		}
+		if sniffed := sniffAudioContainerCodec(sourceAbs); sniffed != "" {
+			return sniffed
+		}
+	}
+	return ext
+}
+
 // removeSupersededLibrarySource removes the old lossy file only after the new
 // FLAC has been decoded, published and indexed. A retry is idempotent: a file
 // already removed by an interrupted cleanup is treated as success.
 func (a *App) removeSupersededLibrarySource(source, published string) error {
+	return a.removeSupersededLibrarySourceWithCodec(context.Background(), source, published, "")
+}
+
+func (a *App) removeSupersededLibrarySourceWithCodec(ctx context.Context, source, published, knownCodec string) error {
 	if sameLibraryPath(source, published) {
 		return nil
 	}
@@ -218,7 +297,7 @@ func (a *App) removeSupersededLibrarySource(source, published string) error {
 	if !strings.EqualFold(filepath.Ext(publishedAbs), ".flac") {
 		return errors.New("替换后的文件不是 FLAC")
 	}
-	codec := strings.TrimPrefix(strings.ToLower(filepath.Ext(sourceAbs)), ".")
+	codec := resolveSupersededSourceCodec(ctx, sourceAbs, knownCodec)
 	if !isLossyUpgradeSource(codec) {
 		return errors.New("旧文件不是可替换的有损音频")
 	}

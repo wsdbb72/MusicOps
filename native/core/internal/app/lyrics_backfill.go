@@ -119,13 +119,13 @@ func (a *App) backfillLyricsSidecars(ctx context.Context, root string, dryRun bo
 		}
 		standard := lrc.SidecarPath(path)
 		kept := false
-		if data, readErr := os.ReadFile(standard); readErr == nil && lyricsTextUsable(string(data)) {
+		if data, readErr := readSafeSidecarFile(standard, maxLyricsSidecarReadBytes); readErr == nil && lyricsTextUsable(string(data)) {
 			kept = true
 		}
 		legacy := path + ".lrc"
 		renamed, written, missing, skipped := false, false, false, false
 		if !kept {
-			if data, readErr := os.ReadFile(legacy); readErr == nil && lyricsTextUsable(string(data)) {
+			if data, readErr := readSafeSidecarFile(legacy, maxLyricsSidecarReadBytes); readErr == nil && lyricsTextUsable(string(data)) {
 				if dryRun {
 					renamed = true
 				} else if renameErr := renameFileWithRetry(legacy, standard); renameErr != nil {

@@ -156,6 +156,17 @@ type pythonConfig struct {
 // it reports "already migrated". Any failure returns an error and writes
 // no receipt, so the next run can retry.
 func MaybeMigrate(profile string) (*Report, error) {
+	return maybeMigrate(profile, nil)
+}
+
+// MaybeMigrateEngine is MaybeMigrate reusing an already-open native Pebble
+// store so startup never opens and replays Pebble twice. The caller retains
+// ownership of engine and closes it.
+func MaybeMigrateEngine(profile string, engine *dataengine.Engine) (*Report, error) {
+	return maybeMigrate(profile, engine)
+}
+
+func maybeMigrate(profile string, existingEngine *dataengine.Engine) (*Report, error) {
 	abs, err := filepath.Abs(profile)
 	if err != nil {
 		return nil, err
@@ -177,7 +188,7 @@ func MaybeMigrate(profile string) (*Report, error) {
 	report.SourceModTimeNS = sourceInfo.ModTime().UnixNano()
 	receiptPath := filepath.Join(abs, "state", "migration-report.json")
 	nativeDir := filepath.Join(abs, "state", "native")
-	if raw, err := os.ReadFile(receiptPath); err == nil && nativeStorePresent(nativeDir) {
+	if raw, err := os.ReadFile(receiptPath); err == nil && (existingEngine != nil || nativeStorePresent(nativeDir)) {
 		var old Report
 		if err := json.Unmarshal(raw, &old); err == nil &&
 			old.ConfigVersion != 0 && old.MapperGeneration >= mapperGeneration &&
@@ -207,11 +218,14 @@ func MaybeMigrate(profile string) (*Report, error) {
 	for _, ref := range refs {
 		report.VaultRefs = append(report.VaultRefs, ref.Ref)
 	}
-	engine, err := dataengine.Open(filepath.Join(abs, "state", "native"))
-	if err != nil {
-		return nil, err
+	engine := existingEngine
+	if engine == nil {
+		engine, err = dataengine.Open(nativeDir)
+		if err != nil {
+			return nil, err
+		}
+		defer engine.Close()
 	}
-	defer engine.Close()
 	nowNS := time.Now().UnixNano()
 	streamingEnabled := false
 	if cfg.Values.Streaming.Enabled != nil {

@@ -521,9 +521,13 @@ func (a *App) runAppleMusicChartsSubscription(playlistID string, manual bool) (m
 	defer cancel()
 	albums, err := fetchAppleMusicTopAlbums(ctx, storefront, appleMusicChartDefaultLimit)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || a.lifecycleContext().Err() != nil {
+			return nil, err
+		}
 		now := a.now()
+		row.ConsecutiveFailures++
 		row.LastResult = "Apple Music 排行榜读取失败，稍后重试：" + candidateFailureMessage("", err)
-		row.NextCheck = now.Add(playlistSubscriptionIncompleteRetry).UTC().Format(time.RFC3339)
+		row.NextCheck = now.Add(subscriptionFailureBackoff(row.ConsecutiveFailures)).UTC().Format(time.RFC3339)
 		if updateErr := a.updateStoredSubscription(row); updateErr != nil {
 			return nil, updateErr
 		}
@@ -555,9 +559,10 @@ func (a *App) runAppleMusicChartsSubscription(playlistID string, manual bool) (m
 			continue
 		}
 		tracks := []playlistTrack{{
-			Artist: album.Artist,
-			Title:  album.Name,
-			Album:  album.Name,
+			Artist:  album.Artist,
+			Title:   album.Name,
+			Album:   album.Name,
+			AlbumID: album.ID,
 		}}
 		if reusableCache == nil {
 			reusableCache = &subscriptionReusableCache{}
@@ -581,6 +586,7 @@ func (a *App) runAppleMusicChartsSubscription(playlistID string, manual bool) (m
 		seen[album.ID] = true
 	}
 	sort.Strings(row.Seen)
+	row.ConsecutiveFailures = 0
 	row.LastChecked = now.UTC().Format(time.RFC3339)
 	row.NextCheck = appleMusicChartNextCheck(now, period).Format(time.RFC3339)
 	row.LastResult = fmt.Sprintf(

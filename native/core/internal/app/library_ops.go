@@ -600,29 +600,48 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	effectiveLyricsTitle := title
+	if lrc.IsInstrumentalTitle(track.Title) {
+		effectiveLyricsTitle = track.Title
+	}
+	isInstrumental := lrc.IsInstrumentalTitle(effectiveLyricsTitle)
+	lyrics = lrc.NormalizeLyricsForTrack(lyrics, effectiveLyricsTitle)
 	existingLyrics := firstUsableLyrics(current.Raw["LYRICS"])
 	wantLyricsTag, wantLyricsSidecar := false, false
 	lyricsSidecarText := ""
-	if lyricsTextUsable(lyrics) && !lyricsFieldLocked {
-		if body.Overwrite || !embeddedLyricsUsable(current.Raw["LYRICS"]) {
-			wantLyricsTag = true
-			updates["LYRICS"] = []string{lrc.AppendMusicOpsLyricsAttribution(lyrics)}
-			completion.Written = append(completion.Written, "lyrics")
-		} else {
-			completion.Kept = append(completion.Kept, tagConflict{Field: "lyrics", Current: "已有歌词", Catalog: "目录歌词"})
-		}
-	}
 	if !lyricsFieldLocked {
-		switch {
-		case wantLyricsTag:
-			lyricsSidecarText = lyrics
-		case existingLyrics != "":
-			lyricsSidecarText = existingLyrics
-		case lyricsTextUsable(lyrics):
-			lyricsSidecarText = lyrics
-		}
-		if lyricsSidecarText != "" && (body.Overwrite || !hasLyricsSidecar(path)) {
-			wantLyricsSidecar = true
+		if isInstrumental {
+			// 纯音乐无论原来无歌词、占位还是错配人声歌词，都统一规范为固定两行。
+			if !embeddedHasExactInstrumentalLyrics(current.Raw["LYRICS"]) {
+				wantLyricsTag = true
+				updates["LYRICS"] = []string{lrc.InstrumentalLyricsText}
+				completion.Written = append(completion.Written, "lyrics")
+			}
+			lyricsSidecarText = lrc.InstrumentalLyricsText
+			if body.Overwrite || !sidecarHasExactInstrumentalLyrics(path) {
+				wantLyricsSidecar = true
+			}
+		} else {
+			if lyricsTextUsable(lyrics) {
+				if body.Overwrite || !embeddedLyricsUsable(current.Raw["LYRICS"]) {
+					wantLyricsTag = true
+					updates["LYRICS"] = []string{lrc.NormalizeLyricsForTrack(lyrics, effectiveLyricsTitle)}
+					completion.Written = append(completion.Written, "lyrics")
+				} else {
+					completion.Kept = append(completion.Kept, tagConflict{Field: "lyrics", Current: "已有歌词", Catalog: "目录歌词"})
+				}
+			}
+			switch {
+			case wantLyricsTag:
+				lyricsSidecarText = lyrics
+			case existingLyrics != "":
+				lyricsSidecarText = existingLyrics
+			case lyricsTextUsable(lyrics):
+				lyricsSidecarText = lyrics
+			}
+			if lyricsSidecarText != "" && (body.Overwrite || !hasLyricsSidecar(path)) {
+				wantLyricsSidecar = true
+			}
 		}
 	}
 	// A locked field is the user's own decision: it wins over both the
@@ -649,7 +668,7 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 		wantLyricsTag = false
 		wantLyricsSidecar = false
 		lyricsSidecarText = ""
-		if lyricsTextUsable(lyrics) || existingLyrics != "" {
+		if isInstrumental || lyricsTextUsable(lyrics) || existingLyrics != "" {
 			found := false
 			for _, field := range lockedFields {
 				if strings.EqualFold(strings.TrimSpace(field), "lyrics") {

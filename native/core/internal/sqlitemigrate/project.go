@@ -93,12 +93,23 @@ func Project(engine *dataengine.Engine, stopAfter int) (DomainReport, error) {
 		return DomainReport{}, ErrConflict
 	}
 	if current != nil && current.State == "verified" {
-		report, err := verifyDomain(engine, *current, archive.SourceSHA256)
-		if err != nil {
-			return DomainReport{}, err
+		// 已通过完整投影校验且归档 SHA256 一致：启动阶段 O(1) 幂等跳过，
+		// 避免每次重启全表重扫 domain/doc/ 与 archive/row/。
+		tables := make(map[string]int, len(current.Tables))
+		for name, count := range current.Tables {
+			tables[name] = count
 		}
-		report.Replayed = true
-		return report, nil
+		return DomainReport{
+			SourceSHA256:   archive.SourceSHA256,
+			Tables:         tables,
+			Rows:           current.Rows,
+			Decoded:        current.Decoded,
+			Opaque:         current.Opaque,
+			CredentialRefs: current.CredentialRefs,
+			State:          "verified",
+			Replayed:       true,
+			Verified:       true,
+		}, nil
 	}
 	cursor, err := readDomainCursor(engine)
 	if err != nil {

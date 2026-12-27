@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,6 +29,54 @@ import (
 )
 
 const appleMusicMaxCandidates = 4
+
+// appleMusicITunesHTTPClient 复用共享连接池与合理超时，避免每次 iTunes 检索循环新建 Client 泄露空闲连接。
+var appleMusicITunesHTTPClient = &http.Client{
+	Timeout: 20 * time.Second,
+	Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	},
+}
+
+var errAppleMusicRateLimited = errors.New("iTunes 检索触发限流")
+
+func isAppleMusicSearchRateLimited(statusCode int, body []byte) bool {
+	if statusCode == http.StatusTooManyRequests {
+		return true
+	}
+	if statusCode == http.StatusForbidden {
+		lower := strings.ToLower(string(body))
+		return strings.Contains(lower, "rate limit") ||
+			strings.Contains(lower, "too many requests") ||
+			strings.Contains(lower, "throttl")
+	}
+	return false
+}
+
+func classifyAppleMusicError(err error) string {
+	if err == nil {
+		return downloadpolicy.ClassNoResult
+	}
+	if errors.Is(err, errAppleMusicRateLimited) {
+		return downloadpolicy.ClassRateLimited
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "http 429") ||
+		strings.Contains(lower, "status 429") ||
+		strings.Contains(lower, "too many requests") ||
+		strings.Contains(lower, "rate limit") ||
+		strings.Contains(lower, "限流") {
+		return downloadpolicy.ClassRateLimited
+	}
+	return downloadpolicy.ClassNetwork
+}
 
 type appleMusicCandidate struct {
 	song    streamSong
@@ -79,6 +128,9 @@ func (a *App) appleMusicSearchCandidates(ctx context.Context, plan SearchPlan) (
 	}
 	var lastErr error
 	for _, query := range queries {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		params := url.Values{}
 		params.Set("term", query)
 		params.Set("country", storefront)
@@ -94,9 +146,12 @@ func (a *App) appleMusicSearchCandidates(ctx context.Context, plan SearchPlan) (
 		}
 		request.Header.Set("Accept", "application/json")
 		request.Header.Set("User-Agent", "MusicOps/1.1 (+https://github.com/wsdbb72/MusicOps)")
-		response, err := (&http.Client{Timeout: 20 * time.Second}).Do(request)
+		response, err := appleMusicITunesHTTPClient.Do(request)
 		if err != nil {
 			cancel()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			lastErr = err
 			continue
 		}
@@ -104,8 +159,18 @@ func (a *App) appleMusicSearchCandidates(ctx context.Context, plan SearchPlan) (
 		response.Body.Close()
 		cancel()
 		if readErr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			lastErr = readErr
 			continue
+		}
+		if isAppleMusicSearchRateLimited(response.StatusCode, body) {
+			retryAfter := strings.TrimSpace(strings.NewReplacer("\r", "", "\n", "").Replace(response.Header.Get("Retry-After")))
+			if retryAfter != "" {
+				return nil, fmt.Errorf("%w（HTTP %d，Retry-After=%s）", errAppleMusicRateLimited, response.StatusCode, retryAfter)
+			}
+			return nil, fmt.Errorf("%w（HTTP %d）", errAppleMusicRateLimited, response.StatusCode)
 		}
 		if response.StatusCode != http.StatusOK {
 			lastErr = fmt.Errorf("iTunes 检索返回 HTTP %d", response.StatusCode)
@@ -197,7 +262,7 @@ func (a *App) tryGamdlStream(ctx context.Context, plan SearchPlan) (path, note, 
 
 	candidates, searchErr := a.appleMusicSearchCandidates(ctx, plan)
 	if searchErr != nil {
-		return "", "applemusic 检索失败：" + searchErr.Error(), downloadpolicy.ClassNetwork, true
+		return "", "applemusic 检索失败：" + searchErr.Error(), classifyAppleMusicError(searchErr), true
 	}
 	if len(candidates) == 0 {
 		return "", "applemusic 未找到标题与艺人同时对得上的曲目", downloadpolicy.ClassNoResult, true
@@ -249,6 +314,9 @@ func (a *App) tryGamdlStream(ctx context.Context, plan SearchPlan) (path, note, 
 				a.recordAppleMusicCookieInvalid(gamdl.CodeCookieExpired, "gamdl 返回登录失效")
 				return "", "applemusic 登录态失效：" + runErr.Error(), downloadpolicy.ClassAuth, true
 			}
+			if classifyAppleMusicError(runErr) == downloadpolicy.ClassRateLimited {
+				return "", "applemusic 触发限流：" + runErr.Error(), downloadpolicy.ClassRateLimited, true
+			}
 			bestClass = preferStreamFailure(bestClass, downloadpolicy.ClassNetwork)
 			notes = append(notes, fmt.Sprintf("候选 %s 下载失败（%s）", candidate.song.ID, runErr.Error()))
 			continue
@@ -256,7 +324,7 @@ func (a *App) tryGamdlStream(ctx context.Context, plan SearchPlan) (path, note, 
 		staged, stageErr := a.stageGamdlAudio(ctx, plan, candidate, result.Files, dir)
 		_ = os.RemoveAll(dir)
 		if stageErr != nil {
-			if errors.Is(stageErr, errGamdlNotLossless) {
+			if errors.Is(stageErr, errGamdlNotLossless) || errors.Is(stageErr, errGamdlUpgradeNotAdmitted) {
 				bestClass = preferStreamFailure(bestClass, downloadpolicy.ClassNoResult)
 			} else {
 				bestClass = preferStreamFailure(bestClass, downloadpolicy.ClassNetwork)
@@ -280,7 +348,10 @@ func (a *App) tryGamdlStream(ctx context.Context, plan SearchPlan) (path, note, 
 	return "", "applemusic 未能取得可入库无损音频：" + strings.Join(notes, "；"), bestClass, true
 }
 
-var errGamdlNotLossless = errors.New("不是 ALAC 无损")
+var (
+	errGamdlNotLossless        = errors.New("不是 ALAC 无损")
+	errGamdlUpgradeNotAdmitted = errors.New("音质不高于本地文件，升级条件不满足")
+)
 
 // stageGamdlAudio converts an ALAC m4a to FLAC when needed, validates it and
 // stages it in incoming/ with the MusicOps source tag.
@@ -328,7 +399,7 @@ func (a *App) stageGamdlAudio(ctx context.Context, plan SearchPlan, candidate ap
 		rank.HiRes = 1
 	}
 	if !a.gamdlUpgradeAdmits(plan, rank) {
-		return "", errors.New("音质不高于本地文件，升级条件不满足")
+		return "", errGamdlUpgradeNotAdmitted
 	}
 
 	name := fmt.Sprintf("stream-%s-%x-applemusic.flac",

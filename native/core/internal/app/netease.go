@@ -31,6 +31,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/cookies"
 	"github.com/wsdbb72/MusicOps/native/core/internal/downloadpolicy"
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
+	"github.com/wsdbb72/MusicOps/native/core/internal/netproxy"
 )
 
 const (
@@ -66,6 +67,56 @@ func (a *App) neteaseBase() string {
 	return "https://" + neteaseHost
 }
 
+const (
+	neteaseDesktopOS     = "pc"
+	neteaseDesktopAppver = "8.10.35"
+)
+
+// neteaseHTTPClient 复用共享连接池并继承运行时代理，保留 15s 超时与禁重定向策略。
+var neteaseHTTPClient = &http.Client{
+	Timeout: 15 * time.Second,
+	Transport: netproxy.Transport(&http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}),
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+func withNeteaseDesktopCookieHints(header string) string {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return ""
+	}
+	hasOS := false
+	hasAppver := false
+	for _, part := range strings.Split(header, ";") {
+		name, _, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "os":
+			hasOS = true
+		case "appver":
+			hasAppver = true
+		}
+	}
+	if !hasOS {
+		header += "; os=" + neteaseDesktopOS
+		if !hasAppver {
+			header += "; appver=" + neteaseDesktopAppver
+		}
+	}
+	return header
+}
+
 // neteaseCookie returns the saved Cookie header for NetEase, or "".
 func (a *App) neteaseCookie() string {
 	if a == nil || a.vault == nil {
@@ -79,11 +130,156 @@ func (a *App) neteaseCookie() string {
 	if err != nil {
 		return ""
 	}
-	header, err := cookies.Header(parsed, "/", a.now())
+	now := time.Now()
+	if a.now != nil {
+		now = a.now()
+	}
+	header, err := cookies.Header(parsed, "/", now)
 	if err != nil {
 		return ""
 	}
-	return header
+	return withNeteaseDesktopCookieHints(header)
+}
+
+func neteaseCookieDomainAllowed(domain string) (string, bool) {
+	normalized := strings.ToLower(strings.TrimLeft(strings.TrimSpace(domain), "."))
+	if normalized == "" {
+		return neteaseHost, true
+	}
+	if normalized == neteaseHost || normalized == "163.com" || strings.HasSuffix(normalized, ".163.com") {
+		return normalized, true
+	}
+	return "", false
+}
+
+func neteaseHTTPToVaultCookie(c *http.Cookie, now time.Time) (cookies.Cookie, bool) {
+	if c == nil || c.MaxAge < 0 {
+		return cookies.Cookie{}, false
+	}
+	name := strings.TrimSpace(c.Name)
+	value := c.Value
+	if name == "" || strings.TrimSpace(value) == "" || strings.ContainsAny(value, "\r\n;\x00") {
+		return cookies.Cookie{}, false
+	}
+	domain, ok := neteaseCookieDomainAllowed(c.Domain)
+	if !ok {
+		return cookies.Cookie{}, false
+	}
+	var exp *float64
+	if c.MaxAge > 0 {
+		v := float64(now.Add(time.Duration(c.MaxAge) * time.Second).Unix())
+		exp = &v
+	} else if !c.Expires.IsZero() {
+		if !c.Expires.After(now) {
+			return cookies.Cookie{}, false
+		}
+		v := float64(c.Expires.Unix())
+		exp = &v
+	}
+	path := strings.TrimSpace(c.Path)
+	if path == "" || !strings.HasPrefix(path, "/") {
+		path = "/"
+	}
+	sameSite := ""
+	switch c.SameSite {
+	case http.SameSiteLaxMode:
+		sameSite = "lax"
+	case http.SameSiteStrictMode:
+		sameSite = "strict"
+	case http.SameSiteNoneMode:
+		sameSite = "no_restriction"
+	}
+	return cookies.Cookie{
+		Name:           name,
+		Value:          value,
+		Domain:         domain,
+		Path:           path,
+		Secure:         c.Secure,
+		ExpirationDate: exp,
+		HTTPOnly:       c.HttpOnly,
+		SameSite:       sameSite,
+		HostOnly:       strings.TrimSpace(c.Domain) == "",
+	}, true
+}
+
+// mergeNeteaseSetCookies 将网易云响应下发的新 MUSIC_U / __csrf / NMTID 安全合并回写 Vault，
+// 防止长期运行过程中服务端轮换会话凭证后本地仍携带旧值导致掉线。
+func (a *App) mergeNeteaseSetCookies(respCookies []*http.Cookie) {
+	if a == nil || a.vault == nil || len(respCookies) == 0 {
+		return
+	}
+	now := time.Now()
+	if a.now != nil {
+		now = a.now()
+	}
+	updates := map[string]cookies.Cookie{}
+	for _, c := range respCookies {
+		if c == nil {
+			continue
+		}
+		switch c.Name {
+		case "MUSIC_U", "__csrf", "NMTID":
+		default:
+			continue
+		}
+		converted, ok := neteaseHTTPToVaultCookie(c, now)
+		if !ok {
+			continue
+		}
+		// 统一使用根路径，确保 cookies.Header(parsed, "/", now) 对所有 API 路径生效。
+		converted.Path = "/"
+		updates[converted.Name] = converted
+	}
+	if len(updates) == 0 {
+		return
+	}
+	a.neteaseCookieMu.Lock()
+	defer a.neteaseCookieMu.Unlock()
+	raw, found, err := a.vault.Get(neteaseStreamingRef, neteaseHost)
+	if err != nil || !found || raw == "" {
+		return
+	}
+	existing, err := cookies.Unmarshal(raw)
+	if err != nil {
+		return
+	}
+	indexByName := make(map[string]int, len(existing))
+	for i, item := range existing {
+		indexByName[item.Name] = i
+	}
+	changed := false
+	criticalChanged := false
+	for _, name := range []string{"MUSIC_U", "__csrf", "NMTID"} {
+		updated, ok := updates[name]
+		if !ok {
+			continue
+		}
+		if idx, exists := indexByName[name]; exists {
+			if existing[idx].Value == updated.Value {
+				continue
+			}
+			existing[idx] = updated
+		} else {
+			existing = append(existing, updated)
+		}
+		changed = true
+		if name == "MUSIC_U" {
+			criticalChanged = true
+		}
+	}
+	if !changed {
+		return
+	}
+	if !criticalChanged && !a.neteaseCookieSavedAt.IsZero() && now.Sub(a.neteaseCookieSavedAt) < 10*time.Second {
+		return
+	}
+	encoded, err := cookies.Marshal(existing)
+	if err != nil {
+		return
+	}
+	if _, err := a.vault.Set(neteaseStreamingRef, encoded, neteaseHost); err == nil {
+		a.neteaseCookieSavedAt = now
+	}
 }
 
 // neteaseSaved reports whether a cookie is stored, without reading it.
@@ -144,9 +340,20 @@ func classifyNeteaseFailure(err error) string {
 // neteaseGet performs one read against the API with the headers the web
 // client sends. Without them the service answers HTML instead of JSON.
 func (a *App) neteaseGet(ctx context.Context, endpoint, cookie string) ([]byte, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	body, respCookies, err := a.neteaseGetWithCookies(ctx, endpoint, cookie)
 	if err != nil {
 		return nil, err
+	}
+	if len(respCookies) > 0 {
+		a.mergeNeteaseSetCookies(respCookies)
+	}
+	return body, nil
+}
+
+func (a *App) neteaseGetWithCookies(ctx context.Context, endpoint, cookie string) ([]byte, []*http.Cookie, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, nil, err
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Referer", "https://"+neteaseHost+"/")
@@ -154,35 +361,32 @@ func (a *App) neteaseGet(ctx context.Context, endpoint, cookie string) ([]byte, 
 	if cookie != "" {
 		request.Header.Set("Cookie", cookie)
 	}
-	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-	response, err := client.Do(request)
+	response, err := neteaseHTTPClient.Do(request)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, &neteaseHTTPError{operation: "服务", status: response.StatusCode}
+		return nil, nil, &neteaseHTTPError{operation: "服务", status: response.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 {
-		return nil, errNeteaseUnexpectedJSON
+		return nil, nil, errNeteaseUnexpectedJSON
 	}
 	if body[0] == '<' {
-		return nil, errNeteaseUnexpectedHTML
+		return nil, nil, errNeteaseUnexpectedHTML
 	}
 	if !json.Valid(body) {
-		return nil, errNeteaseUnexpectedJSON
+		return nil, nil, errNeteaseUnexpectedJSON
 	}
 	if body[0] != '{' {
-		return nil, neteaseContractError("顶层必须是 JSON 对象")
+		return nil, nil, neteaseContractError("顶层必须是 JSON 对象")
 	}
-	return body, nil
+	return body, response.Cookies(), nil
 }
 
 // neteaseSong is one search hit.
@@ -615,10 +819,7 @@ func (a *App) neteaseOuterMediaURL(ctx context.Context, songID int64) (string, e
 	if cookie := a.neteaseCookie(); cookie != "" {
 		request.Header.Set("Cookie", cookie)
 	}
-	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-	response, err := client.Do(request)
+	response, err := neteaseHTTPClient.Do(request)
 	if err != nil {
 		return "", err
 	}

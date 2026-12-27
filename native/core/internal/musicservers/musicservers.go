@@ -153,3 +153,39 @@ func httpGetWithTimeout(ctx context.Context, endpoint string, headers map[string
 	}
 	return body, resp.StatusCode, nil
 }
+
+func httpPostFormWithTimeout(ctx context.Context, endpoint string, form url.Values, headers map[string]string, limit int64, timeout time.Duration) ([]byte, int, error) {
+	encoded := form.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(encoded))
+	if err != nil {
+		return nil, 0, fmt.Errorf("musicservers: build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	client := &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr.Err != nil {
+			err = urlErr.Err
+		}
+		return nil, 0, fmt.Errorf("musicservers: POST request failed: %w: %w", ErrNetwork, err)
+	}
+	defer resp.Body.Close()
+	var bodyReader io.Reader = resp.Body
+	if limit > 0 {
+		bodyReader = io.LimitReader(resp.Body, limit+1)
+	}
+	body, err := io.ReadAll(bodyReader)
+	if err != nil {
+		return nil, 0, fmt.Errorf("musicservers: read response: %w: %w", ErrNetwork, err)
+	}
+	return body, resp.StatusCode, nil
+}

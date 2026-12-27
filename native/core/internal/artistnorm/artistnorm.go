@@ -128,21 +128,6 @@ var canonicalByKey = func() map[string]string {
 	return out
 }()
 
-var hanVariants = map[rune]rune{
-	'張': '张', '學': '学', '劉': '刘', '陳': '陈', '楊': '杨', '黃': '黄',
-	'趙': '赵', '吳': '吴', '鄭': '郑', '謝': '谢', '鐘': '钟', '鍾': '钟',
-	'鄧': '邓', '許': '许', '羅': '罗', '葉': '叶', '蘇': '苏', '賈': '贾',
-	'盧': '卢', '馬': '马', '龍': '龙', '鳳': '凤', '傑': '杰', '倫': '伦',
-	'華': '华', '語': '语', '樂': '乐', '愛': '爱', '願': '愿', '後': '后',
-	'間': '间', '觸': '触', '電': '电', '搖': '摇', '時': '时', '說': '说',
-	'會': '会', '來': '来', '為': '为', '無': '无', '與': '与', '這': '这',
-	'過': '过', '還': '还', '將': '将', '對': '对', '萬': '万', '歲': '岁',
-	'長': '长', '場': '场', '飛': '飞', '車': '车', '門': '门', '風': '风',
-	'雲': '云', '見': '见', '實': '实', '現': '现', '開': '开', '關': '关',
-	'發': '发', '頭': '头', '體': '体', '聽': '听', '讀': '读', '書': '书',
-	'畫': '画', '數': '数', '當': '当', '樣': '样', '讓': '让', '從': '从',
-}
-
 // Canonical returns the reviewed display spelling for a known alias, or the
 // original text when no identity evidence exists.
 func Canonical(value string) string {
@@ -175,9 +160,6 @@ func looseKey(value string) string {
 	value = strings.ToLower(mediatextnorm.SimplifyHan(norm.NFKC.String(strings.TrimSpace(value))))
 	var out strings.Builder
 	for _, r := range value {
-		if simplified, ok := hanVariants[r]; ok {
-			r = simplified
-		}
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			out.WriteRune(r)
 		}
@@ -200,10 +182,5 @@ func hanNameOnly(value string) bool {
 }
 
 func simplifyHan(value string) string {
-	return strings.Map(func(r rune) rune {
-		if simplified, ok := hanVariants[r]; ok {
-			return simplified
-		}
-		return r
-	}, value)
+	return mediatextnorm.SimplifyHan(value)
 }

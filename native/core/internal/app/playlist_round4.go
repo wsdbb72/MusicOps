@@ -7,12 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/netproxy"
 )
 
 // fetchNetease reads a public playlist. When the detail response only carries
@@ -182,47 +186,59 @@ func wideID(raw any) int {
 
 const (
 	playlistResponseLimit         = 8 << 20
-	playlistSongDetailBatch       = 100
+	playlistSongDetailBatch       = 200
 	playlistSongDetailMaxBatches  = 200
+	playlistSongDetailWorkers     = 4
 	playlistSongDetailThrottle    = 15 * time.Millisecond
 	playlistSongDetailBackoffBase = 100 * time.Millisecond
 	playlistMaxPages              = 200
 )
 
+// playlistHTTPClient 复用共享连接池并继承运行时代理设置，避免并发拉取大歌单时每次新建 Client。
+var playlistHTTPClient = &http.Client{
+	Timeout: 15 * time.Second,
+	Transport: netproxy.Transport(&http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}),
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 func (a *App) neteaseSongDetails(ctx context.Context, spec remotePlatform, origin string, ids []int, cookie, bearer string) ([]playlistTrack, bool, error) {
-	// 100 ids per /api/v3/song/detail call is what the endpoint accepts in
-	// practice; 200 batches covers 20000 tracks, above any playlist NetEase
-	// serves. Hitting the cap is the only page-level truncation sign here:
-	// individual missing songs are usually grey/unavailable, not a truncated list.
-	var tracks []playlistTrack
-	for start, batchIndex := 0, 0; start < len(ids); start, batchIndex = start+playlistSongDetailBatch, batchIndex+1 {
-		if batchIndex >= playlistSongDetailMaxBatches {
-			return tracks, true, nil
-		}
-		if batchIndex > 0 {
-			if err := playlistSleep(ctx, playlistSongDetailThrottle); err != nil {
-				return tracks, true, err
-			}
-		}
-		end := start + playlistSongDetailBatch
-		if end > len(ids) {
-			end = len(ids)
-		}
+	if len(ids) == 0 {
+		return nil, false, nil
+	}
+	// 每批 200 首、上限 200 批（覆盖 40,000 首），配合最多 4 并发 worker 与共享连接池加速大歌单拉取。
+	// 任一批失败仍保留所有已成功批次并标记 truncated=true，供订阅稍后补齐。
+	totalBatches := (len(ids) + playlistSongDetailBatch - 1) / playlistSongDetailBatch
+	capped := false
+	if totalBatches > playlistSongDetailMaxBatches {
+		totalBatches = playlistSongDetailMaxBatches
+		capped = true
+	}
+
+	fetchBatch := func(start, end int) ([]playlistTrack, error) {
 		query := make([]map[string]int, 0, end-start)
 		for _, id := range ids[start:end] {
 			query = append(query, map[string]int{"id": id, "v": 0})
 		}
 		encoded, err := json.Marshal(query)
 		if err != nil {
-			return tracks, true, err
+			return nil, err
 		}
 		endpoint := origin + "/api/v3/song/detail?c=" + url.QueryEscape(string(encoded))
-		var part []playlistTrack
 		var detailErr error
 		for attempt := 0; attempt < 3; attempt++ {
 			request, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 			if reqErr != nil {
-				return tracks, true, errors.New("网易云音乐地址无效")
+				return nil, errors.New("网易云音乐地址无效")
 			}
 			body, _, err := a.playlistDoResponse(request, spec.Name, cookie, bearer)
 			if err != nil {
@@ -235,8 +251,12 @@ func (a *App) neteaseSongDetails(ctx context.Context, spec remotePlatform, origi
 					detailErr = err
 					break
 				}
-				if err := playlistSleep(ctx, playlistSongDetailBackoffBase<<attempt); err != nil {
-					return tracks, true, err
+				delay := playlistSongDetailBackoffBase << attempt
+				if statusErr.status == http.StatusTooManyRequests {
+					delay *= 2
+				}
+				if err := playlistSleep(ctx, delay); err != nil {
+					return nil, err
 				}
 				continue
 			}
@@ -250,8 +270,12 @@ func (a *App) neteaseSongDetails(ctx context.Context, spec remotePlatform, origi
 			}
 			if decoded.Code != nil && *decoded.Code != 200 {
 				if (*decoded.Code == http.StatusTooManyRequests || *decoded.Code >= 500) && attempt < 2 && ctx.Err() == nil {
-					if err := playlistSleep(ctx, playlistSongDetailBackoffBase<<attempt); err != nil {
-						return tracks, true, err
+					delay := playlistSongDetailBackoffBase << attempt
+					if *decoded.Code == http.StatusTooManyRequests {
+						delay *= 2
+					}
+					if err := playlistSleep(ctx, delay); err != nil {
+						return nil, err
 					}
 					continue
 				}
@@ -262,15 +286,78 @@ func (a *App) neteaseSongDetails(ctx context.Context, spec remotePlatform, origi
 				}
 				break
 			}
-			part = neteaseArtists(decoded.Songs)
-			break
+			return neteaseArtists(decoded.Songs), nil
 		}
-		if detailErr != nil {
-			return tracks, true, detailErr
-		}
-		tracks = append(tracks, part...)
+		return nil, detailErr
 	}
-	return tracks, false, nil
+
+	if totalBatches == 1 {
+		part, err := fetchBatch(0, len(ids))
+		if err != nil {
+			return nil, true, err
+		}
+		return part, false, nil
+	}
+
+	batchTracks := make([][]playlistTrack, totalBatches)
+	batchErrs := make([]error, totalBatches)
+	jobs := make(chan int, totalBatches)
+	for batchIndex := 0; batchIndex < totalBatches; batchIndex++ {
+		jobs <- batchIndex
+	}
+	close(jobs)
+
+	workers := playlistSongDetailWorkers
+	if totalBatches < workers {
+		workers = totalBatches
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			first := true
+			for batchIndex := range jobs {
+				if ctx.Err() != nil {
+					batchErrs[batchIndex] = ctx.Err()
+					continue
+				}
+				if !first {
+					if err := playlistSleep(ctx, playlistSongDetailThrottle); err != nil {
+						batchErrs[batchIndex] = err
+						continue
+					}
+				}
+				first = false
+				start := batchIndex * playlistSongDetailBatch
+				end := start + playlistSongDetailBatch
+				if end > len(ids) {
+					end = len(ids)
+				}
+				batchTracks[batchIndex], batchErrs[batchIndex] = fetchBatch(start, end)
+			}
+		}()
+	}
+	wg.Wait()
+
+	totalTracks := 0
+	for i := 0; i < totalBatches; i++ {
+		totalTracks += len(batchTracks[i])
+	}
+	tracks := make([]playlistTrack, 0, totalTracks)
+	var firstErr error
+	for i := 0; i < totalBatches; i++ {
+		if batchErrs[i] != nil && firstErr == nil {
+			firstErr = batchErrs[i]
+		}
+		if len(batchTracks[i]) > 0 {
+			tracks = append(tracks, batchTracks[i]...)
+		}
+	}
+	if firstErr != nil {
+		return tracks, true, firstErr
+	}
+	return tracks, capped, nil
 }
 
 func playlistSleep(ctx context.Context, duration time.Duration) error {
@@ -653,10 +740,7 @@ func (a *App) playlistDoResponse(request *http.Request, name, cookie, bearer str
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-	response, err := client.Do(request)
+	response, err := playlistHTTPClient.Do(request)
 	if err != nil {
 		return nil, 0, errors.New(name + " 没有连上")
 	}

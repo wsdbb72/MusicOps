@@ -1,6 +1,8 @@
 package tagwriteback
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -16,7 +18,10 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/media/curation/fillverify"
 )
 
-const runKeyPrefix = "app/library/tag-writeback/runs/"
+const (
+	runKeyPrefix       = "app/library/tag-writeback/runs/"
+	activeRunKeyPrefix = "app/library/tag-writeback/active/"
+)
 
 // Service owns the durable writeback ledger and serializes apply/revert operations.
 type Service struct {
@@ -32,6 +37,10 @@ func New(engine *dataengine.Engine, backend Backend) *Service {
 
 func runKey(runID string) []byte {
 	return []byte(runKeyPrefix + runID)
+}
+
+func activeRunKey(runID string) []byte {
+	return []byte(activeRunKeyPrefix + runID)
 }
 
 func validRunID(runID string) bool {
@@ -70,13 +79,22 @@ func normalizeInputTags(in map[string][]string) map[string][]string {
 		if canonical == "" {
 			continue
 		}
-		if canonical == "LYRICS" || canonical == "UNSYNCEDLYRICS" {
+		// 保留空切片删除语义，避免把显式删除字段改写成单元素空字符串绕过人工复核。
+		if len(values) == 0 {
+			out[canonical] = nil
+			continue
+		}
+		switch canonical {
+		case "LYRICS", "UNSYNCEDLYRICS":
 			// 所有歌词写回路径统一追加署名；函数幂等，可安全重复调用。
 			joined := lrc.AppendMusicOpsLyricsAttribution(strings.Join(values, "\n"))
 			out[canonical] = []string{joined}
-			continue
+		case "DESCRIPTION", "ARTISTDESCRIPTION":
+			joined := lrc.AppendMusicOpsTextAttribution(strings.Join(values, "\n"))
+			out[canonical] = []string{joined}
+		default:
+			out[canonical] = append([]string(nil), values...)
 		}
-		out[canonical] = append([]string(nil), values...)
 	}
 	return out
 }
@@ -569,17 +587,138 @@ func (s *Service) RevertWithOptions(runID string, force bool) (*Run, error) {
 	return run, nil
 }
 
+// rawRunMightBeRunning 在不反序列化完整 Run（含大量 Changes/歌词快照）的前提下，
+// 零分配预过滤已终态账本，只对可能处于 running 的记录执行完整 JSON 解析。
+func rawRunMightBeRunning(raw []byte) bool {
+	if !bytes.Contains(raw, []byte(`"running"`)) {
+		return false
+	}
+	if bytes.Contains(raw, []byte(`"status":"running"`)) {
+		return true
+	}
+	var probe struct {
+		Status string `json:"status"`
+	}
+	return json.Unmarshal(raw, &probe) == nil && probe.Status == StatusRunning
+}
+
 // RecoverInterrupted 将上次异常中断遗留的 running 账本标记为 interrupted。
 func (s *Service) RecoverInterrupted() (int, error) {
+	return s.RecoverInterruptedContext(context.Background())
+}
+
+// RecoverInterruptedContext 优先按 active 索引精准恢复运行中账本，再以零分配预过滤
+// 补扫历史账本以兼容旧版或直接写入的 running 记录，同时响应上下文取消以支持快速停机。
+func (s *Service) RecoverInterruptedContext(ctx context.Context) (int, error) {
 	if s.engine == nil {
 		return 0, dataengine.ErrClosed
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	recovered := 0
+	recoverOne := func(key, value []byte) (bool, error) {
+		var run Run
+		if err := json.Unmarshal(value, &run); err != nil {
+			return false, nil
+		}
+		if run.Status != StatusRunning {
+			if run.RunID != "" {
+				_, _ = s.engine.CompareAndSwap(nil, []dataengine.Mutation{{Key: activeRunKey(run.RunID), Delete: true}})
+			}
+			return false, nil
+		}
+		now := s.now().UTC()
+		run.Status = StatusInterrupted
+		run.UpdatedAt = now
+		run.FinishedAt = &now
+		run.Error = "interrupted: previous process exited while running"
+		for i := range run.Changes {
+			switch run.Changes[i].Status {
+			case ChangePending:
+				run.Changes[i].Status = ChangeInterrupted
+				run.Changes[i].Error = "interrupted before confirmation"
+			case ChangeWriting:
+				run.Changes[i].Status = ChangeInterrupted
+				run.Changes[i].Error = "interrupted while writing; reconcile current tags before revert"
+			}
+		}
+		encoded, err := json.Marshal(&run)
+		if err != nil {
+			return false, err
+		}
+		mutations := []dataengine.Mutation{{Key: key, Value: encoded}}
+		if run.RunID != "" {
+			mutations = append(mutations, dataengine.Mutation{Key: activeRunKey(run.RunID), Delete: true})
+		}
+		ok, err := s.engine.CompareAndSwap(
+			[]dataengine.Condition{{Key: key, Value: value}},
+			mutations,
+		)
+		if err != nil {
+			return false, err
+		}
+		return ok, nil
+	}
+	// 第一阶段：优先扫描轻量 active 索引，O(active) 直接恢复中断中的写回任务。
+	activePrefix := []byte(activeRunKeyPrefix)
+	var activeAfter []byte
+	for {
+		if err := ctx.Err(); err != nil {
+			return recovered, err
+		}
+		var page dataengine.Page
+		if err := s.engine.View(func(v *dataengine.View) error {
+			var err error
+			page, err = v.Scan(activePrefix, activeAfter, 200)
+			return err
+		}); err != nil {
+			return recovered, err
+		}
+		for _, item := range page.Items {
+			if err := ctx.Err(); err != nil {
+				return recovered, err
+			}
+			runID := strings.TrimPrefix(string(item.Key), activeRunKeyPrefix)
+			if runID == "" {
+				continue
+			}
+			rKey := runKey(runID)
+			var raw []byte
+			var found bool
+			if err := s.engine.View(func(v *dataengine.View) error {
+				var err error
+				raw, found, err = v.Get(rKey)
+				return err
+			}); err != nil {
+				return recovered, err
+			}
+			if !found {
+				_, _ = s.engine.CompareAndSwap(nil, []dataengine.Mutation{{Key: item.Key, Delete: true}})
+				continue
+			}
+			ok, err := recoverOne(rKey, raw)
+			if err != nil {
+				return recovered, err
+			}
+			if ok {
+				recovered++
+			}
+		}
+		if len(page.Next) == 0 {
+			break
+		}
+		activeAfter = page.Next
+	}
+	// 第二阶段：补扫历史账本（零分配跳过已终态记录），兜底旧版本或直接写入 runs/ 的记录。
 	prefix := []byte(runKeyPrefix)
 	var after []byte
-	recovered := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return recovered, err
+		}
 		var page dataengine.Page
 		if err := s.engine.View(func(v *dataengine.View) error {
 			var err error
@@ -589,44 +728,19 @@ func (s *Service) RecoverInterrupted() (int, error) {
 			return recovered, err
 		}
 		for _, item := range page.Items {
-			var run Run
-			if err := json.Unmarshal(item.Value, &run); err != nil {
+			if err := ctx.Err(); err != nil {
+				return recovered, err
+			}
+			if !rawRunMightBeRunning(item.Value) {
 				continue
 			}
-			if run.Status != StatusRunning {
-				continue
-			}
-			now := s.now().UTC()
-			run.Status = StatusInterrupted
-			run.UpdatedAt = now
-			run.FinishedAt = &now
-			run.Error = "interrupted: previous process exited while running"
-			for i := range run.Changes {
-				switch run.Changes[i].Status {
-				case ChangePending:
-					run.Changes[i].Status = ChangeInterrupted
-					run.Changes[i].Error = "interrupted before confirmation"
-				case ChangeWriting:
-					run.Changes[i].Status = ChangeInterrupted
-					run.Changes[i].Error = "interrupted while writing; reconcile current tags before revert"
-				}
-			}
-			encoded, err := json.Marshal(&run)
+			ok, err := recoverOne(item.Key, item.Value)
 			if err != nil {
 				return recovered, err
 			}
-			ok, err := s.engine.CompareAndSwap(
-				[]dataengine.Condition{{Key: item.Key, Value: item.Value}},
-				[]dataengine.Mutation{{Key: item.Key, Value: encoded}},
-			)
-			if err != nil {
-				return recovered, err
+			if ok {
+				recovered++
 			}
-			if !ok {
-				// 并发写入已改变账本，下一次启动或调用会重新判断。
-				continue
-			}
-			recovered++
 		}
 		if len(page.Next) == 0 {
 			break
@@ -730,7 +844,13 @@ func (s *Service) saveRun(run *Run, _ *dataengine.Condition) error {
 	if present {
 		conditions[0].Value = current
 	}
-	ok, err := s.engine.CompareAndSwap(conditions, []dataengine.Mutation{{Key: key, Value: encoded}})
+	mutations := []dataengine.Mutation{{Key: key, Value: encoded}}
+	if run.Status == StatusRunning {
+		mutations = append(mutations, dataengine.Mutation{Key: activeRunKey(run.RunID), Value: []byte(run.RunID)})
+	} else {
+		mutations = append(mutations, dataengine.Mutation{Key: activeRunKey(run.RunID), Delete: true})
+	}
+	ok, err := s.engine.CompareAndSwap(conditions, mutations)
 	if err != nil {
 		return err
 	}

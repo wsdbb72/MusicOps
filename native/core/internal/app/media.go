@@ -748,18 +748,28 @@ func (a *App) saveLibraryLyrics(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	parsed, err := lrc.Parse(body.Text)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_LRC", "error": err.Error()})
-		return
-	}
-	// Normalize like Python player_lrc: fold the offset into the
-	// timestamps and drop it, so players see one timeline.
-	normalized := &lrc.Lyrics{Lines: parsed.ShiftedLines(), Meta: parsed.Meta}
-	text := lrc.AppendMusicOpsLyricsAttribution(normalized.Format())
-	if _, err := lrc.Parse(text); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LYRICS_UNAVAILABLE"})
-		return
+	var (
+		text      string
+		lineCount int
+	)
+	if lrc.IsInstrumentalLyrics(body.Text) || lrc.IsInstrumentalPlaceholderLyrics(body.Text) {
+		// 放行纯音乐固定两行与纯音乐占位，统一规范为两行标准格式。
+		text = lrc.InstrumentalLyricsText
+		lineCount = 2
+	} else {
+		parsed, parseErr := lrc.Parse(body.Text)
+		if parseErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_LRC", "error": parseErr.Error()})
+			return
+		}
+		// 原位折叠 [offset:] 并保留所有无时间戳双语译文行，避免 lrc.Format 丢弃译文。
+		folded := lrc.FoldOffsetPreservingLines(body.Text)
+		text = lrc.AppendMusicOpsLyricsAttribution(folded)
+		if _, verifyErr := lrc.Parse(text); verifyErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "LYRICS_UNAVAILABLE"})
+			return
+		}
+		lineCount = len(parsed.Lines)
 	}
 	backup := ""
 	if body.Embed {
@@ -806,7 +816,7 @@ func (a *App) saveLibraryLyrics(w http.ResponseWriter, r *http.Request) {
 	if backup != "" {
 		_ = os.Remove(backup)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": path, "text": text, "sidecar_written": sidecarWritten, "embedded": embedded, "lines": len(normalized.Lines)})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": path, "text": text, "sidecar_written": sidecarWritten, "embedded": embedded, "lines": lineCount})
 }
 
 // writeSidecarOverwrite writes normalized LRC text to "<audio>.lrc"

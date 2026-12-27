@@ -150,9 +150,22 @@ func snapshotFiles(paths ...string) ([]*fileSnapshot, error) {
 			cleanup()
 			return nil, err
 		}
-		if !info.Mode().IsRegular() {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			cleanup()
 			return nil, fmt.Errorf("snapshot %s: not a regular file", path)
+		}
+		// 侧车快照仅用于 .lrc 与封面图片：拒绝符号链接并限制大小，避免把超大伪造文件整份读入内存。
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".lrc":
+			if info.Size() > maxLyricsSidecarReadBytes {
+				cleanup()
+				return nil, fmt.Errorf("snapshot %s: %w", path, errSidecarTooLarge)
+			}
+		case ".jpg", ".jpeg", ".png":
+			if info.Size() > maxCoverSidecarReadBytes {
+				cleanup()
+				return nil, fmt.Errorf("snapshot %s: %w", path, errSidecarTooLarge)
+			}
 		}
 		backup, err := backupFile(path)
 		if err != nil {

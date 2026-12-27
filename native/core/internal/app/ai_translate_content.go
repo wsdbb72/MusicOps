@@ -103,7 +103,7 @@ func lyricsAlreadyBilingual(text string) bool {
 			previousForeign = hasTranslatableLetters(line)
 		}
 	}
-	if timed >= 2 && untimed*2 >= timed {
+	if timed >= 2 && chineseAfterForeign*2 >= timed {
 		return true
 	}
 	// Unsynced lyrics (no timestamps): compare adjacent lines.
@@ -180,8 +180,10 @@ func (a *App) translateLyricsForScrape(ctx context.Context, lyrics, artist, albu
 		maxRunesPerChunk = 1800
 	)
 	const lyricTranslateInstruction = "这是歌曲歌词。请逐句忠实翻译成通顺自然的简体中文，保持原意和语气，保留人名、曲名等专有名词；不要解释，不要添加原文没有的内容，只输出译文。"
+	anyChunkFailed := false
 	for start := 0; start < len(candidates); {
 		if ctx.Err() != nil {
+			anyChunkFailed = true
 			break
 		}
 		end := start
@@ -200,19 +202,24 @@ func (a *App) translateLyricsForScrape(ctx context.Context, lyrics, artist, albu
 			texts[i] = item.body
 		}
 		results, err := a.translateTextsWithAI(ctx, texts, "zh-CN", contextText, lyricTranslateInstruction)
-		if err == nil && len(results) == len(chunk) {
-			for i, item := range chunk {
-				value := strings.TrimSpace(results[i])
-				if value != "" && value != item.body {
-					translated[item.lineIndex] = value
-				}
+		if err != nil || len(results) != len(chunk) {
+			anyChunkFailed = true
+			// 任一分片失败都不能回写半译结果（保留原文待重试）；
+			// 遇 429/鉴权/未配置/超时/瞬时失败更应立即中止，不再继续打后续分片。
+			if err != nil && (aiTranslateStopError(err) || err.Error() == "AI_NOT_CONFIGURED") || ctx.Err() != nil {
+				break
 			}
-		} else if ctx.Err() != nil {
 			break
+		}
+		for i, item := range chunk {
+			value := strings.TrimSpace(results[i])
+			if value != "" && value != item.body {
+				translated[item.lineIndex] = value
+			}
 		}
 		start = end
 	}
-	if len(translated) == 0 {
+	if anyChunkFailed || len(translated) == 0 {
 		return lyrics
 	}
 	out := make([]string, 0, len(rawLines)+len(translated))

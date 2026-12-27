@@ -18,6 +18,7 @@ import (
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
+	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 	"github.com/wsdbb72/MusicOps/native/core/internal/musicbrainz"
 )
 
@@ -598,7 +599,7 @@ func (a *App) scrapeGenericFiles(ctx context.Context, paths []string, client *mu
 				result := results[info.Path]
 				result.Status, result.Code, result.Note = "failed", "CATALOG_UNCONFIRMED", "目录没有确认这张专辑"
 				if withArtwork && !dryRun {
-					lyrics, cover, artErr := a.writeScrapeArtworkSidecars(info.Path, artworkByPath[info.Path], overwrite)
+					lyrics, cover, artErr := a.writeScrapeArtworkSidecarsForTitle(info.Path, info.Title, artworkByPath[info.Path], overwrite)
 					if artErr != nil {
 						result.Code = "ARTWORK_UNAVAILABLE"
 						result.Note += "；歌词或封面读取失败：" + scrub(artErr.Error())
@@ -661,7 +662,11 @@ func (a *App) scrapeGenericFiles(ctx context.Context, paths []string, client *mu
 				if art.Err != nil {
 					result.Note = "标签已写入，但歌词封面服务不可用：" + scrub(art.Err.Error())
 				} else {
-					lyrics, cover, artErr := a.writeScrapeArtworkSidecars(info.Path, art, overwrite)
+					effectiveTitle := info.Title
+					if lrc.IsInstrumentalTitle(track.Title) {
+						effectiveTitle = track.Title
+					}
+					lyrics, cover, artErr := a.writeScrapeArtworkSidecarsForTitle(info.Path, effectiveTitle, art, overwrite)
 					if artErr != nil {
 						result.Note = "标签已写入，但歌词封面写入失败：" + scrub(artErr.Error())
 					} else {

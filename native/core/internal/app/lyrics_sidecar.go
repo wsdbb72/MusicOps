@@ -33,8 +33,8 @@ func hasLyricsSidecar(audioPath string) bool {
 // of failing a no-overwrite write.
 func lyricsSidecarExists(audioPath string) bool {
 	for _, path := range []string{lyricsSidecarPath(audioPath), audioPath + ".lrc"} {
-		info, err := os.Stat(path)
-		if err == nil && info.Mode().IsRegular() {
+		info, err := os.Lstat(path)
+		if err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
 			return true
 		}
 	}
@@ -71,7 +71,7 @@ func writeLyricsSidecarWithMode(audioPath, lyrics string, overwrite bool) error 
 	// 模式下也要允许原子覆盖修复，否则回填任务会永远卡在 already exists。
 	replace := overwrite
 	if !replace {
-		if info, err := os.Stat(standard); err == nil && info.Mode().IsRegular() && !lyricsSidecarFileUsable(standard) {
+		if info, err := os.Lstat(standard); err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() && !lyricsSidecarFileUsable(standard) {
 			replace = true
 		}
 	}

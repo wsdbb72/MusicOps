@@ -19,7 +19,14 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
+	"github.com/wsdbb72/MusicOps/native/core/internal/textnorm"
 )
+
+// ErrPlaylistMatchEmpty 表示歌单本身非空，但所有曲目在远端服务器上均未匹配到；
+// 此时严禁清空远端已有歌单，防止服务器尚未扫库完成时误删用户歌单。
+var ErrPlaylistMatchEmpty = errors.New("musicservers: none of the playlist tracks matched on server")
 
 // PlaylistTrack 是同步到音乐服务器的一条歌单曲目身份。
 type PlaylistTrack struct {
@@ -29,6 +36,9 @@ type PlaylistTrack struct {
 }
 
 func playlistMatchText(value string) string {
+	if folded := textnorm.Fold(value); folded != "" {
+		return folded
+	}
 	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(value)), " "))
 }
 
@@ -41,6 +51,13 @@ func playlistTextMatches(left, right string) bool {
 		return true
 	}
 	return strings.Contains(a, b) || strings.Contains(b, a)
+}
+
+func playlistArtistMatches(left, right string) bool {
+	if artistnorm.Same(left, right) {
+		return true
+	}
+	return playlistTextMatches(left, right)
 }
 
 // plexPlaylistRequest 发送一次 Plex 请求；不跟随重定向，错误不携带令牌。
@@ -168,13 +185,14 @@ func plexSearchTrack(ctx context.Context, baseURL, token string, track PlaylistT
 		return "", false, err
 	}
 	bestKey, bestScore := "", -1
+	wantTitle := playlistMatchText(track.Title)
 	for _, row := range root.Tracks {
-		if row.RatingKey == "" || playlistMatchText(row.Title) != playlistMatchText(track.Title) || playlistMatchText(track.Title) == "" {
+		if row.RatingKey == "" || wantTitle == "" || playlistMatchText(row.Title) != wantTitle {
 			continue
 		}
 		score := 2
 		if strings.TrimSpace(track.Artist) != "" {
-			if !playlistTextMatches(track.Artist, row.Artist) {
+			if !playlistArtistMatches(track.Artist, row.Artist) {
 				continue
 			}
 			score += 2
@@ -293,6 +311,10 @@ func PlexSyncPlaylist(ctx context.Context, baseURL, token, playlistName string, 
 	if err != nil {
 		return err
 	}
+	if len(tracks) > 0 && len(desired) == 0 {
+		// 远端尚未扫出任何曲目时绝不能清空已有歌单。
+		return fmt.Errorf("musicservers: Plex playlist %q sync skipped to protect existing items: %w", playlistName, ErrPlaylistMatchEmpty)
+	}
 	same := len(existing) == len(desired)
 	if same {
 		for i := range existing {
@@ -372,6 +394,14 @@ func (id *subsonicID) UnmarshalJSON(data []byte) error {
 func (id subsonicID) String() string { return string(id) }
 
 func navidromePlaylistCall(ctx context.Context, baseURL, username, password, path string, params url.Values) ([]byte, error) {
+	return navidromePlaylistCallMethod(ctx, http.MethodGet, baseURL, username, password, path, params)
+}
+
+func navidromePlaylistPostCall(ctx context.Context, baseURL, username, password, path string, params url.Values) ([]byte, error) {
+	return navidromePlaylistCallMethod(ctx, http.MethodPost, baseURL, username, password, path, params)
+}
+
+func navidromePlaylistCallMethod(ctx context.Context, method, baseURL, username, password, path string, params url.Values) ([]byte, error) {
 	if err := ValidateNavidromeURL(baseURL); err != nil {
 		return nil, err
 	}
@@ -399,8 +429,18 @@ func navidromePlaylistCall(ctx context.Context, baseURL, username, password, pat
 	query.Set("v", "1.16.1")
 	query.Set("c", "MusicOps")
 	query.Set("f", "json")
-	endpoint := strings.TrimRight(baseURL, "/") + path + "?" + query.Encode()
-	body, status, err := httpGetWithTimeout(ctx, endpoint, nil, 4<<20, requestTimeout)
+	var (
+		body   []byte
+		status int
+		err    error
+	)
+	if method == http.MethodPost {
+		endpoint := strings.TrimRight(baseURL, "/") + path
+		body, status, err = httpPostFormWithTimeout(ctx, endpoint, query, nil, 4<<20, requestTimeout)
+	} else {
+		endpoint := strings.TrimRight(baseURL, "/") + path + "?" + query.Encode()
+		body, status, err = httpGetWithTimeout(ctx, endpoint, nil, 4<<20, requestTimeout)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -509,13 +549,14 @@ func navidromeSearchSong(ctx context.Context, baseURL, username, password string
 		return "", false, fmt.Errorf("musicservers: Navidrome returned an invalid search result: %w: %w", ErrInvalidPayload, err)
 	}
 	bestID, bestScore := "", -1
+	wantTitle := playlistMatchText(track.Title)
 	for _, song := range payload.Response.SearchResult3.Songs {
-		if song.ID == "" || playlistMatchText(song.Title) != playlistMatchText(track.Title) || playlistMatchText(track.Title) == "" {
+		if song.ID == "" || wantTitle == "" || playlistMatchText(song.Title) != wantTitle {
 			continue
 		}
 		score := 2
 		if strings.TrimSpace(track.Artist) != "" {
-			if !playlistTextMatches(track.Artist, song.Artist) {
+			if !playlistArtistMatches(track.Artist, song.Artist) {
 				continue
 			}
 			score += 2
@@ -566,6 +607,10 @@ func NavidromeSyncPlaylist(ctx context.Context, baseURL, username, password, pla
 			desired = append(desired, id)
 		}
 	}
+	if len(tracks) > 0 && len(desired) == 0 {
+		// 歌单非空但远端未匹配到任何曲目时，保护已有歌单绝不清空。
+		return fmt.Errorf("musicservers: Navidrome playlist %q sync skipped to protect existing items: %w", playlistName, ErrPlaylistMatchEmpty)
+	}
 	if existingNameFound && existingID != "" {
 		entries, err := navidromePlaylistEntries(ctx, baseURL, username, password, existingID)
 		if err != nil {
@@ -591,7 +636,8 @@ func NavidromeSyncPlaylist(ctx context.Context, baseURL, username, password, pla
 		for _, id := range desired {
 			params.Add("songIdToAdd", id)
 		}
-		_, err = navidromePlaylistCall(ctx, baseURL, username, password, "/rest/updatePlaylist", params)
+		// 使用 POST form 避免大歌单在 GET URL 上触发 414 URI Too Long。
+		_, err = navidromePlaylistPostCall(ctx, baseURL, username, password, "/rest/updatePlaylist", params)
 		return err
 	}
 	if len(desired) == 0 {
@@ -602,6 +648,6 @@ func NavidromeSyncPlaylist(ctx context.Context, baseURL, username, password, pla
 	for _, id := range desired {
 		params.Add("songId", id)
 	}
-	_, err = navidromePlaylistCall(ctx, baseURL, username, password, "/rest/createPlaylist", params)
+	_, err = navidromePlaylistPostCall(ctx, baseURL, username, password, "/rest/createPlaylist", params)
 	return err
 }

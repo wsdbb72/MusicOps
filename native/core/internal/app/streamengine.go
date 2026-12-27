@@ -177,7 +177,16 @@ func (a *App) tryConfiguredStreamSong(ctx context.Context, source string, plan S
 	class := downloadpolicy.ClassNoResult
 	bestPath, bestNote := "", ""
 	bestRank := candidateQualityRank{}
+	handedOff := false
+	defer func() {
+		if !handedOff && bestPath != "" {
+			a.discardSupersededStreamStaging(bestPath)
+		}
+	}()
 	for i := range candidates {
+		if ctx.Err() != nil {
+			return "", source + " 已取消", downloadpolicy.ClassNetwork
+		}
 		if bestPath != "" {
 			// 仅在后续候选带有明确更高音质元数据时才继续探测，避免额外下载风暴；
 			// 已取得的有效无损候选始终保留为回退。
@@ -193,6 +202,12 @@ func (a *App) tryConfiguredStreamSong(ctx context.Context, source string, plan S
 			}
 		}
 		path, note, stepClass := a.stageConfiguredStreamSong(ctx, base, source, plan, candidates[i], token)
+		if ctx.Err() != nil {
+			if path != "" && path != bestPath {
+				a.discardSupersededStreamStaging(path)
+			}
+			return "", source + " 已取消", downloadpolicy.ClassNetwork
+		}
 		if path != "" {
 			rank := stagedAudioQualityRank(path)
 			if bestPath == "" {
@@ -214,13 +229,20 @@ func (a *App) tryConfiguredStreamSong(ctx context.Context, source string, plan S
 			notes = append(notes, note)
 		}
 		if streamFailureStopsCandidateWalk(stepClass) {
+			if ctx.Err() != nil {
+				return "", source + " 已取消", downloadpolicy.ClassNetwork
+			}
 			if bestPath != "" {
 				break
 			}
 			return "", source + " 候选音频暂时不可取：" + strings.Join(notes, "；"), stepClass
 		}
 	}
+	if ctx.Err() != nil {
+		return "", source + " 已取消", downloadpolicy.ClassNetwork
+	}
 	if bestPath != "" {
+		handedOff = true
 		return bestPath, bestNote, downloadpolicy.ClassDownload
 	}
 	if len(notes) == 0 {
@@ -921,8 +943,9 @@ func containsLatinLetterRune(value string) bool {
 }
 
 var (
-	streamCommaSuffixExpr = regexp.MustCompile(`(?i)^\s*(?:jr\.?|sr\.?|ii|iii|iv|inc\.?|ltd\.?|co\.?)\b`)
-	streamTitleFeatExpr   = regexp.MustCompile(`(?i)[\(\[（【]\s*(?:feat\.?|ft\.?|featuring)\s+([^\(\)\[\]（）【】]+)[\)\]）】]`)
+	streamCommaSuffixExpr        = regexp.MustCompile(`(?i)^\s*(?:jr\.?|sr\.?|ii|iii|iv|inc\.?|ltd\.?|co\.?)\b`)
+	streamTitleFeatBracketExpr   = regexp.MustCompile(`(?i)[\(\[（【]\s*(?:(?:feat|ft)\.\s*|(?:feat|ft|featuring)\s+)([^\(\)\[\]（）【】]+)[\)\]）】]`)
+	streamTitleFeatUnbracketExpr = regexp.MustCompile(`(?i)(?:^|\s)(?:(?:feat|ft)\.\s*|featuring\s+)([^\(\)\[\]（）【】]+)`)
 )
 
 func splitSafeCommaArtists(value string) string {
@@ -963,12 +986,18 @@ func streamCreditArtists(value string) []string {
 }
 
 func extractFeatArtistsFromTitle(title string) string {
-	matches := streamTitleFeatExpr.FindAllStringSubmatch(title, -1)
-	if len(matches) == 0 {
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" {
 		return ""
 	}
-	parts := make([]string, 0, len(matches))
-	for _, m := range matches {
+	parts := make([]string, 0, 2)
+	for _, m := range streamTitleFeatBracketExpr.FindAllStringSubmatch(trimmed, -1) {
+		if len(m) >= 2 && strings.TrimSpace(m[1]) != "" {
+			parts = append(parts, strings.TrimSpace(m[1]))
+		}
+	}
+	outside := streamTitleFeatBracketExpr.ReplaceAllString(trimmed, " ")
+	for _, m := range streamTitleFeatUnbracketExpr.FindAllStringSubmatch(outside, -1) {
 		if len(m) >= 2 && strings.TrimSpace(m[1]) != "" {
 			parts = append(parts, strings.TrimSpace(m[1]))
 		}
@@ -976,53 +1005,96 @@ func extractFeatArtistsFromTitle(title string) string {
 	return strings.Join(parts, " / ")
 }
 
+func expectedTrackTitleForArtistFeat(plan SearchPlan) string {
+	if title := strings.TrimSpace(neteasePlaylistTitle(plan)); title != "" {
+		return title
+	}
+	return strings.TrimSpace(plan.ExpectedTitle)
+}
+
+func mergeArtistWithTitleFeat(artist, title string) string {
+	artist = strings.TrimSpace(artist)
+	feat := extractFeatArtistsFromTitle(title)
+	if feat == "" {
+		return artist
+	}
+	if artist == "" {
+		return feat
+	}
+	existing := streamCreditArtists(artist)
+	extras := make([]string, 0, 2)
+	for _, candidate := range streamCreditArtists(feat) {
+		dup := false
+		for _, have := range existing {
+			if streamSingleArtistMatches(have, candidate) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			extras = append(extras, candidate)
+			existing = append(existing, candidate)
+		}
+	}
+	if len(extras) == 0 {
+		return artist
+	}
+	return artist + " / " + strings.Join(extras, " / ")
+}
+
 // streamArtistsMatchForCard 在严格双射之外，为 Qobuz/Apple Music 等正规版权目录
 // 兼容两类真实元数据差异：
-// 1. 合作歌手被写在曲名括号内（如 Title="Song (feat. B)"、Artist="A" vs 网易云 Artist="A / B"）；
-// 2. 网易云漏标或多标次要合作者，但主歌手已命中、无翻唱/DJ 修饰词、版本一致且时长吻合（<=3s）。
+// 1. 合作歌手被写在请求侧或候选侧曲名中（如 Title="Song (feat. B)"、Artist="A" vs Artist="A / B"），
+//    双向对称提取参与艺人集合严格双射比对；
+// 2. 网易云漏标或多标次要合作者，仅当主歌手命中、无翻唱/DJ 修饰词、版本一致且具备有效时长证据（<=3s）时放行。
 func streamArtistsMatchForCard(plan SearchPlan, song streamSong) bool {
-	if streamArtistIdentityMatches(plan.ExpectedArtist, song.Artist) {
+	expectedArtist := strings.TrimSpace(plan.ExpectedArtist)
+	actualArtist := strings.TrimSpace(song.Artist)
+	expectedWithFeat := mergeArtistWithTitleFeat(expectedArtist, expectedTrackTitleForArtistFeat(plan))
+	actualWithFeat := mergeArtistWithTitleFeat(actualArtist, song.Name)
+
+	if streamArtistIdentityMatches(expectedWithFeat, actualWithFeat) {
 		return true
 	}
 	if streamSourceIsCoverRisk(song.Source) {
 		return false
 	}
-	if streamArtistQualifierConflict(plan.ExpectedArtist, song.Artist) {
+	if streamArtistQualifierConflict(expectedWithFeat, actualWithFeat) {
 		return false
 	}
-	if feat := extractFeatArtistsFromTitle(song.Name); feat != "" {
-		if streamArtistIdentityMatches(plan.ExpectedArtist, song.Artist+" / "+feat) {
-			return true
-		}
+	// 无有效时长证据时严禁放行超集/子集歌手（避免预期“周杰伦”在无时长时误放行“周杰伦 / 无关合作者”）。
+	if plan.ExpectedDuration <= 0 || song.Duration <= 0 || absInt(song.Duration-plan.ExpectedDuration) > 3 {
+		return false
 	}
-	// 网易云仅标主歌手、版权目录补全了合作歌手（或反向），仅当版本不冲突且时长吻合时放行。
-	if streamCatalogArtistsMatch(plan.ExpectedArtist, song.Artist) {
-		if plan.ExpectedDuration <= 0 || song.Duration <= 0 || absInt(song.Duration-plan.ExpectedDuration) <= 3 {
-			return true
-		}
+	// 正向：网易云仅标主歌手、版权目录补全了合作歌手，仅当版本不冲突且时长吻合时放行。
+	if streamCatalogArtistsMatch(expectedWithFeat, actualWithFeat) {
+		return true
 	}
-	// 反向：网易云标了多位合作歌手，版权目录只标了主歌手（且未在标题 feat 中写出），要求主歌手命中且有时长证据吻合。
-	if plan.ExpectedDuration > 0 && song.Duration > 0 && absInt(song.Duration-plan.ExpectedDuration) <= 3 {
-		want := streamCreditArtists(plan.ExpectedArtist)
-		got := streamCreditArtists(song.Artist)
-		if len(want) > 1 && len(got) >= 1 && len(got) < len(want) {
-			allGotInWant := true
-			for _, g := range got {
-				matched := false
-				for _, w := range want {
-					if streamSingleArtistMatches(w, g) {
-						matched = true
-						break
-					}
-				}
-				if !matched {
-					allGotInWant = false
+	// 反向：请求侧标了多位合作歌手（含标题 feat.），版权目录只标了主歌手，
+	// 必须显式校验主歌手 want[0] 命中且所有候选艺人均属于请求集合、并有时长证据吻合。
+	want := streamCreditArtists(expectedWithFeat)
+	got := streamCreditArtists(actualWithFeat)
+	if len(want) > 1 && len(got) >= 1 && len(got) < len(want) {
+		primaryMatched := false
+		allGotInWant := true
+		for _, g := range got {
+			if streamSingleArtistMatches(want[0], g) {
+				primaryMatched = true
+			}
+			matched := false
+			for _, w := range want {
+				if streamSingleArtistMatches(w, g) {
+					matched = true
 					break
 				}
 			}
-			if allGotInWant {
-				return true
+			if !matched {
+				allGotInWant = false
+				break
 			}
+		}
+		if primaryMatched && allGotInWant {
+			return true
 		}
 	}
 	return false

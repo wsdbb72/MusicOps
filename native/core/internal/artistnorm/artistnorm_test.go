@@ -58,3 +58,19 @@ func TestReviewedAliasGroupsStillMerge(t *testing.T) {
 		}
 	}
 }
+
+func TestCanonicalUsesFullOpenCCSimplification(t *testing.T) {
+	cases := map[string]string{
+		"蘇打綠":    "苏打绿",
+		"草東沒有派對": "草东没有派对",
+		"張懸":     "张悬",
+	}
+	for input, want := range cases {
+		if got := Canonical(input); got != want {
+			t.Fatalf("Canonical(%q) = %q, want %q", input, got, want)
+		}
+		if !Same(input, want) {
+			t.Fatalf("Same(%q, %q) = false, want true", input, want)
+		}
+	}
+}

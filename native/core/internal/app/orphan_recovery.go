@@ -13,7 +13,13 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
 )
 
-func (a *App) recoverOrphanedTasks(currentOwner string, log StartupLogger) {
+func (a *App) recoverOrphanedTasks(ctx context.Context, currentOwner string, log StartupLogger) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	if log != nil {
 		log("task_recovery", "scanning stale task owners and interrupted attempts")
 	}
@@ -29,6 +35,9 @@ func (a *App) recoverOrphanedTasks(currentOwner string, log StartupLogger) {
 	}
 	recovered := 0
 	for index, task := range tasks {
+		if ctx.Err() != nil {
+			return
+		}
 		if log != nil && index > 0 && index%25 == 0 {
 			log("task_recovery", fmt.Sprintf("processed %d/%d recoverable task(s)", index, len(tasks)))
 		}
@@ -168,13 +177,22 @@ func (a *App) reconcileSupersededQueuedTasks(ctx context.Context, log StartupLog
 // queued task records. Those tasks used to sleep inside a worker after they
 // were claimed; persisting the deadline lets the new claimer skip them until
 // due and continue with unrelated work.
-func (a *App) normalizeLegacyRetrySchedules(log StartupLogger) {
+func (a *App) normalizeLegacyRetrySchedules(ctx context.Context, log StartupLogger) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	if log != nil {
 		log("task_recovery", "normalizing legacy retry schedules")
 	}
 	var after []byte
 	updated := 0
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		page, err := a.tasks.List("identify", "queued", after, 200)
 		if err != nil {
 			if log != nil {
@@ -183,6 +201,9 @@ func (a *App) normalizeLegacyRetrySchedules(log StartupLogger) {
 			return
 		}
 		for _, task := range page.Tasks {
+			if ctx.Err() != nil {
+				return
+			}
 			if task.Command != workflow.CommandSearch || task.NotBeforeNS != 0 || task.WorkflowJobID == "" {
 				continue
 			}
@@ -222,30 +243,25 @@ func (a *App) reconcilePublishedRoots(stop <-chan struct{}, now time.Time, log S
 		return
 	}
 	cutoff := now.Add(-10 * time.Minute).UnixNano()
+	// 仅对已在核验曲库目录中出现的 rootID 做 O(1) 点查，避免启动阶段全表扫描
+	// workflow-root/ 与其它启动任务争抢 Pebble 读 IO。
 	candidates := map[string]int64{}
-	var after []byte
-	for {
+	for rootID := range published {
 		if stopped(stop) {
 			return
 		}
-		page, err := a.flows.List(after, 200)
-		if err != nil {
-			if log != nil {
-				log("workflow_reconcile", "job scan failed: "+scrub(err.Error()))
-			}
-			return
+		if !workflow.ValidID(rootID) {
+			continue
 		}
-		for _, job := range page.Jobs {
-			publicationBoundary := job.Stage == "publishing" || job.Stage == "notifying"
-			reconcilableVerifyFailure := job.Stage == "failed" && job.ErrorClass == "VERIFY_FAILED"
-			if job.ParentJobID == "" && job.RootID == job.ID && (publicationBoundary || reconcilableVerifyFailure) && job.UpdatedNS <= cutoff && published[job.RootID] {
-				candidates[job.ID] = job.UpdatedNS
-			}
+		job, jobErr := a.flows.Job(rootID)
+		if jobErr != nil || job == nil {
+			continue
 		}
-		if len(page.Next) == 0 {
-			break
+		publicationBoundary := job.Stage == "publishing" || job.Stage == "notifying"
+		reconcilableVerifyFailure := job.Stage == "failed" && job.ErrorClass == "VERIFY_FAILED"
+		if job.ParentJobID == "" && job.RootID == job.ID && (publicationBoundary || reconcilableVerifyFailure) && job.UpdatedNS <= cutoff {
+			candidates[job.ID] = job.UpdatedNS
 		}
-		after = page.Next
 	}
 	reconciled := 0
 	for root := range candidates {

@@ -263,6 +263,8 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/settings/streaming/netease", a.neteaseCookieView)
 	mux.HandleFunc("GET /v1/settings/streaming/netease/status", a.neteaseCookieStatusView)
 	mux.HandleFunc("POST /v1/settings/streaming/netease", a.saveNeteaseCookie)
+	mux.HandleFunc("POST /v1/settings/streaming/netease/qr/start", a.neteaseQRStart)
+	mux.HandleFunc("POST /v1/settings/streaming/netease/qr/poll", a.neteaseQRPoll)
 	mux.HandleFunc("GET /v1/settings/streaming/qobuz", a.qobuzSettingsView)
 	mux.HandleFunc("POST /v1/settings/streaming/qobuz", a.saveQobuzSettings)
 	mux.HandleFunc("POST /v1/settings/streaming/qobuz/test", a.testQobuzSettings)

@@ -8,22 +8,52 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
 	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 )
 
-var leadingTrackNumberTitleRe = regexp.MustCompile(`^\s*(?:\d{1,2}\s*[-.]\s*)?\d{1,3}\s*(?:(?:\.|-|–|—)\s+|、\s*)(.+?)\s*$`)
+var (
+	leadingTrackNumberSpacedRe  = regexp.MustCompile(`^\s*(?:(\d{1,2})\s*[-.]\s*)?(\d{1,3})\s*(?:(\.|-|–|—)\s+|(、)\s*)(.+?)\s*$`)
+	leadingTrackNumberCompactRe = regexp.MustCompile(`^\s*(?:(\d{1,2})[-.])?(\d{1,3})(\.|-|–|—)(.+?)\s*$`)
+	numericOnlyTitleRe          = regexp.MustCompile(`^\d+(?:[\s.\-–—:/]+\d+)*$`)
+)
 
-// stripLeadingTrackNumberFromTitle 清洗明确带分隔符的前导曲序（如 "01. 晴天" / "1-02 - 晴天"），
-// 不处理纯空格开头的数字歌名（如 "7 Years" / "21 Guns"），避免误伤真实标题。
+// stripLeadingTrackNumberFromTitle 清洗明确带分隔符的前导曲序（如 "01. 晴天" /
+// "01.晴天" / "01-晴天" / "1-02 - 晴天" / "03、晴天"），同时保守保护小数（"1.5"）、
+// 纯数字表达（"24 - 7"、"2024 - 2025"、"100 - 1"）、无前导零连字符歌名（"7-Eleven"）
+// 及纯空格数字歌名（"7 Years" / "21 Guns"）。
 func stripLeadingTrackNumberFromTitle(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return ""
 	}
-	if m := leadingTrackNumberTitleRe.FindStringSubmatch(trimmed); m != nil && strings.TrimSpace(m[1]) != "" {
-		return strings.TrimSpace(m[1])
+	if m := leadingTrackNumberSpacedRe.FindStringSubmatch(trimmed); m != nil {
+		disc, num, dunhao, tail := m[1], m[2], m[4], strings.TrimSpace(m[5])
+		if tail != "" {
+			hasLeadingZero := len(num) >= 2 && strings.HasPrefix(num, "0")
+			if disc == "" && dunhao == "" && !hasLeadingZero && numericOnlyTitleRe.MatchString(tail) {
+				return trimmed
+			}
+			return tail
+		}
+	}
+	if m := leadingTrackNumberCompactRe.FindStringSubmatch(trimmed); m != nil {
+		disc, num, sep, tail := m[1], m[2], m[3], strings.TrimSpace(m[4])
+		if tail == "" {
+			return trimmed
+		}
+		first, _ := utf8.DecodeRuneInString(tail)
+		if first == utf8.RuneError || unicode.IsDigit(first) || strings.ContainsRune(".-–—/:", first) {
+			return trimmed
+		}
+		hasLeadingZero := len(num) >= 2 && strings.HasPrefix(num, "0")
+		if sep != "." && disc == "" && !hasLeadingZero {
+			return trimmed
+		}
+		return tail
 	}
 	return trimmed
 }
@@ -189,9 +219,13 @@ func (a *App) scrapePlaylistIncoming(ctx context.Context, incoming, name, artist
 			}
 		}
 		result.Lyrics, result.Cover = lyrics != "", len(cover) > 0
-		if parsed, err := lrc.Parse(lyrics); err == nil {
-			result.TimedLyrics = true
-			result.lyrics = lrc.Format(parsed.ShiftedLines())
+		if lyrics != "" {
+			if _, err := lrc.Parse(lyrics); err == nil {
+				result.TimedLyrics = true
+			}
+			// 保留已规范化与 AI 翻译后的完整歌词（含无时间戳双语中文译文与纯音乐固定两行），
+			// 仅在存在 [offset:] 时原位平移时间戳而不丢失译文行或署名行。
+			result.lyrics = lrc.FoldOffsetPreservingLines(lyrics)
 		}
 		return key, title, result, nil
 	}

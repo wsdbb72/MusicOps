@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/textnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
 )
@@ -22,8 +24,25 @@ import (
 const (
 	playlistSubscriptionMissingCooldown = 6 * time.Hour
 	playlistSubscriptionIncompleteRetry = 30 * time.Minute
+	playlistSubscriptionFetchTimeout    = 3 * time.Minute
+	artistSubscriptionFetchTimeout      = 4 * time.Minute
 	artistSubscriptionBaseline          = "baseline"
 )
+
+// subscriptionFailureBackoff 按连续失败次数指数退避（30m -> 2h -> 6h -> 24h），
+// 避免失效或持续限流的远端订阅每 30 分钟无限刷上游。
+func subscriptionFailureBackoff(failures int) time.Duration {
+	switch {
+	case failures <= 1:
+		return 30 * time.Minute
+	case failures == 2:
+		return 2 * time.Hour
+	case failures == 3:
+		return 6 * time.Hour
+	default:
+		return 24 * time.Hour
+	}
+}
 
 // Playlist subscriptions re-read a saved local playlist. A row that records a
 // public streaming-platform id refreshes that playlist first. New tracks and
@@ -50,10 +69,11 @@ type playlistSubscription struct {
 	ChartPeriod string `json:"chart_period,omitempty"`
 	// Enabled 是排行榜订阅的显式启用标记；普通歌单订阅继续只使用 Paused。
 	// 两者在排行榜行上保持同步，兼容现有暂停/恢复接口。
-	Enabled     *bool  `json:"enabled,omitempty"`
-	LastChecked string `json:"last_checked,omitempty"`
-	NextCheck   string `json:"next_check,omitempty"`
-	LastResult  string `json:"last_result,omitempty"`
+	Enabled             *bool  `json:"enabled,omitempty"`
+	LastChecked         string `json:"last_checked,omitempty"`
+	NextCheck           string `json:"next_check,omitempty"`
+	LastResult          string `json:"last_result,omitempty"`
+	ConsecutiveFailures int    `json:"consecutive_failures,omitempty"`
 }
 
 // subscriptionEnabled 统一读取启用状态：排行榜行优先看 Enabled，
@@ -307,9 +327,13 @@ func (a *App) deleteSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 	kept := rows[:0]
 	found := false
+	deletedArtist := false
 	for _, row := range rows {
 		if row.PlaylistID == body.PlaylistID {
 			found = true
+			if row.ArtistID != "" {
+				deletedArtist = true
+			}
 			continue
 		}
 		kept = append(kept, row)
@@ -321,6 +345,9 @@ func (a *App) deleteSubscription(w http.ResponseWriter, r *http.Request) {
 	if err := a.storeSubscriptions(kept); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "SUBSCRIPTION_UNAVAILABLE"})
 		return
+	}
+	if deletedArtist {
+		a.removeArtistSubscriptionTracks(body.PlaylistID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": body.PlaylistID})
 }
@@ -347,6 +374,9 @@ func (a *App) checkSubscription(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) runDueSubscriptions() {
+	if a.lifecycleContext().Err() != nil {
+		return
+	}
 	a.mu.Lock()
 	rows, err := a.loadSubscriptions()
 	a.mu.Unlock()
@@ -355,6 +385,9 @@ func (a *App) runDueSubscriptions() {
 	}
 	now := a.now()
 	for _, row := range rows {
+		if a.lifecycleContext().Err() != nil {
+			return
+		}
 		if !subscriptionEnabled(row) {
 			continue
 		}
@@ -434,7 +467,12 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 	remoteTruncated, remotePreview := false, false
 	remoteTrackCount := 0
 	incompleteNotice := ""
-	ctx, cancel := context.WithTimeout(a.lifecycleContext(), 45*time.Second)
+	fetchTimeout := playlistSubscriptionFetchTimeout
+	if row.ArtistID != "" {
+		// 大歌手曲目可能达数千首（数十页分页），45s 硬超时会导致必然截断；放宽至 4 分钟。
+		fetchTimeout = artistSubscriptionFetchTimeout
+	}
+	ctx, cancel := context.WithTimeout(a.lifecycleContext(), fetchTimeout)
 	defer cancel()
 	if row.Platform != "" && row.RemoteID != "" {
 		var remote remotePlaylist
@@ -445,8 +483,13 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 			remote, remoteErr = a.fetchRemotePlaylistWithStorefront(ctx, row.Platform, row.RemoteID, row.Storefront, a.playlistBase(row.Platform), true)
 		}
 		if remoteErr != nil {
+			// 进程停机引起的取消不能覆写订阅状态，否则会把正常订阅误标失败并推迟排期。
+			if errors.Is(remoteErr, context.Canceled) || a.lifecycleContext().Err() != nil {
+				return nil, remoteErr
+			}
+			row.ConsecutiveFailures++
 			row.LastResult = "远端刷新失败，稍后重试：" + candidateFailureMessage("", remoteErr)
-			row.NextCheck = a.now().Add(playlistSubscriptionIncompleteRetry).UTC().Format(time.RFC3339)
+			row.NextCheck = a.now().Add(subscriptionFailureBackoff(row.ConsecutiveFailures)).UTC().Format(time.RFC3339)
 			if err := a.updateStoredSubscription(row); err != nil {
 				return nil, err
 			}
@@ -456,7 +499,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 		remoteTrackCount = len(remote.Tracks)
 		emptyPreserved := false
 		if len(remote.Tracks) == 0 && !remote.Truncated && !remote.Preview {
-			if localTracks, _, readErr := a.readSavedPlaylist(playlistID); readErr == nil && len(localTracks) > 0 {
+			if localTracks, _, readErr := a.readSubscriptionLocalTracks(row); readErr == nil && len(localTracks) > 0 {
 				emptyPreserved = true
 			}
 		}
@@ -464,55 +507,65 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 			// Preserve a canonical saved list while still merging any newly added
 			// remote tracks so large playlists (e.g. NetEase playlists with a few
 			// unavailable/grey tracks) never silently drop newly liked songs.
-			localTracks, _, readErr := a.readSavedPlaylist(playlistID)
+			localTracks, _, readErr := a.readSubscriptionLocalTracks(row)
 			if readErr != nil || len(localTracks) == 0 {
+				// 大歌手订阅按时间倒序分页：即使首次拉取在后段分页截断，已取回的前缀仍是有效
+				// 最新曲目基线。将其持久化至歌手缓存后继续常规核对，彻底打破 30 分钟死循环。
+				if row.ArtistID != "" && !remote.Preview && len(remote.Tracks) > 0 {
+					if writeErr := a.writeArtistSubscriptionTracks(playlistID, remote.Name, remote.Tracks); writeErr != nil {
+						return nil, writeErr
+					}
+					tracks = remote.Tracks
+					incompleteNotice = fmt.Sprintf("远端刷新返回截断名单（%d 首），已持久化当前已抓取歌手曲目基线", len(remote.Tracks))
+				} else {
+					kind := "截断"
+					if remote.Preview {
+						kind = "预览"
+					}
+					now := a.now()
+					row.ConsecutiveFailures++
+					row.LastResult = fmt.Sprintf("远端刷新只返回%s名单（%d 首），且没有可复用的完整本地名单；稍后重试", kind, len(remote.Tracks))
+					row.NextCheck = now.Add(subscriptionFailureBackoff(row.ConsecutiveFailures)).UTC().Format(time.RFC3339)
+					if updateErr := a.updateStoredSubscription(row); updateErr != nil {
+						return nil, updateErr
+					}
+					return map[string]any{
+						"ok": true, "subscription": row, "queued": 0, "job_ids": []string{},
+						"downloaded": false, "preserved": false, "truncated": remote.Truncated,
+						"preview": remote.Preview, "remote_track_count": len(remote.Tracks), "local_track_count": 0,
+						"message": row.LastResult,
+					}, nil
+				}
+			} else {
+				merged, addedFromRemote := mergeSubscriptionTracks(localTracks, remote.Tracks, row.ArtistID != "")
+				tracks = merged
+				preservedFromLocal = true
+				if addedFromRemote > 0 {
+					if writeErr := a.writeSubscriptionLocalTracks(row, remote.Name, tracks); writeErr != nil {
+						return nil, writeErr
+					}
+				}
 				kind := "截断"
 				if remote.Preview {
 					kind = "预览"
+				} else if emptyPreserved {
+					kind = "空"
 				}
-				now := a.now()
-				row.LastResult = fmt.Sprintf("远端刷新只返回%s名单（%d 首），且没有可复用的完整本地名单；稍后重试", kind, len(remote.Tracks))
-				row.NextCheck = now.Add(playlistSubscriptionIncompleteRetry).UTC().Format(time.RFC3339)
-				if updateErr := a.updateStoredSubscription(row); updateErr != nil {
-					return nil, updateErr
+				if addedFromRemote > 0 {
+					incompleteNotice = fmt.Sprintf("远端只返回%s名单（%d 首），已合并新增 %d 首至本地名单（共 %d 首）核对", kind, remoteTrackCount, addedFromRemote, len(tracks))
+				} else {
+					incompleteNotice = fmt.Sprintf("远端只返回%s名单（%d 首），已沿用本地完整名单（%d 首）核对", kind, remoteTrackCount, len(tracks))
 				}
-				return map[string]any{
-					"ok": true, "subscription": row, "queued": 0, "job_ids": []string{},
-					"downloaded": false, "preserved": false, "truncated": remote.Truncated,
-					"preview": remote.Preview, "remote_track_count": len(remote.Tracks), "local_track_count": 0,
-					"message": row.LastResult,
-				}, nil
-			}
-			merged, addedFromRemote := mergeSubscriptionTracks(localTracks, remote.Tracks, row.ArtistID != "")
-			tracks = merged
-			preservedFromLocal = true
-			if addedFromRemote > 0 && row.ArtistID == "" {
-				if writeErr := a.writeSavedPlaylist(playlistID, remote.Name, tracks); writeErr != nil {
-					return nil, writeErr
-				}
-			}
-			kind := "截断"
-			if remote.Preview {
-				kind = "预览"
-			} else if emptyPreserved {
-				kind = "空"
-			}
-			if addedFromRemote > 0 {
-				incompleteNotice = fmt.Sprintf("远端只返回%s名单（%d 首），已合并新增 %d 首至本地名单（共 %d 首）核对", kind, remoteTrackCount, addedFromRemote, len(tracks))
-			} else {
-				incompleteNotice = fmt.Sprintf("远端只返回%s名单（%d 首），已沿用本地完整名单（%d 首）核对", kind, remoteTrackCount, len(tracks))
 			}
 		} else {
 			tracks = remote.Tracks
-			if row.ArtistID == "" {
-				if writeErr := a.writeSavedPlaylist(playlistID, remote.Name, tracks); writeErr != nil {
-					return nil, writeErr
-				}
+			if writeErr := a.writeSubscriptionLocalTracks(row, remote.Name, tracks); writeErr != nil {
+				return nil, writeErr
 			}
 		}
 	} else {
 		var readErr error
-		tracks, _, readErr = a.readSavedPlaylist(playlistID)
+		tracks, _, readErr = a.readSubscriptionLocalTracks(row)
 		if readErr != nil {
 			return nil, readErr
 		}
@@ -543,6 +596,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 			}
 			row.RetryMissing[key] = retryAt
 		}
+		row.ConsecutiveFailures = 0
 		row.LastChecked = now.UTC().Format(time.RFC3339)
 		row.NextCheck = now.Add(time.Duration(row.IntervalHours) * time.Hour).UTC().Format(time.RFC3339)
 		row.LastResult = fmt.Sprintf("已记录现有 %d 首，未创建任务", len(keys))
@@ -716,6 +770,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 	if queuedTracks > 0 {
 		row.LastResult = fmt.Sprintf("已排队：新增且未入库 %d 首，已见但仍未入库 %d 首，涉及补专的在库曲目 %d 首；尚未下载", newTracks, missingTracks, albumCompletionTracks)
 	}
+	row.ConsecutiveFailures = 0
 	row.LastChecked = a.now().UTC().Format(time.RFC3339)
 	row.NextCheck = a.now().Add(time.Duration(row.IntervalHours) * time.Hour).UTC().Format(time.RFC3339)
 	if queuedTracks == 0 {
@@ -756,11 +811,94 @@ type subscriptionReusableCache struct {
 	byBase map[string]string
 }
 
+func (a *App) readSubscriptionLocalTracks(row playlistSubscription) ([]playlistTrack, string, error) {
+	if row.ArtistID != "" {
+		if tracks, name, err := a.readArtistSubscriptionTracks(row.PlaylistID); err == nil && len(tracks) > 0 {
+			return tracks, name, nil
+		}
+	}
+	return a.readSavedPlaylist(row.PlaylistID)
+}
+
+func (a *App) writeSubscriptionLocalTracks(row playlistSubscription, name string, tracks []playlistTrack) error {
+	if row.ArtistID != "" {
+		return a.writeArtistSubscriptionTracks(row.PlaylistID, name, tracks)
+	}
+	return a.writeSavedPlaylist(row.PlaylistID, name, tracks)
+}
+
+// observeSubscriptionReusableChanges 在 Pebble 写入 workflow-job/ 时增量维护
+// 内存中的 -r- 可复用任务索引，避免每次订阅检查都全表扫描 workflow-root/。
+func (a *App) observeSubscriptionReusableChanges(mutations []dataengine.Mutation) {
+	a.subReusableMu.Lock()
+	loaded := a.subReusableLoaded
+	a.subReusableMu.Unlock()
+	if !loaded {
+		return
+	}
+	for _, mutation := range mutations {
+		key := string(mutation.Key)
+		if !strings.HasPrefix(key, "workflow-job/") {
+			continue
+		}
+		if mutation.Delete {
+			a.subReusableMu.Lock()
+			a.subReusableLoaded = false
+			a.subReusableByBase = nil
+			a.subReusableMu.Unlock()
+			return
+		}
+		if !bytes.Contains(mutation.Value, []byte("-r-")) {
+			continue
+		}
+		var job struct {
+			ID              string `json:"job_id"`
+			Stage           string `json:"stage"`
+			CancelRequested bool   `json:"cancel_requested"`
+		}
+		if json.Unmarshal(mutation.Value, &job) != nil {
+			continue
+		}
+		idx := strings.Index(job.ID, "-r-")
+		if idx <= 0 {
+			continue
+		}
+		base := job.ID[:idx]
+		a.subReusableMu.Lock()
+		if a.subReusableLoaded {
+			if a.subReusableByBase == nil {
+				a.subReusableByBase = map[string]string{}
+			}
+			if !job.CancelRequested && playlistJobTargetReusable(job.Stage) {
+				a.subReusableByBase[base] = job.ID
+			} else if a.subReusableByBase[base] == job.ID {
+				// 当前缓存指向的替换任务刚进入终态，标记脏以便按需刷新（可能还有其它在途替换任务）。
+				a.subReusableLoaded = false
+				a.subReusableByBase = nil
+			}
+		}
+		a.subReusableMu.Unlock()
+	}
+}
+
 func (a *App) loadSubscriptionReusableIndex(cache *subscriptionReusableCache) error {
 	if cache.loaded {
 		return nil
 	}
-	cache.byBase = map[string]string{}
+	a.subReusableMu.Lock()
+	if a.subReusableLoaded {
+		copied := make(map[string]string, len(a.subReusableByBase))
+		for k, v := range a.subReusableByBase {
+			copied[k] = v
+		}
+		a.subReusableMu.Unlock()
+		cache.byBase = copied
+		cache.loaded = true
+		return nil
+	}
+	a.subReusableMu.Unlock()
+
+	byBase := map[string]string{}
 	var cursor []byte
 	for {
 		page, listErr := a.flows.List(cursor, 200)
@@ -773,8 +911,8 @@ func (a *App) loadSubscriptionReusableIndex(cache *subscriptionReusableCache) er
 			}
 			if idx := strings.Index(candidate.ID, "-r-"); idx > 0 {
 				base := candidate.ID[:idx]
-				if _, exists := cache.byBase[base]; !exists {
-					cache.byBase[base] = candidate.ID
+				if _, exists := byBase[base]; !exists {
+					byBase[base] = candidate.ID
 				}
 			}
 		}
@@ -783,6 +921,15 @@ func (a *App) loadSubscriptionReusableIndex(cache *subscriptionReusableCache) er
 		}
 		cursor = page.Next
 	}
+	a.subReusableMu.Lock()
+	a.subReusableByBase = byBase
+	a.subReusableLoaded = true
+	copied := make(map[string]string, len(byBase))
+	for k, v := range byBase {
+		copied[k] = v
+	}
+	a.subReusableMu.Unlock()
+	cache.byBase = copied
 	cache.loaded = true
 	return nil
 }
@@ -848,10 +995,13 @@ func (a *App) resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey 
 			return "", false, false, err
 		}
 		if reusableID, ok := cache.byBase[baseJobID]; ok {
-			if err := a.supersedePlaylistFamilyExcept(baseJobID, reusableID); err != nil {
-				return "", false, false, err
+			if live, jobErr := a.flows.Job(reusableID); jobErr == nil && live != nil && !live.CancelRequested && playlistJobTargetReusable(live.Stage) {
+				if err := a.supersedePlaylistFamilyExcept(baseJobID, reusableID); err != nil {
+					return "", false, false, err
+				}
+				return reusableID, true, false, nil
 			}
-			return reusableID, true, false, nil
+			delete(cache.byBase, baseJobID)
 		}
 	}
 	jobID, reused, err := a.replacementPlaylistJobID(baseJobID, existing.Revision)
@@ -894,15 +1044,44 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 	} else {
 		artist = sharedSubscriptionArtist(tracks)
 	}
+	isAppleChartsAlbum := playlistID == appleMusicChartsJobNamespace && completeAlbum
+	query := album
+	if isAppleChartsAlbum && artist != "" && album != "" {
+		query = artist + " " + album
+	}
 	plan := SearchPlan{
-		RootJobID: jobID, Scene: "playlist", Query: album, ExpectedTitle: album, ExpectedArtist: artist,
+		RootJobID: jobID, Scene: "playlist", Query: query, ExpectedTitle: album, ExpectedArtist: artist,
 		EnabledSites: sites.EnabledSites, StreamingEnabled: streaming,
 	}
-	plan.TrackOnly = len(tracks) == 1 && !completeAlbum
-	if len(tracks) == 1 {
-		plan.PlaylistTrack = tracks[0].Title
-		if seconds, parseErr := strconv.ParseFloat(strings.TrimSpace(tracks[0].Duration), 64); parseErr == nil && seconds > 0 {
-			plan.ExpectedDuration = int(seconds + 0.5)
+	if isAppleChartsAlbum {
+		// Apple Music 排行榜订阅以整张专辑为单位，不能把专辑名塞进 PlaylistTrack
+		// 造成只下 1 首或卡 IDENTITY_UNCONFIRMED；直接构造整专级已确认身份。
+		plan.TrackOnly = false
+		plan.NeteaseTrackOnly = false
+		albumID := ""
+		if len(tracks) > 0 {
+			albumID = strings.TrimSpace(tracks[0].AlbumID)
+		}
+		subjectID := fmt.Sprintf("applemusic:album:%s:%s", textnorm.Fold(artist), textnorm.Fold(album))
+		if albumID != "" {
+			subjectID = "applemusic:album:" + albumID
+		}
+		identityPayload, _ := json.Marshal(map[string]any{
+			"source": appleMusicChartsPlatform, "artist": artist, "album": album,
+			"apple_music_album_id": albumID,
+		})
+		plan.Identity = Identity{
+			ID: evidenceID(jobID, 0, "playlist-identity"), Kind: "api", Source: appleMusicChartsPlatform,
+			SubjectID: subjectID, TracklistVerified: true, IdentityConfirmed: true,
+			Payload: string(identityPayload),
+		}
+	} else {
+		plan.TrackOnly = len(tracks) == 1 && !completeAlbum
+		if len(tracks) == 1 {
+			plan.PlaylistTrack = tracks[0].Title
+			if seconds, parseErr := strconv.ParseFloat(strings.TrimSpace(tracks[0].Duration), 64); parseErr == nil && seconds > 0 {
+				plan.ExpectedDuration = int(seconds + 0.5)
+			}
 		}
 	}
 	if strings.HasPrefix(playlistID, "netease-") {

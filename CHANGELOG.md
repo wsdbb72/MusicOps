@@ -1,3 +1,11 @@
+MusicOps 1.1.25
+
+- **网易云 `#/` SPA 路由歌单链接全形态解析**：`playlistIDFromURL` 在主路径/查询未命中时解析 `#`/`!` 子路由，兼容 `#/playlist?id=...&creatorId=...`、`#/m/playlist`、`#/my/m/music/playlist`、`#/discover/toplist?id=...`、`/playlist/<id>`，并保持 QQ 音乐/酷狗/酷我/咪咕的 `#/` 回退与单曲链接拒绝。
+- **网易云大歌单并发加速与订阅超时放宽**：歌单拉取超时由 45 秒放宽至 3 分钟；`neteaseSongDetails` 升级为每批 200 首 + 最多 4 个并发 worker（复用共享连接池、按批次索引保序合并），保留 429 退避与单批失败保留已取曲目并标记 `truncated=true` 语义，`<=200` 首单协程执行。
+- **网易云二维码扫码登录与 Cookie 自动保活**：新增受鉴权保护的 `POST /v1/settings/streaming/netease/qr/start` 与 `/qr/poll`，映射 800/801/802/803 状态并在授权后捕获全部 `Set-Cookie`、补齐 `os=pc`/`appver=8.10.35`、加密写入 Vault 并绑定歌单源；`neteaseGet` 复用共享连接池客户端，自动合并轮换的 `MUSIC_U`/`__csrf`/`NMTID`（互斥且不打印明文）；账号状态在首次 `code==200 && profile==nil` 时改用 `/api/nuser/account/get` 二次复核防误判。
+- **批量刮削与侧车安全加固**：单个损坏/不可读音频文件隔离不中断整批，并为致命错误保留固定摘要槽位不被跳过项挤掉；读取 `.lrc`/封面侧车统一 `os.Lstat` 拒绝符号链接并限制 `.lrc <= 2 MiB`、封面 `<= 10 MiB`；AI 翻译对 502/503/504 仅短退避重试 1 次，429/鉴权失败立即止损。
+- **前序深度修复汇总**：冷启动 O(1) 跳过、大歌手订阅 4m 超时与基线缓存、`.m4a/.ogg` 真实 codec 识别、双语 `.lrc` 侧车与纯音乐两行规范、Navidrome/Plex 歌单防清空与 POST、AI 翻译止损、跨源抗噪与嵌套括号、Apple Music 429 止损、ALAC 防降级、`artistnorm` 简繁一致等全量复核保留。
+
 MusicOps 1.1.24
 
 - **统一 OpenCC 完整繁简归一与 50+ 高频双语艺人别名**：将仓库内置 SHA-256 校验的 OpenCC `TSCharacters.txt` 统一接入 `textnorm.Fold`、`artistnorm` 与 `foldPlaylistMatchText`，彻底消除 Qobuz / Apple Music / 四站 PT 的繁简失配；扩充 50+ 组华语/粤语/日语中英文双名别名表并支持 `LatinAlias` 英文检索回退。

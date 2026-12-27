@@ -97,6 +97,7 @@ func (a *App) observeNativeChanges(conditions []dataengine.Condition, mutations 
 	if workflowCountsChanged(conditions, mutations) {
 		a.jobCountRollup.invalidate()
 	}
+	a.observeSubscriptionReusableChanges(mutations)
 }
 
 func workflowCountsChanged(conditions []dataengine.Condition, mutations []dataengine.Mutation) bool {

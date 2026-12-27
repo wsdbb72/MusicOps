@@ -705,7 +705,10 @@ func TestNeteaseAlbumEmptySearchFallsBackToEngineAndPublishes(t *testing.T) {
 	var builtInSearches atomic.Int32
 	builtIn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/search/get/web" {
-			builtInSearches.Add(1)
+			// 下载后的歌词翻译前现成译文检查可能再次搜索网易云；这里只统计初始选源搜索。
+			if engineDownloads.Load() == 0 {
+				builtInSearches.Add(1)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "result": map[string]any{"songs": []any{}}})
 			return
 		}

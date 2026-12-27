@@ -1,3 +1,9 @@
+MusicOps 1.1.32
+
+- **修复日文/中文曲名证据主体 ID 导致任务卡死**：Apple Music 排行榜曲目此前把 `textnorm.Fold` 后的日文/中文艺人与曲名直接拼入 `applemusic:track:<albumID>:<folded>` 证据 `SubjectID`，不满足工作流 ASCII 校验，`Complete` 以 invalid data request 拒绝后任务停在 recovery_required，日区两榜大量曲目永远无法入库；改为 `applemusic:track:<albumID>:<sha256 前 8 字节十六进制>`（专辑级为 `applemusic:album:<albumID>`，无专辑 ID 时按艺人/专辑/曲名摘要），榜单任务可在不泄露原文的情况下通过校验并继续下载。
+- **版本说明**：1.1.31 仅以 Docker 镜像形式存在（未发布桌面 Release），本版本包含 1.1.31 全部修复并作为首个含排行榜路由修复的公开完整版本；生产服务器自本版本起执行日区两榜实机验证。
+- **回归测试**：更新排行路由测试断言 SubjectID 为 ASCII 摘要；`go vet ./...` 通过，定向 `go test -race ./internal/app -run TestAppleMusicChart|TestSongsChart|TestDownloadPolicy` 通过。
+
 MusicOps 1.1.31
 
 - **修复 Apple Music 美/日区排行榜入库过少与下载路由**：榜单条目不再仅以专辑名整专入队，改为按榜单地区用 iTunes Lookup 逐专辑反查曲目列表并按曲目入队（避免 entity=song 单次 200 条截断）；每条曲目生成已确认且符合工作流 ASCII 校验的 `applemusic:track:<albumID>:<hash>` 身份与“艺人 + 曲名”检索词，已见但未入库的专辑采用 24 小时冷却并兼容旧版本遗留行自动补排。

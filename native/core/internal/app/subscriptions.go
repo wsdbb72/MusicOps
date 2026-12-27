@@ -1062,9 +1062,16 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 		artist = sharedSubscriptionArtist(tracks)
 	}
 	isAppleChartsAlbum := playlistID == appleMusicChartsJobNamespace && completeAlbum
+	isAppleChartsTrack := playlistID == appleMusicChartsJobNamespace && !completeAlbum && len(tracks) == 1
 	query := album
 	if isAppleChartsAlbum && artist != "" && album != "" {
 		query = artist + " " + album
+	} else if isAppleChartsTrack && strings.TrimSpace(tracks[0].Title) != "" {
+		if artist != "" {
+			query = artist + " " + strings.TrimSpace(tracks[0].Title)
+		} else {
+			query = strings.TrimSpace(tracks[0].Title)
+		}
 	}
 	plan := SearchPlan{
 		RootJobID: jobID, Scene: "playlist", Query: query, ExpectedTitle: album, ExpectedArtist: artist,
@@ -1098,6 +1105,23 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 			plan.PlaylistTrack = tracks[0].Title
 			if seconds, parseErr := strconv.ParseFloat(strings.TrimSpace(tracks[0].Duration), 64); parseErr == nil && seconds > 0 {
 				plan.ExpectedDuration = int(seconds + 0.5)
+			}
+		}
+		if isAppleChartsTrack {
+			title := strings.TrimSpace(tracks[0].Title)
+			albumID := strings.TrimSpace(tracks[0].AlbumID)
+			identityPayload, _ := json.Marshal(map[string]any{
+				"source": appleMusicChartsPlatform, "artist": artist, "album": album,
+				"title": title, "apple_music_album_id": albumID,
+			})
+			subjectID := "applemusic:track:" + textnorm.Fold(artist) + ":" + textnorm.Fold(album) + ":" + textnorm.Fold(title)
+			if albumID != "" {
+				subjectID = "applemusic:track:" + albumID + ":" + textnorm.Fold(title)
+			}
+			plan.Identity = Identity{
+				ID: evidenceID(jobID, 0, "playlist-identity"), Kind: "api", Source: appleMusicChartsPlatform,
+				SubjectID: subjectID, TracklistVerified: true, IdentityConfirmed: true,
+				Payload: string(identityPayload),
 			}
 		}
 	}

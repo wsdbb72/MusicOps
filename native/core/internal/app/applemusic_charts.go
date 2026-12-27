@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/textnorm"
@@ -69,6 +70,19 @@ type appleMusicChartAlbum struct {
 	Name   string `json:"name"`
 	Artist string `json:"artist"`
 	URL    string `json:"url,omitempty"`
+	// Tracks 是 iTunes Lookup（entity=song）按榜单地区反查到的专辑曲目；
+	// 排行榜接口本身只给专辑名，缺少曲名时下游 Qobuz/AM/流媒体匹配只能把
+	// 专辑名当曲名比较，几乎无法命中。
+	Tracks []appleMusicChartTrack `json:"-"`
+}
+
+// appleMusicChartTrack 是榜单专辑内的一首可独立检索/下载的曲目。
+type appleMusicChartTrack struct {
+	ID         string
+	Name       string
+	Artist     string
+	Album      string
+	DurationMS int64
 }
 
 var appleMusicChartAlbumURLPattern = regexp.MustCompile(`(?i)/album/(?:[^/?#]+/)?(\d{1,20})(?:[/?#]|$)`)
@@ -518,6 +532,160 @@ func parseAppleMusicTopSongs(body []byte) ([]appleMusicChartSong, error) {
 		return nil, errors.New("Apple Music 排行榜没有可解析的歌曲")
 	}
 	return songs, nil
+}
+
+func appleMusicChartInt64(raw any) int64 {
+	text := appleMusicChartText(raw)
+	if text == "" {
+		return 0
+	}
+	value, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return value
+}
+
+// lookupAppleMusicChartAlbumTracks 按榜单地区用 iTunes Lookup 反查专辑曲目。
+// 与 Apple Music 账号当前 storefront 无关，避免账号在 tr/us 时拿不到日区专辑曲目。
+func lookupAppleMusicChartAlbumTracks(ctx context.Context, base, storefront string, ids []string) (map[string][]appleMusicChartTrack, error) {
+	if len(ids) == 0 {
+		return map[string][]appleMusicChartTrack{}, nil
+	}
+	endpoint := base + "/lookup?id=" + strings.Join(ids, ",") + "&country=" + url.QueryEscape(storefront) + "&entity=song&limit=200"
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", "MusicOps")
+	response, err := appleMusicITunesHTTPClient.Do(request)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", response.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, playlistResponseLimit+1))
+	if err != nil {
+		return nil, errors.New("响应不完整")
+	}
+	if len(body) > playlistResponseLimit {
+		return nil, errors.New("响应超过 8MB 上限")
+	}
+	var payload struct {
+		Results []map[string]any `json:"results"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&payload); err != nil {
+		return nil, errors.New("响应不是有效 JSON")
+	}
+	requested := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		requested[id] = true
+	}
+	tracks := make(map[string][]appleMusicChartTrack, len(ids))
+	seen := map[string]bool{}
+	for _, item := range payload.Results {
+		if item == nil {
+			continue
+		}
+		albumID := appleMusicChartText(item["collectionId"])
+		if albumID == "" || !requested[albumID] {
+			continue
+		}
+		name := appleMusicChartText(item["trackName"])
+		trackID := appleMusicChartText(item["trackId"])
+		if name == "" || (trackID == "" && !strings.EqualFold(appleMusicChartText(item["wrapperType"]), "track")) {
+			// entity=song 还会返回 collection 条目，跳过非曲目行。
+			continue
+		}
+		if trackID == "" {
+			trackID = textnorm.Fold(appleMusicChartText(item["artistName"])) + ":" + textnorm.Fold(name)
+		}
+		key := albumID + "\x00" + trackID
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		tracks[albumID] = append(tracks[albumID], appleMusicChartTrack{
+			ID:         trackID,
+			Name:       name,
+			Artist:     appleMusicChartText(item["artistName"]),
+			Album:      appleMusicChartText(item["collectionName"]),
+			DurationMS: appleMusicChartInt64(item["trackTimeMillis"]),
+		})
+	}
+	return tracks, nil
+}
+
+// attachAppleMusicChartAlbumTracks 为榜单专辑补齐曲目列表；反查失败时保留原条目，
+// 继续按专辑级任务入队，不中断整个榜单订阅。
+func attachAppleMusicChartAlbumTracks(ctx context.Context, storefront string, albums []appleMusicChartAlbum) []appleMusicChartAlbum {
+	ids := make([]string, 0, len(albums))
+	seen := map[string]bool{}
+	for _, album := range albums {
+		id := strings.TrimSpace(album.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return albums
+	}
+	base, err := appleMusicChartLookupBase()
+	if err != nil {
+		log.Printf("Apple Music 排行榜曲目反查不可用（%s）：%v", storefront, err)
+		return albums
+	}
+	// iTunes Lookup 的 entity=song 响应总数受 limit=200 上限约束；一次查多张
+	// 专辑时后面的专辑会被静默截断，因此逐专辑反查并限制并发。
+	const appleMusicChartTrackLookupWorkers = 4
+	rows := make([][]appleMusicChartTrack, len(ids))
+	errs := make([]error, len(ids))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, appleMusicChartTrackLookupWorkers)
+	for index, id := range ids {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(slot int, albumID string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			tracks, lookupErr := lookupAppleMusicChartAlbumTracks(ctx, base, storefront, []string{albumID})
+			if lookupErr != nil {
+				errs[slot] = lookupErr
+				return
+			}
+			rows[slot] = tracks[albumID]
+		}(index, id)
+	}
+	wg.Wait()
+	found := make(map[string][]appleMusicChartTrack, len(ids))
+	for index, id := range ids {
+		if errs[index] != nil && ctx.Err() == nil {
+			log.Printf("Apple Music 排行榜曲目反查失败（%s，专辑 %s）：%v", storefront, id, errs[index])
+			continue
+		}
+		if len(rows[index]) > 0 {
+			found[id] = rows[index]
+		}
+	}
+	out := make([]appleMusicChartAlbum, 0, len(albums))
+	for _, album := range albums {
+		album.Tracks = found[strings.TrimSpace(album.ID)]
+		out = append(out, album)
+	}
+	return out
 }
 
 func resolveAppleMusicChartBase(base, fallback, label string) (string, error) {
@@ -1049,6 +1217,7 @@ func (a *App) runAppleMusicChartsSubscription(playlistID string, manual bool) (m
 		}
 		return nil, err
 	}
+	albums = attachAppleMusicChartAlbumTracks(ctx, storefront, albums)
 	library, err := a.loadPlaylistLibrary()
 	if err != nil {
 		return nil, err
@@ -1056,6 +1225,9 @@ func (a *App) runAppleMusicChartsSubscription(playlistID string, manual bool) (m
 	seen := map[string]bool{}
 	for _, id := range row.Seen {
 		seen[id] = true
+	}
+	if row.RetryMissing == nil {
+		row.RetryMissing = map[string]string{}
 	}
 	now := a.now()
 	jobIDs := []string{}
@@ -1067,40 +1239,100 @@ func (a *App) runAppleMusicChartsSubscription(playlistID string, manual bool) (m
 			skipped++
 			continue
 		}
-		if seen[albumKey] {
-			skipped++
-			continue
-		}
 		if library.hasAlbum(album.Artist, album.Name) {
 			present++
+			delete(row.RetryMissing, albumKey)
 			continue
 		}
-		tracks := []playlistTrack{{
-			Artist:  album.Artist,
-			Title:   album.Name,
-			Album:   album.Name,
-			AlbumID: album.ID,
-		}}
+		if seen[albumKey] {
+			// 已排队过且仍未入库：冷却期（24 小时）内跳过；旧版本遗留的已见
+			// 专辑没有冷却时间，会在下次运行/手动检查时自动补排，避免失败后永远跳过。
+			if retryAt, parseErr := time.Parse(time.RFC3339, row.RetryMissing[albumKey]); parseErr == nil && now.Before(retryAt) {
+				skipped++
+				continue
+			}
+		}
 		if reusableCache == nil {
 			reusableCache = &subscriptionReusableCache{}
 		}
-		jobID, reusable, queueErr := a.queueSubscriptionAlbumGroup(
-			appleMusicChartsJobNamespace, "apple-album:"+albumKey, album.Name, tracks, true, reusableCache,
-		)
-		if queueErr != nil {
-			sort.Strings(row.Seen)
-			row.LastResult = "排行榜排队未完成：" + queueErr.Error() + "；尚未下载"
-			_ = a.updateStoredSubscription(row)
-			return nil, queueErr
+		albumQueued := false
+		if len(album.Tracks) > 0 {
+			// 有曲目清单时按单曲任务入队：Qobuz/AM/流媒体链路都按曲名检索，
+			// 用专辑名当曲名会导致除同名主打曲外全部匹配失败。
+			for index, track := range album.Tracks {
+				title := strings.TrimSpace(track.Name)
+				if title == "" {
+					continue
+				}
+				artist := strings.TrimSpace(track.Artist)
+				if artist == "" {
+					artist = album.Artist
+				}
+				albumName := strings.TrimSpace(track.Album)
+				if albumName == "" {
+					albumName = album.Name
+				}
+				duration := ""
+				if track.DurationMS > 0 {
+					duration = strconv.FormatFloat(float64(track.DurationMS)/1000, 'f', 3, 64)
+				}
+				trackKey := strings.TrimSpace(track.ID)
+				if trackKey == "" {
+					trackKey = strconv.Itoa(index + 1)
+				}
+				members := []playlistTrack{{
+					Artist:   artist,
+					Title:    title,
+					Album:    albumName,
+					AlbumID:  album.ID,
+					Duration: duration,
+				}}
+				jobID, reusable, queueErr := a.queueSubscriptionAlbumGroup(
+					appleMusicChartsJobNamespace, "apple-track:"+albumKey+":"+trackKey, albumName, members, false, reusableCache,
+				)
+				if queueErr != nil {
+					sort.Strings(row.Seen)
+					row.LastResult = "排行榜排队未完成：" + queueErr.Error() + "；尚未下载"
+					_ = a.updateStoredSubscription(row)
+					return nil, queueErr
+				}
+				if reusable {
+					continue
+				}
+				jobIDs = append(jobIDs, jobID)
+				albumQueued = true
+			}
+		} else {
+			tracks := []playlistTrack{{
+				Artist:  album.Artist,
+				Title:   album.Name,
+				Album:   album.Name,
+				AlbumID: album.ID,
+			}}
+			jobID, reusable, queueErr := a.queueSubscriptionAlbumGroup(
+				appleMusicChartsJobNamespace, "apple-album:"+albumKey, album.Name, tracks, true, reusableCache,
+			)
+			if queueErr != nil {
+				sort.Strings(row.Seen)
+				row.LastResult = "排行榜排队未完成：" + queueErr.Error() + "；尚未下载"
+				_ = a.updateStoredSubscription(row)
+				return nil, queueErr
+			}
+			if !reusable {
+				jobIDs = append(jobIDs, jobID)
+				albumQueued = true
+			}
 		}
-		if reusable {
+		if !albumQueued {
 			skipped++
 			continue
 		}
-		jobIDs = append(jobIDs, jobID)
 		queued++
-		row.Seen = append(row.Seen, albumKey)
-		seen[albumKey] = true
+		row.RetryMissing[albumKey] = now.Add(24 * time.Hour).UTC().Format(time.RFC3339)
+		if !seen[albumKey] {
+			row.Seen = append(row.Seen, albumKey)
+			seen[albumKey] = true
+		}
 	}
 	sort.Strings(row.Seen)
 	row.ConsecutiveFailures = 0

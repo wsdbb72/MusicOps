@@ -28,6 +28,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/downloadpolicy"
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
 	"github.com/wsdbb72/MusicOps/native/core/internal/songversion"
+	"github.com/wsdbb72/MusicOps/native/core/internal/textnorm"
 )
 
 // go-music-dl is AGPL-3.0. This MIT program does not vendor its source or
@@ -548,29 +549,83 @@ func streamSearchQuery(plan SearchPlan) string {
 	return strings.TrimSpace(plan.ExpectedArtist + " " + plan.ExpectedTitle)
 }
 
+// streamingSearchQueries 返回流媒体引擎的检索词变体：优先保留原查询，再补充
+// NFKC 归一化（全角/半角假名、组合字符）以及干净艺人+曲名/纯曲名回退，提升
+// 日文排行曲目在内置 go-music-dl 与网易云等来源的命中率。
+func streamingSearchQueries(plan SearchPlan) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, 6)
+	add := func(raw string) {
+		q := strings.Join(strings.Fields(raw), " ")
+		if q == "" {
+			return
+		}
+		key := strings.ToLower(q)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, q)
+	}
+	primary := streamSearchQuery(plan)
+	add(primary)
+	add(textnorm.Normalize(primary))
+	artist := strings.TrimSpace(plan.ExpectedArtist)
+	title := strings.TrimSpace(neteasePlaylistTitle(plan))
+	if title == "" {
+		title = strings.TrimSpace(plan.ExpectedTitle)
+	}
+	if artist != "" && title != "" {
+		add(artist + " " + title)
+		add(textnorm.Normalize(artist + " " + title))
+	}
+	if title != "" {
+		add(title)
+		add(textnorm.Normalize(title))
+	}
+	return out
+}
+
 func (a *App) streamSearchCandidates(ctx context.Context, base, service string, plan SearchPlan, token string) ([]streamSong, string, error) {
-	query := streamSearchQuery(plan)
-	if query == "" {
+	queries := streamingSearchQueries(plan)
+	if len(queries) == 0 {
 		return nil, downloadpolicy.ClassNoResult, nil
 	}
 	endpoint, err := url.Parse(base + "/search")
 	if err != nil {
 		return nil, downloadpolicy.ClassNoResult, err
 	}
-	values := endpoint.Query()
-	values.Set("q", query)
-	values.Set("sources", service)
-	values.Set("type", "song")
-	endpoint.RawQuery = values.Encode()
-	body, class, err := a.engineGET(ctx, base, endpoint.String(), token)
-	if err != nil {
-		return nil, class, err
+	lastClass, lastErr := "", error(nil)
+	for _, query := range queries {
+		if err := ctx.Err(); err != nil {
+			return nil, downloadpolicy.ClassNetwork, err
+		}
+		values := endpoint.Query()
+		values.Set("q", query)
+		values.Set("sources", service)
+		values.Set("type", "song")
+		requestURL := *endpoint
+		requestURL.RawQuery = values.Encode()
+		body, class, err := a.engineGET(ctx, base, requestURL.String(), token)
+		if err != nil {
+			lastClass, lastErr = class, err
+			if class == downloadpolicy.ClassAuth || class == downloadpolicy.ClassRateLimited {
+				return nil, class, err
+			}
+			continue
+		}
+		cards := parseStreamEngineSongs(body)
+		if len(cards) == 0 {
+			continue
+		}
+		// 引擎对当前检索词已返回候选（即使身份校验全部拒绝），保持既有语义：
+		// 不再用其他变体重复请求，由调用方按 no_result/身份失败处理。
+		return rankStreamCandidates(plan, service, cards), "", nil
 	}
-	cards := parseStreamEngineSongs(body)
-	if len(cards) == 0 {
-		return nil, downloadpolicy.ClassNoResult, nil
+	if lastErr != nil {
+		return nil, lastClass, lastErr
 	}
-	return rankStreamCandidates(plan, service, cards), "", nil
+	return nil, downloadpolicy.ClassNoResult, nil
 }
 
 // parseStreamEngineSongs accepts both contracts used by engine bridges: JSON

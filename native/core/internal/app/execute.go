@@ -340,7 +340,6 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 	gamdlHit := false
 	qobuzPath := ""
 	qobuzNote := ""
-	var qobuzRank candidateQualityRank
 	var qobuzEv *workflow.EvidenceInput
 	if a.shouldTryQobuzPriority(*job, plan) {
 		if err := execution.Checkpoint(ctx, "search_qobuz", 0, "Qobuz 最高优先级检索"); err != nil {
@@ -365,16 +364,13 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 			if qPath != "" {
 				qobuzPath = qPath
 				qobuzNote = qNote
-				qobuzRank = stagedAudioQualityRank(qPath)
 			}
 			evidence = append(evidence, ev)
 		}
 	}
-	// 按序音质降级（Qobuz 24/192 -> AM 24/192 -> Qobuz 24/96 -> AM 24/96 -> Qobuz 16/44.1 -> AM 16/44.1）：
-	// 同音质下 Qobuz 优先；因此 Qobuz 已达到 24-bit/192kHz 封顶时立即短路，
-	// 若 Qobuz 未命中或音质低于 24-bit/192kHz，则继续探测 Apple Music 并在 AM 严格更高时择优采用。
-	qobuzCapped := qobuzPath != "" && qobuzRank.BitDepth >= 24 && qobuzRank.SampleRate >= 192000
-	if !qobuzCapped && a.shouldTryGamdlPriority(*job, plan) {
+	// 下载源严格优先级：Qobuz 命中（任意无损规格）后不再尝试 Apple Music，
+	// 只有 Qobuz 没有可用无损结果时才回退 Apple Music；两者都失败后再进入流媒体回退。
+	if qobuzPath == "" && a.shouldTryGamdlPriority(*job, plan) {
 		if err := execution.Checkpoint(ctx, "search_applemusic", 0, "Apple Music gamdl 优先检索"); err != nil {
 			if qobuzPath != "" {
 				a.discardSupersededStreamStaging(qobuzPath)
@@ -398,19 +394,9 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 			}
 			evidence = append(evidence, gEv)
 			if gPath != "" {
-				gRank := stagedAudioQualityRank(gPath)
-				if qobuzPath == "" || compareCandidateSoundQuality(gRank, qobuzRank) > 0 {
-					if qobuzPath != "" {
-						a.discardSupersededStreamStaging(qobuzPath)
-						qobuzPath = ""
-					}
-					gamdlHit = true
-					plan.GamdlStagedPath = gPath
-					plan.GamdlNote = gNote
-				} else {
-					// 同音质或 Qobuz 更高：严格保持 Qobuz 优先，清理多余的 AM 暂存文件。
-					a.discardSupersededStreamStaging(gPath)
-				}
+				gamdlHit = true
+				plan.GamdlStagedPath = gPath
+				plan.GamdlNote = gNote
 			}
 		}
 	}
@@ -483,7 +469,7 @@ func (a *App) searchOnce(ctx context.Context, execution *scheduler.Execution, pa
 			ID: evidenceID(token.ID, token.Fence, "netease"), Kind: "api", Source: "netease", SubjectID: plan.RootJobID, Payload: []byte(plan.Identity.Payload),
 		})
 	} else if plan.StreamingEnabled && report.SelectedSite == "" && (len(plan.LibraryTracks) > 0 ||
-		plan.PlaylistTrack != "" && normalizeKey(plan.PlaylistTrack) == normalizeKey(plan.ExpectedTitle)) {
+		strings.TrimSpace(plan.PlaylistTrack) != "") {
 		report.ExplicitFallback = true
 	}
 	decision, err := searchdecision.Decide(report)

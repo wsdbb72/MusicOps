@@ -29,29 +29,32 @@ func equal(got, want []string) bool {
 
 func TestDefaultOrderPrefersLosslessSubscriptions(t *testing.T) {
 	bare, err := Plan(DefaultSources(), Track{})
-	if err != nil || !equal(names(bare), []string{"tidal", "applemusic", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist"}) {
+	if err != nil || !equal(names(bare), []string{"applemusic", "tidal", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist"}) {
 		t.Fatal(names(bare), err)
 	}
 	known, err := Plan(DefaultSources(), Track{SourceKnown: true})
-	if err != nil || !equal(names(known), []string{"tidal", "applemusic", "qqmusic", "netease", "migu", "qianqian", "joox"}) {
+	if err != nil || !equal(names(known), []string{"applemusic", "tidal", "qqmusic", "netease", "migu", "qianqian", "joox"}) {
 		t.Fatal(names(known), err)
 	}
 	info, err := Plan(DefaultSources(), Track{InfoKnown: true, PlaylistPlatform: "qqmusic"})
-	if err != nil || !equal(names(info), []string{"tidal", "applemusic", "qqmusic", "netease", "migu", "qianqian", "joox"}) {
+	if err != nil || !equal(names(info), []string{"applemusic", "tidal", "qqmusic", "netease", "migu", "qianqian", "joox"}) {
 		t.Fatal(names(info), err)
 	}
 	labeled, err := Plan(DefaultSources(), Track{PlaylistPlatform: "qqmusic"})
-	if err != nil || !equal(names(labeled), []string{"tidal", "applemusic", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist:qqmusic"}) {
+	if err != nil || !equal(names(labeled), []string{"applemusic", "tidal", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist:qqmusic"}) {
 		t.Fatal(names(labeled), err)
 	}
-	if !equal(CanonicalOrder(), []string{"tidal", "qobuz", "applemusic", "deezer", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist"}) {
+	if !equal(CanonicalOrder(), []string{"qobuz", "applemusic", "tidal", "deezer", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist"}) {
 		t.Fatal("canonical order", CanonicalOrder())
 	}
 	shuffled := DefaultSources()
-	shuffled[0], shuffled[5] = shuffled[5], shuffled[0]
-	shuffled[1].Enabled = true
+	for i := range shuffled {
+		if shuffled[i].Name == "qobuz" {
+			shuffled[i].Enabled = true
+		}
+	}
 	ordered, err := Plan(shuffled, Track{})
-	if err != nil || !equal(names(ordered), []string{"tidal", "qobuz", "applemusic", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist"}) {
+	if err != nil || !equal(names(ordered), []string{"qobuz", "applemusic", "tidal", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist"}) {
 		t.Fatal(names(ordered), err)
 	}
 	lossy := DefaultSources()
@@ -110,19 +113,19 @@ func TestFixtureObservationIsNotADownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	walk, err := Apply(plan, []Outcome{
-		{Source: "tidal", Class: ClassAuth},
 		{Source: "applemusic", Class: ClassNoResult},
+		{Source: "tidal", Class: ClassAuth},
 		{Source: "qqmusic", Class: ClassFixture, Synthetic: true},
 	}, 0)
 	if err != nil || !walk.FixtureObserved || walk.Downloaded || walk.Imported || walk.ProductionVerified || walk.FailureClass != "" || len(walk.Next) != 0 {
 		t.Fatal(walk, err)
 	}
-	if !equal(walk.Attempts, []string{"tidal:auth", "applemusic:no_result", "qqmusic:fixture_observed"}) {
+	if !equal(walk.Attempts, []string{"applemusic:no_result", "tidal:auth", "qqmusic:fixture_observed"}) {
 		t.Fatal(walk.Attempts)
 	}
 	failed, err := Apply(plan, []Outcome{
-		{Source: "tidal", Class: ClassNetwork},
 		{Source: "applemusic", Class: ClassDownload},
+		{Source: "tidal", Class: ClassNetwork},
 		{Source: "qqmusic", Class: ClassAuthorization},
 		{Source: "netease", Class: ClassImport},
 	}, 0)
@@ -174,7 +177,7 @@ func TestValidateOrderAndPlanOrdered(t *testing.T) {
 	}
 	// Only enabled sources produce steps (qobuz and deezer are off by
 	// default), but the enabled steps follow the given order.
-	if !equal(names(steps), []string{"playlist", "joox", "qianqian", "migu", "netease", "qqmusic", "applemusic", "tidal"}) {
+	if !equal(names(steps), []string{"playlist", "joox", "qianqian", "migu", "netease", "qqmusic", "tidal", "applemusic"}) {
 		t.Fatal(names(steps), reversed)
 	}
 	// Plan with the canonical order is unchanged from before: only the
@@ -183,7 +186,7 @@ func TestValidateOrderAndPlanOrdered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !equal(names(steps), []string{"tidal", "applemusic", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist"}) {
+	if !equal(names(steps), []string{"applemusic", "tidal", "qqmusic", "netease", "migu", "qianqian", "joox", "playlist"}) {
 		t.Fatal(names(steps), canonical)
 	}
 	short := canonical[:len(canonical)-1]

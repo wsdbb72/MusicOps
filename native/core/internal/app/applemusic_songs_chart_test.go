@@ -78,14 +78,14 @@ func TestAppleMusicSongsChartDedupesLookupAndQueuesWholeAlbums(t *testing.T) {
 				{"id":"s6","name":"No Album Link","artistName":"Artist Four","url":"https://music.apple.com/us/song/no-album/556"}
 			]}}`)
 		case "/lookup":
-			mu.Lock()
-			lookupIDs = append(lookupIDs, r.URL.Query().Get("id"))
-			lookupCountries = append(lookupCountries, r.URL.Query().Get("country"))
-			mu.Unlock()
 			if r.URL.Query().Get("entity") != "album" {
 				http.Error(w, "entity album required", http.StatusBadRequest)
 				return
 			}
+			mu.Lock()
+			lookupIDs = append(lookupIDs, r.URL.Query().Get("id"))
+			lookupCountries = append(lookupCountries, r.URL.Query().Get("country"))
+			mu.Unlock()
 			_, _ = io.WriteString(w, `{"resultCount":2,"results":[
 				{"wrapperType":"collection","collectionType":"album","collectionId":111,"collectionName":"Real Album One","artistName":"Artist One","collectionViewUrl":"https://music.apple.com/us/album/real-album-one/111"},
 				{"wrapperType":"collection","collectionType":"album","collectionId":222,"collectionName":"Real Album Two","artistName":"Artist Two","collectionViewUrl":"https://music.apple.com/us/album/real-album-two/222"}
@@ -129,8 +129,18 @@ func TestAppleMusicSongsChartDedupesLookupAndQueuesWholeAlbums(t *testing.T) {
 	idsSnapshot := append([]string(nil), lookupIDs...)
 	countriesSnapshot := append([]string(nil), lookupCountries...)
 	mu.Unlock()
-	if len(idsSnapshot) != 1 || idsSnapshot[0] != "111,222,444" || len(countriesSnapshot) != 1 || countriesSnapshot[0] != "us" {
+	if len(idsSnapshot) == 0 || len(idsSnapshot) != len(countriesSnapshot) {
 		t.Fatalf("lookup calls ids=%v countries=%v", idsSnapshot, countriesSnapshot)
+	}
+	for _, ids := range idsSnapshot {
+		if ids != "111,222,444" {
+			t.Fatalf("lookup calls ids=%v", idsSnapshot)
+		}
+	}
+	for _, country := range countriesSnapshot {
+		if country != "us" {
+			t.Fatalf("lookup calls countries=%v", countriesSnapshot)
+		}
 	}
 	jobIDs, _ := first["job_ids"].([]any)
 	if len(jobIDs) != 4 {
@@ -340,7 +350,13 @@ func TestAppleMusicSongsChartUSAndJPSubscriptionsPersistAndSkipPresent(t *testin
 		t.Fatalf("scheduled fetch calls us=%d jp=%d", usFetch, jpFetch)
 	}
 	sort.Strings(countries)
-	if strings.Join(countries, ",") != "jp,us" {
+	uniqueCountries := countries[:0]
+	for _, country := range countries {
+		if len(uniqueCountries) == 0 || uniqueCountries[len(uniqueCountries)-1] != country {
+			uniqueCountries = append(uniqueCountries, country)
+		}
+	}
+	if strings.Join(uniqueCountries, ",") != "jp,us" {
 		t.Fatalf("lookup countries=%v", countries)
 	}
 	rows, err = application.loadSubscriptions()

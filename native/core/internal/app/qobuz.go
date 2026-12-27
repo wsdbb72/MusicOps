@@ -24,6 +24,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/flactags"
 	"github.com/wsdbb72/MusicOps/native/core/internal/qobuz"
 	"github.com/wsdbb72/MusicOps/native/core/internal/songversion"
+	"github.com/wsdbb72/MusicOps/native/core/internal/textnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
 )
 
@@ -106,14 +107,29 @@ func qobuzSearchQueries(plan SearchPlan) []string {
 	if primaryArtist != "" && cleanTitle != "" {
 		add(primaryArtist + " " + cleanTitle)
 	}
+	// 日文曲名/艺人常见全角英文、半角片假名、组合浊音等兼容字符；Qobuz
+	// 索引用 NFKC 归一后的写法命中率更高，保留原文后再追加归一化变体。
+	if normalizedArtist := textnorm.Normalize(primaryArtist); normalizedArtist != "" {
+		if normalizedTitle := textnorm.Normalize(cleanTitle); normalizedTitle != "" {
+			add(normalizedArtist + " " + normalizedTitle)
+		}
+	}
 	if primaryArtist != "" && trackTitle != "" && trackTitle != cleanTitle {
 		add(primaryArtist + " " + trackTitle)
 	}
 	if latinArtist != "" && !strings.EqualFold(latinArtist, primaryArtist) && cleanTitle != "" {
 		add(latinArtist + " " + cleanTitle)
 	}
+	if primaryArtist != "" && cleanTitle != "" {
+		if normalizedArtist := textnorm.Normalize(primaryArtist); normalizedArtist != "" {
+			if normalizedTitle := textnorm.Normalize(cleanTitle); normalizedTitle != "" {
+				add(normalizedTitle + " " + normalizedArtist)
+			}
+		}
+	}
 	if cleanTitle != "" {
 		add(cleanTitle)
+		add(textnorm.Normalize(cleanTitle))
 	}
 	if trackTitle != "" && trackTitle != cleanTitle {
 		add(trackTitle)

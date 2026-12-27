@@ -140,11 +140,11 @@ func TestHiresPriorityDeterministicTieBreakers(t *testing.T) {
 	if strings.Join(first, ",") != strings.Join(second, ",") {
 		t.Fatalf("tie-break order depends on input order: %v vs %v", first, second)
 	}
-	want := []string{"tidal:a", "qobuz:a", "qobuz:b", "applemusic:z"}
+	want := []string{"qobuz:a", "qobuz:b", "applemusic:z", "tidal:a"}
 	if strings.Join(first, ",") != strings.Join(want, ",") {
 		t.Fatalf("tie-break order = %v, want %v", first, want)
 	}
-	if streamSourcePriority("tidal") <= streamSourcePriority("qobuz") || streamSourcePriority("qobuz") <= streamSourcePriority("playlist") {
+	if streamSourcePriority("qobuz") <= streamSourcePriority("tidal") || streamSourcePriority("tidal") <= streamSourcePriority("playlist") {
 		t.Fatal("canonical source priority order is not normalized as expected")
 	}
 

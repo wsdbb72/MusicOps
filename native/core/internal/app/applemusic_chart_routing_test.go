@@ -13,6 +13,7 @@ import (
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/downloadpolicy"
 	"github.com/wsdbb72/MusicOps/native/core/internal/searchdecision"
+	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
 )
 
 func TestAppleMusicChartJPAlbumQueuesPerTrackAndRoutesQobuzAppleStreaming(t *testing.T) {
@@ -90,8 +91,11 @@ func TestAppleMusicChartJPAlbumQueuesPerTrackAndRoutesQobuzAppleStreaming(t *tes
 		if !plan.TrackOnly || !plan.Identity.IdentityConfirmed || !plan.Identity.TracklistVerified || plan.Identity.Source != appleMusicChartsPlatform {
 			t.Fatalf("chart track plan missing confirmed identity: %+v", plan)
 		}
-		if !strings.HasPrefix(plan.Identity.SubjectID, "applemusic:track:8001:") {
-			t.Fatalf("unexpected track subject: %q", plan.Identity.SubjectID)
+		if !strings.HasPrefix(plan.Identity.SubjectID, "applemusic:track:8001:") || !workflow.ValidID(plan.Identity.SubjectID) {
+			t.Fatalf("unexpected or invalid track subject: %q", plan.Identity.SubjectID)
+		}
+		if err := workflow.ValidateEvidenceInput(plan.evidence()); err != nil {
+			t.Fatalf("chart track identity evidence rejected by workflow: %v", err)
 		}
 		if !strings.Contains(plan.Query, plan.PlaylistTrack) {
 			t.Fatalf("query %q must search track title %q", plan.Query, plan.PlaylistTrack)

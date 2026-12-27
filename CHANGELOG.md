@@ -1,6 +1,6 @@
 MusicOps 1.1.31
 
-- **修复 Apple Music 美/日区排行榜入库过少与下载路由**：榜单条目不再仅以专辑名整专入队，改为按榜单地区用 iTunes Lookup 逐专辑反查曲目列表并按曲目入队（避免 entity=song 单次 200 条截断）；每条曲目生成已确认 `applemusic:track:<albumID>:<title>` 身份与“艺人 + 曲名”检索词，已见但未入库的专辑采用 24 小时冷却并兼容旧版本遗留行自动补排。
+- **修复 Apple Music 美/日区排行榜入库过少与下载路由**：榜单条目不再仅以专辑名整专入队，改为按榜单地区用 iTunes Lookup 逐专辑反查曲目列表并按曲目入队（避免 entity=song 单次 200 条截断）；每条曲目生成已确认且符合工作流 ASCII 校验的 `applemusic:track:<albumID>:<hash>` 身份与“艺人 + 曲名”检索词，已见但未入库的专辑采用 24 小时冷却并兼容旧版本遗留行自动补排。
 - **严格三级下载回退**：排行榜曲目统一走 `Qobuz 优先（任一规格命中即不再探测 AM）→ Apple Music gamdl → 流媒体（网易云/四站/内置引擎）`；修正 `ExplicitFallback` 仅接受 `PlaylistTrack == ExpectedTitle` 导致图表曲目无法回退流媒体的缺陷；默认来源规范顺序调整为 qobuz、applemusic、tidal。
 - **日文查词归一化加固**：Qobuz 与内置流媒体引擎搜索新增 NFKC 归一化（全角英文、半角片假名、组合字符）及“曲名 + 艺人 / 纯曲名”变体；引擎仅在首个检索词零结果时继续尝试后续变体。
 - **回归测试**：新增排行曲目逐专辑反查不截断、日文 NFKC 查词、Qobuz→AM→流媒体报道顺序与回退单测；`go vet ./...` 通过，定向 `go test -race` 通过。

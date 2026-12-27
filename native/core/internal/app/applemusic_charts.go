@@ -1288,7 +1288,7 @@ func (a *App) runAppleMusicChartsSubscription(playlistID string, manual bool) (m
 					Duration: duration,
 				}}
 				jobID, reusable, queueErr := a.queueSubscriptionAlbumGroup(
-					appleMusicChartsJobNamespace, "apple-track:"+albumKey+":"+trackKey, albumName, members, false, reusableCache,
+					appleMusicChartsJobNamespace, "apple-track-v2:"+albumKey+":"+trackKey, albumName, members, false, reusableCache,
 				)
 				if queueErr != nil {
 					sort.Strings(row.Seen)

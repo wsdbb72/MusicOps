@@ -1035,6 +1035,23 @@ func (a *App) resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey 
 	return jobID, false, true, nil
 }
 
+// appleMusicChartEvidenceSubjectID 生成符合 workflow.validID 的 ASCII 证据主体 ID。
+// 日文/中文曲名与艺人名不能直接拼入 SubjectID，否则 Complete 会以
+// invalid data request 拒绝并让任务停在 recovery_required。
+func appleMusicChartEvidenceSubjectID(kind, albumID, artist, album, title string) string {
+	albumID = strings.TrimSpace(albumID)
+	if kind == "album" && albumID != "" {
+		return "applemusic:album:" + albumID
+	}
+	foldTitle := textnorm.Fold(title)
+	if kind == "track" && albumID != "" && foldTitle != "" {
+		sum := sha256.Sum256([]byte(foldTitle))
+		return "applemusic:track:" + albumID + ":" + hex.EncodeToString(sum[:8])
+	}
+	sum := sha256.Sum256([]byte(textnorm.Fold(artist) + "\x00" + textnorm.Fold(album) + "\x00" + foldTitle))
+	return "applemusic:" + kind + ":" + hex.EncodeToString(sum[:8])
+}
+
 func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []playlistTrack, completeAlbum bool) error {
 	if !workflow.ValidID(jobID) {
 		return fmt.Errorf("订阅任务 ID 无效：%q", jobID)
@@ -1086,10 +1103,7 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 		if len(tracks) > 0 {
 			albumID = strings.TrimSpace(tracks[0].AlbumID)
 		}
-		subjectID := fmt.Sprintf("applemusic:album:%s:%s", textnorm.Fold(artist), textnorm.Fold(album))
-		if albumID != "" {
-			subjectID = "applemusic:album:" + albumID
-		}
+		subjectID := appleMusicChartEvidenceSubjectID("album", albumID, artist, album, "")
 		identityPayload, _ := json.Marshal(map[string]any{
 			"source": appleMusicChartsPlatform, "artist": artist, "album": album,
 			"apple_music_album_id": albumID,
@@ -1114,10 +1128,7 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 				"source": appleMusicChartsPlatform, "artist": artist, "album": album,
 				"title": title, "apple_music_album_id": albumID,
 			})
-			subjectID := "applemusic:track:" + textnorm.Fold(artist) + ":" + textnorm.Fold(album) + ":" + textnorm.Fold(title)
-			if albumID != "" {
-				subjectID = "applemusic:track:" + albumID + ":" + textnorm.Fold(title)
-			}
+			subjectID := appleMusicChartEvidenceSubjectID("track", albumID, artist, album, title)
 			plan.Identity = Identity{
 				ID: evidenceID(jobID, 0, "playlist-identity"), Kind: "api", Source: appleMusicChartsPlatform,
 				SubjectID: subjectID, TracklistVerified: true, IdentityConfirmed: true,

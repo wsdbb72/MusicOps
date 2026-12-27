@@ -569,7 +569,13 @@ func streamingSearchQueries(plan SearchPlan) []string {
 	}
 	primary := streamSearchQuery(plan)
 	add(primary)
-	add(textnorm.Normalize(primary))
+	normalizedPrimary := textnorm.Normalize(primary)
+	// 非日文且无需 NFKC 归一的查询保持单次检索，避免英文/中文歌单产生额外
+	// 引擎请求；日文假名或全角/半角兼容字符才追加归一化与裸曲名变体。
+	if normalizedPrimary == primary && !containsJapaneseKana(primary) {
+		return out
+	}
+	add(normalizedPrimary)
 	artist := strings.TrimSpace(plan.ExpectedArtist)
 	title := strings.TrimSpace(neteasePlaylistTitle(plan))
 	if title == "" {
@@ -584,6 +590,15 @@ func streamingSearchQueries(plan SearchPlan) []string {
 		add(textnorm.Normalize(title))
 	}
 	return out
+}
+
+func containsJapaneseKana(value string) bool {
+	for _, r := range value {
+		if unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) streamSearchCandidates(ctx context.Context, base, service string, plan SearchPlan, token string) ([]streamSong, string, error) {

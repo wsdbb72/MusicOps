@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -462,5 +463,39 @@ func TestAppleMusicChartDueRowRecoversAfterRestart(t *testing.T) {
 	second.runDueSubscriptions()
 	if calls.Load() != 1 {
 		t.Fatalf("second due scan fetched chart again: calls=%d", calls.Load())
+	}
+}
+
+func TestAppleMusicChartUsesNewDomainAndAllowsOfficialRedirect(t *testing.T) {
+	if appleMusicChartAlbumsDefaultBase != "https://rss.marketingtools.apple.com" {
+		t.Fatalf("albums default base=%q", appleMusicChartAlbumsDefaultBase)
+	}
+	if appleMusicChartSongsDefaultBase != "https://rss.marketingtools.apple.com" {
+		t.Fatalf("songs default base=%q", appleMusicChartSongsDefaultBase)
+	}
+	request, err := http.NewRequest(http.MethodGet, "https://rss.marketingtools.apple.com/api/v2/us/music/most-played/100/albums.json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin, err := url.Parse("https://rss.applemarketingtools.com/api/v2/us/music/most-played/100/albums.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	via := []*http.Request{{URL: origin}}
+	if err := appleMusicChartRedirectCheck(request, via); err != nil {
+		t.Fatalf("official redirect rejected: %v", err)
+	}
+	for _, target := range []string{
+		"http://rss.marketingtools.apple.com/api/v2/us/music/most-played/100/albums.json",
+		"https://evil.example.com/api/v2/us/music/most-played/100/albums.json",
+		"https://rss.applemarketingtools.com/api/v2/us/music/most-played/100/albums.json",
+	} {
+		next, err := http.NewRequest(http.MethodGet, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := appleMusicChartRedirectCheck(next, via); err == nil {
+			t.Fatalf("unexpected redirect allowed: %s", target)
+		}
 	}
 }

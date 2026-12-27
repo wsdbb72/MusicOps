@@ -1,3 +1,8 @@
+MusicOps 1.1.30
+
+- **修复 Apple Music 专辑榜旧域名 301 回归**：`applemusic_charts.go` 的 albums 榜单默认基址与兜底基址由 `https://rss.applemarketingtools.com` 统一改为 `https://rss.marketingtools.apple.com`（与 songs 榜一致），并允许榜单请求重定向到 `rss.marketingtools.apple.com`，其他跨域跳转仍拒绝。
+- **回归测试**：新增默认域名与重定向策略单测；`go test -race ./internal/app -run TestAppleMusicChart` 全绿。
+
 MusicOps 1.1.29
 
 - **彻底修复网易云大歌单 1,000 首截断回归**：`neteaseSongDetails` 改为 `POST /api/v3/song/detail`（`application/x-www-form-urlencoded` 表单体 `c=...`），不再把 200 首歌曲 ID 拼到 GET URL 触发网易云网关拒收；批次保持 200 首、并发 worker 调整为 3 降低风控概率；POST 返回 HTTP 400/404/405 或空响应时自动降级为每批 100 首的 `GET /api/v3/song/detail?c=...` 兜底并保持原始顺序。

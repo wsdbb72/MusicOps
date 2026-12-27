@@ -21,7 +21,7 @@ import (
 
 // Apple Music 每周/每月排行榜专辑自动订阅。
 //
-// 排行榜来自 Apple 公开的 RSS 榜单接口（rss.applemarketingtools.com），
+// 排行榜来自 Apple 公开的 RSS 榜单接口（rss.marketingtools.apple.com），
 // 不需要账号、Developer Token 或 Music User Token，也不请求音频。抓取到
 // 的专辑先与本地曲库和已排队状态去重，再交给现有订阅专辑排队路径
 // （queueSubscriptionAlbum），由现有下载流程完成识别、检索与入库。
@@ -46,7 +46,7 @@ const (
 	appleMusicSongsChartMinLimit     = 10
 	appleMusicSongsChartMaxLimit     = 100
 	appleMusicChartLookupBatchSize   = 50
-	appleMusicChartAlbumsDefaultBase = "https://rss.applemarketingtools.com"
+	appleMusicChartAlbumsDefaultBase = "https://rss.marketingtools.apple.com"
 	appleMusicChartSongsDefaultBase  = "https://rss.marketingtools.apple.com"
 	appleMusicChartLookupDefaultBase = "https://itunes.apple.com"
 	// appleMusicChartsJobNamespace 让不同地区/周期的排行榜订阅共享同一套
@@ -239,6 +239,21 @@ func appleMusicChartSubscriptionView(row playlistSubscription) map[string]any {
 	}
 }
 
+// appleMusicChartRedirectCheck 只允许榜单请求重定向到 Apple 官方新域名
+// rss.marketingtools.apple.com，其他跨域跳转一律拒绝。
+func appleMusicChartRedirectCheck(next *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("Apple Music 排行榜重定向次数超过上限")
+	}
+	if next == nil || next.URL == nil {
+		return errors.New("Apple Music 排行榜重定向地址无效")
+	}
+	if strings.ToLower(next.URL.Scheme) != "https" || strings.ToLower(next.URL.Hostname()) != "rss.marketingtools.apple.com" {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
 // fetchAppleMusicTopAlbums 读取 Apple 公开的 most-played 专辑榜，不需要任何凭据。
 func fetchAppleMusicTopAlbums(ctx context.Context, storefront string, limit int) ([]appleMusicChartAlbum, error) {
 	normalizedStorefront, err := normalizeAppleMusicChartStorefront(storefront)
@@ -248,7 +263,7 @@ func fetchAppleMusicTopAlbums(ctx context.Context, storefront string, limit int)
 	limit = clampAppleMusicChartLimit(limit)
 	base := strings.TrimRight(strings.TrimSpace(appleMusicChartBaseURL), "/")
 	if base == "" {
-		base = "https://rss.applemarketingtools.com"
+		base = "https://rss.marketingtools.apple.com"
 	}
 	parsedBase, err := url.Parse(base)
 	if err != nil || parsedBase.Host == "" {
@@ -272,7 +287,7 @@ func fetchAppleMusicTopAlbums(ctx context.Context, storefront string, limit int)
 	request.Header.Set("User-Agent", "MusicOps")
 	client := &http.Client{
 		Timeout:       20 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		CheckRedirect: appleMusicChartRedirectCheck,
 	}
 	response, err := client.Do(request)
 	if err != nil {

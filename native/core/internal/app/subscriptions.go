@@ -64,9 +64,15 @@ type playlistSubscription struct {
 	Platform        string            `json:"platform,omitempty"`
 	RemoteID        string            `json:"remote_id,omitempty"`
 	Storefront      string            `json:"storefront,omitempty"`
-	// ChartPeriod 仅用于 Apple Music 排行榜订阅（weekly / monthly）；与
-	// Platform=applemusic-charts 一起把排行榜行与普通歌单/歌手订阅区分开。
+	// ChartPeriod 仅用于 Apple Music 排行榜订阅（daily / weekly / monthly）；
+	// 与 Platform=applemusic-charts 一起把排行榜行与普通歌单/歌手订阅区分开。
 	ChartPeriod string `json:"chart_period,omitempty"`
+	// ChartKind 仅用于 Apple Music 排行榜订阅：albums（默认）或 songs。
+	ChartKind string `json:"chart_kind,omitempty"`
+	// ChartLimit 持久化排行榜订阅配置的拉取条数。
+	ChartLimit int `json:"chart_limit,omitempty"`
+	// AlbumCompletion 开启后，歌单订阅每次检测到需要入库的曲目时按所属整专入队。
+	AlbumCompletion bool `json:"album_completion,omitempty"`
 	// Enabled 是排行榜订阅的显式启用标记；普通歌单订阅继续只使用 Paused。
 	// 两者在排行榜行上保持同步，兼容现有暂停/恢复接口。
 	Enabled             *bool  `json:"enabled,omitempty"`
@@ -162,6 +168,7 @@ func (a *App) saveSubscription(w http.ResponseWriter, r *http.Request) {
 		Artist          string `json:"artist"`
 		IntervalHours   int    `json:"interval_hours"`
 		IncludeExisting bool   `json:"include_existing"`
+		AlbumCompletion *bool  `json:"album_completion"`
 		Platform        string `json:"platform"`
 		RemoteID        string `json:"remote_id"`
 		Storefront      string `json:"storefront"`
@@ -231,9 +238,14 @@ func (a *App) saveSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 	now := a.now()
 	next := now.Add(time.Duration(body.IntervalHours) * time.Hour).UTC().Format(time.RFC3339)
+	albumCompletion := false
+	if body.AlbumCompletion != nil {
+		albumCompletion = *body.AlbumCompletion
+	}
 	row := playlistSubscription{
 		PlaylistID: body.PlaylistID, ArtistID: artistID, Name: name, IntervalHours: body.IntervalHours,
-		IncludeExisting: body.IncludeExisting, NextCheck: next, LastResult: "已订阅，尚未检查",
+		IncludeExisting: body.IncludeExisting, AlbumCompletion: albumCompletion,
+		NextCheck: next, LastResult: "已订阅，尚未检查",
 		Platform: body.Platform, RemoteID: body.RemoteID, Storefront: storefront,
 	}
 	if name == "" {
@@ -248,6 +260,9 @@ func (a *App) saveSubscription(w http.ResponseWriter, r *http.Request) {
 			row.Paused = rows[i].Paused
 			row.LastChecked = rows[i].LastChecked
 			row.LastResult = rows[i].LastResult
+			if body.AlbumCompletion == nil {
+				row.AlbumCompletion = rows[i].AlbumCompletion
+			}
 			if body.Platform == "" {
 				row.Platform = rows[i].Platform
 				row.RemoteID = rows[i].RemoteID
@@ -722,11 +737,13 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 	for _, groupKey := range order {
 		members := groups[groupKey]
 		album := groupLabels[groupKey]
-		completeAlbum := false
-		for _, member := range members {
-			if albumPending[keyForTrack(member)] {
-				completeAlbum = true
-				break
+		completeAlbum := row.AlbumCompletion
+		if !completeAlbum {
+			for _, member := range members {
+				if albumPending[keyForTrack(member)] {
+					completeAlbum = true
+					break
+				}
 			}
 		}
 		if reusableCache == nil {
@@ -1251,6 +1268,9 @@ func (a *App) updateStoredSubscription(row playlistSubscription) error {
 				merged.Storefront = latest.Storefront
 				merged.ArtistID = latest.ArtistID
 				merged.ChartPeriod = latest.ChartPeriod
+				merged.ChartKind = latest.ChartKind
+				merged.ChartLimit = latest.ChartLimit
+				merged.AlbumCompletion = latest.AlbumCompletion
 				merged.Enabled = latest.Enabled
 				rows[i] = merged
 				return rows, nil

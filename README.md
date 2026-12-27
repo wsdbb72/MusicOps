@@ -66,7 +66,7 @@ MusicOps 是一个纯 Go 单核心（零 Python 运行时依赖）的自托管�
 | 模块 | 能力说明 |
 | :--- | :--- |
 | **Qobuz 直连无损下载** | 纯 Go 实现，支持浏览器 `user_auth_token`（推荐）与账号密码配置；单曲入库与整专逐轨补全均享有最高优先级；音质升级自动读取本地 FLAC 真实位深，避免同规格重复替换。 |
-| **多平台歌单与歌手订阅** | 支持网易云、QQ 音乐、酷狗、酷我、汽水、咪咕、Apple Music、Spotify、YouTube 公开歌单及 `.m3u` / `.csv` / `.json` / `.xlsx` 导入；**所有已接入平台的公开歌单均支持周期自动订阅、刷新与增量入库**，同时支持网易云歌手订阅与无需 Apple 凭据的 Apple Music 美区/日区 Top Albums 每周/每月排行榜自动订阅。 |
+| **多平台歌单与歌手订阅** | 支持网易云、QQ 音乐、酷狗、酷我、汽水、咪咕、Apple Music、Spotify、YouTube 公开歌单及 `.m3u` / `.csv` / `.json` / `.xlsx` 导入；**所有已接入平台的公开歌单均支持周期自动订阅、刷新与增量入库**，同时支持网易云歌手订阅、网易云热歌榜等歌单订阅的 `album_completion` 整专自动入库，以及无需 Apple 凭据的 Apple Music 美区/日区 Top Albums 与 Top Songs 所属专辑榜（每日/每周/每月）自动订阅。 |
 | **AI 自动核对与安全队列** | 后台持续自动核对候选与历史证据，支持单条与跨页批量「AI 核对」；所有队列阶段通过 Pebble 原子条件批写推进，限流与短暂故障按 10/30/60 分钟有界退避重试，永不伪造成功。 |
 | **整库刮削与双语歌词** | MusicBrainz 识别发行身份 + Discogs 补充候选；补写原始日期、厂牌、目录号、条码、ISRC、演职员、MOOD、次级流派与 MBID，专辑/歌手简介经 AI 译为简体中文；抓取歌词并与原文逐行配对生成 AI 双语歌词（保留时间轴），所有写出歌词末尾统一追加 `- Presented by : MusicOps -` 署名（纯音乐/器乐/Instrumental 曲目固定为 `纯音乐,敬请欣赏` 与署名两行），补充/翻译后的专辑简介、歌手简介末尾统一追加 `- Presented by : MusicOps` 署名，同步写入音频 `LYRICS` 标签及同名 `.lrc` 侧车文件；后台扫描按目录签名与边车增量复用并在 Linux 上降低线程 I/O 优先级。 |
 | **可恢复标签批量写回** | 提供预览、批量执行、账本查询与撤销接口（`/v1/library/tag-writeback/*`），每条变更经旧编码乱码还原与原文引文/版本关键词校验，写入前落 `Before/After` 快照，支持启动中断恢复、外部修改冲突保护与扫描缓存同步失效。 |
@@ -115,7 +115,7 @@ docker run -d --name musicops -p 8080:8080 \
 4. **（桌面端按需）配置四站 PT 与 qBittorrent**：在站点页导入各站 Cookie 并测试登录；填写 qBittorrent 地址、分类与标签；需要令牌下载时在「下载默认」设置每批 FL 令牌预算。
 5. **配置 LrcApi / Discogs / Roon / 出站代理**：按需在设置页填入并测试连接；配置出站代理（如局域网 `192.168.x.x:7890`）后，所有外部请求自动走代理，本机回环地址始终直连。
 6. **Apple Music 高音质下载与登录**：按下方「Apple Music 与内置真实 wrapper-v2」配置 `gamdl`、Cookie 或内置 wrapper 登录；未配置时静默跳过，不影响其他来源。
-7. **（可选）排行榜与管理员告警**：Apple Music 美区/日区 Top Albums 每周/每月排行榜订阅无需 Apple 凭据；配置 Telegram Bot 后可接收 Cookie 失效与登录失效提醒。
+7. **（可选）排行榜与管理员告警**：Apple Music 美区/日区 Top Albums 与 Top Songs 所属专辑榜（每日/每周/每月）订阅无需 Apple 凭据；歌单订阅可开启 `album_completion` 整专入库；配置 Telegram Bot 后可接收 Cookie 失效与登录失效提醒。
 
 ### Apple Music 与内置真实 wrapper-v2
 
@@ -124,7 +124,7 @@ docker run -d --name musicops -p 8080:8080 \
 - **APK 合规与上传**：仓库与 Docker 镜像不包含专有 Apple Music APK 及 Apple 原生库，用户需自行提供对应版本：**Apple Music 3.6.0-beta build 1109 x86_64** 单 APK，或含 `base.apk` + `split_config.x86_64.apk` 的 APKM（由 `stage.go` 校验 manifest、Apple 原生库 SHA-256 与 ELF 架构）。上传方式：调用 `POST /api/applemusic/wrapper/apk`（multipart，上限 256 MiB），或通过配套 Telegram Bot 的 `/am_auth` 发送 APK 文件，也可直接放置到持久化路径 `/config/profile/state/native/applemusic-wrapper/apple-music.apk`。上传或放置后核心自动暂存私有 rootfs、安全关闭旧 stub 并**热切换**真实 wrapper-v2（无需重启容器），重启与升级后仍保存在 `/config` 配置卷中。缺 APK 时如实返回 `apk_ready=false`、`alac_ready=false` 并提示上传与 `/am_auth` 指引，绝不做模拟登录。
 - **真实登录与超时**：管理员 API `GET /api/applemusic/wrapper/status`、`POST /api/applemusic/wrapper/login/start`、`/select-phone`、`/verify`、`/cancel` 对接真实 `/session/login` 与 `/session/challenge` 二步 2FA（受信任设备弹窗或 6 位短信验证码）。登录/验证请求超时已放宽至 **120 秒**；登录会话默认 10 分钟过期，仅存于内存，不落盘密码、验证码，不写明文日志。暂存 rootfs 时会自动将非空 `/etc/resolv.conf` 与 `/etc/hosts`（`0644`）同步到 `rootfs/etc/`，并修复已暂存 rootfs 缺失的 DNS 配置，避免隔离 worker 解析失败。
 - **Cookie 刷新与告警**：`POST /api/applemusic/cookies/refresh` 接受 JSON 导出或 Netscape `cookies.txt` 原文，校验后写入 Vault 与 `0600` Cookie 文件并立即探测有效性、区服与订阅状态。Cookie 失效与 wrapper 登录失效分别发出 `streaming.applemusic.cookie_invalid`、`streaming.applemusic.wrapper_auth_invalid` 管理员事件（`GET /v1/events`，6 小时冷却；恢复发出 `cookie_recovered` / `wrapper_recovered`），供配套 Telegram Bot 向管理员提醒并提供一键刷新。
-- **排行榜订阅**：Apple Music 美区（`us`）/日区（`jp`）Top Albums 支持每周/每月自动订阅入库，无需任何 Apple 凭据。
+- **排行榜订阅**：Apple Music 美区（`us`）/日区（`jp`）Top Albums 与热门歌曲所属专辑榜（`chart_kind: songs`）支持每日/每周/每月自动订阅整专入库，无需任何 Apple 凭据；歌单订阅支持 `album_completion` 整专自动入库。
 
 ---
 

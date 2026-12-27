@@ -1,3 +1,9 @@
+MusicOps 1.1.28
+
+- **新增 Apple Music 热门歌曲所属专辑榜（Top Songs → 所属整专）**：`POST /v1/subscriptions/applemusic-charts` 新增 `chart_kind`（`albums` 默认 / `songs`）、`limit`（songs 默认 50、可配 10–100）并支持 `daily` 周期；songs 模式读取 `rss.marketingtools.apple.com` 热门歌曲榜，从条目 `url` 提取专辑 ID 去重后按每批 ≤50 个调用 iTunes Lookup 反查精确专辑名与艺人名，未命中或缺少链接时记录日志并回退歌曲自身信息；每张所属专辑以 `TrackOnly=false` + 已确认 `applemusic:album:<id>` 身份整专入队，已入库自动跳过；订阅 ID 保持 `applemusic-charts-{storefront}-{period}`（albums 完全兼容）并新增 `applemusic-charts-{storefront}-songs-{period}`。
+- **歌单订阅整专补全持久化**：订阅新增 `album_completion` 字段并在 `POST /v1/subscriptions` 支持设置，开启后每次周期刷新检测到新增曲目时自动按所属整专入队；网易云热歌榜（3778678）等歌单订阅可每日增量整专入库。
+- **回归测试**：新增 `applemusic_songs_chart_test.go` 覆盖美/日区 songs 订阅创建持久化、定时调度、已有专辑跳过、同专辑多歌去重、Lookup 50 条分批与精确专辑名、回退、整专身份，以及网易云热歌榜 `album_completion` 周期刷新整专入队；`go vet ./...` 通过，`go test -race ./internal/...` 除本机缺 ffmpeg 用例外全部通过，仓库 0 处旧品牌提及。
+
 MusicOps 1.1.27
 
 - **修复网易云扫码登录实机风控拒绝**：`qr/start` 与 `qr/poll` 改用标准 `weapi`（两轮 AES-128-CBC + RSA-1024）加密请求，携带 `Origin`/`Referer`/Chrome 131+ `User-Agent` 以及 `os=pc; appver=3.0.18.203152; channel=netease` 设备 Cookie；生产服务器实测 `weapi` 与 `eapi` 均可返回 `unikey` 和 `801 等待扫码`，最终采用 `weapi`。

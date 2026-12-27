@@ -158,20 +158,26 @@ func TestAppleMusicChartValidationAndSchedule(t *testing.T) {
 	if got, err := normalizeAppleMusicChartPeriod("monthly"); err != nil || got != "monthly" {
 		t.Fatalf("period=%q err=%v", got, err)
 	}
-	for _, invalid := range []string{"", "daily", "yearly"} {
+	if got, err := normalizeAppleMusicChartPeriod("Daily"); err != nil || got != "daily" {
+		t.Fatalf("period=%q err=%v", got, err)
+	}
+	for _, invalid := range []string{"", "yearly"} {
 		if _, err := normalizeAppleMusicChartPeriod(invalid); err == nil {
 			t.Fatalf("period %q should be rejected", invalid)
 		}
 	}
 
 	now := time.Date(2026, 12, 21, 10, 30, 0, 0, time.UTC)
+	if got := appleMusicChartNextCheck(now, appleMusicChartPeriodDaily); !got.Equal(time.Date(2026, 12, 22, 10, 30, 0, 0, time.UTC)) {
+		t.Fatalf("daily next=%s", got)
+	}
 	if got := appleMusicChartNextCheck(now, appleMusicChartPeriodWeekly); !got.Equal(time.Date(2026, 12, 28, 10, 30, 0, 0, time.UTC)) {
 		t.Fatalf("weekly next=%s", got)
 	}
 	if got := appleMusicChartNextCheck(now, appleMusicChartPeriodMonthly); !got.Equal(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)) {
 		t.Fatalf("monthly next=%s", got)
 	}
-	if appleMusicChartIntervalHours(appleMusicChartPeriodWeekly) != 168 || appleMusicChartIntervalHours(appleMusicChartPeriodMonthly) != 720 {
+	if appleMusicChartIntervalHours(appleMusicChartPeriodDaily) != 24 || appleMusicChartIntervalHours(appleMusicChartPeriodWeekly) != 168 || appleMusicChartIntervalHours(appleMusicChartPeriodMonthly) != 720 {
 		t.Fatal("interval hours mismatch")
 	}
 }
@@ -185,7 +191,7 @@ func TestAppleMusicChartSubscriptionSaveDedupesAndLists(t *testing.T) {
 		t.Fatalf("invalid storefront status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	if rec, _ := chartTestRequest(t, application.saveAppleMusicChartsSubscription, http.MethodPost, "/v1/subscriptions/applemusic-charts", map[string]any{
-		"storefront": "us", "period": "daily", "enabled": true,
+		"storefront": "us", "period": "yearly", "enabled": true,
 	}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid period status=%d body=%s", rec.Code, rec.Body.String())
 	}

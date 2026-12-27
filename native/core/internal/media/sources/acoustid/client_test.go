@@ -132,8 +132,9 @@ func TestLookupFingerprintGlobalInterval(t *testing.T) {
 		}
 	}
 	first, second := <-times, <-times
-	if interval := second.Sub(first); interval < 334*time.Millisecond {
-		t.Fatalf("两次出站间隔 %s，小于 334ms", interval)
+	// Windows 计时器可能提前约 1ms 触发，容差保留 4ms 仍可验证全局 334ms 节流生效。
+	if interval := second.Sub(first); interval < 330*time.Millisecond {
+		t.Fatalf("两次出站间隔 %s，小于 330ms（期望 334ms 节流）", interval)
 	}
 }
 

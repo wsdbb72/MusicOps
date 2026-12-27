@@ -1,3 +1,9 @@
+MusicOps 1.1.33
+
+- **AI 翻译前优先复用 LrcApi / 网易云现成中文译文**：对需要中文翻译的非中文歌曲，按顺序查询已配置 LrcApi 的候选双语歌词与网易云 `tlyric` 双语歌词，通过校验后直接合并到本地时间轴并保留结尾署名 `- Presented by : MusicOps -`，跳过 AI 翻译；纯音乐仍严格保持 `纯音乐,敬请欣赏` 与署名两行。
+- **严格版本校验防串版**：校验归一化歌名/歌手匹配、曲目时长容差（±3 秒）、Live / Remix / Acoustic / TV Size / Short Ver. / Instrumental / 翻唱等版本修饰词与专辑版本一致性，以及远端原词与本地歌词的时间轴和文本相似度；现成译文还需包含有效中文译文，任一校验失败即回退原 AI 模型翻译。
+- **回归测试**：新增 `lyrics_translation_source_test.go` 覆盖 LrcApi / 网易云命中跳过 AI、Live vs Studio、专辑 Live、Remix / TV Size / Acoustic / Instrumental、时长差过大、原词文本/时间轴不匹配、无译文/非中文译文回退 AI 以及纯音乐两行模板；`go vet ./...` 与定向 `go test -race ./internal/app -run 'TestPreTranslatedLyrics|TestTranslate|TestAITranslate|TestArtwork|TestInstrumental|TestFetchLRCLIB|TestFetchArtworkWithDuration'` 通过。
+
 MusicOps 1.1.32
 
 - **修复日文/中文曲名证据主体 ID 导致任务卡死**：Apple Music 排行榜曲目此前把 `textnorm.Fold` 后的日文/中文艺人与曲名直接拼入 `applemusic:track:<albumID>:<folded>` 证据 `SubjectID`，不满足工作流 ASCII 校验，`Complete` 以 invalid data request 拒绝后任务停在 recovery_required，日区两榜大量曲目永远无法入库；改为 `applemusic:track:<albumID>:<sha256 前 8 字节十六进制>`（专辑级为 `applemusic:album:<albumID>`，无专辑 ID 时按艺人/专辑/曲名摘要），榜单任务可在不泄露原文的情况下通过校验并继续下载。

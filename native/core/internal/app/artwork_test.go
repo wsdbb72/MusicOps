@@ -135,7 +135,8 @@ func TestArtworkUsesTheSavedServiceAndItsCredential(t *testing.T) {
 	if !strings.Contains(lyrics, "[00:01.00]hello") || !bytes.Equal(gotCover, cover) {
 		t.Fatalf("lyrics=%q cover=%d", lyrics, len(gotCover))
 	}
-	if len(*seen) != 2 {
+	// /lyrics 与 /cover 之外，翻译前的现成译文检查会按设置读取 /jsonapi 候选（这里 404 后回退 AI）。
+	if len(*seen) != 3 {
 		t.Fatalf("requests = %d", len(*seen))
 	}
 	for _, request := range *seen {

@@ -236,7 +236,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 - **原子发布与回滚**：媒体/音频发布按名称加锁、原子链接或临时文件提交并校验摘要；失败回滚保留旧版本并在必要时清理孤儿文件，避免索引与文件不一致。 路径组件在全部平台统一拒绝反斜杠与 ASCII 控制字符，兼容 Windows/SMB 导出；歌词服务鉴权按 `host:port` 绑定，修改地址或同主机换端口需重新填写鉴权值。
 - **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器与便携包、macOS Apple Silicon arm64 原生三件套（PKG/DMG/ZIP）、源码 ZIP 与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
 
-当前版本：**1.1.22** · 版本号采用三段式 `X.Y.Z`，修订号逢 100 进位（如 `1.0.99` → `1.1.0`），由 [packaging/bump_version.py](packaging/bump_version.py) 维护；详细变更记录见 [发布说明](docs/发布说明.md)。
+当前版本：**1.1.33** · 版本号采用三段式 `X.Y.Z`，修订号逢 100 进位（如 `1.0.99` → `1.1.0`），由 [packaging/bump_version.py](packaging/bump_version.py) 维护；详细变更记录见 [发布说明](docs/发布说明.md)。
 
 
 ## 配套 Telegram Bot 联动
@@ -245,6 +245,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 
 ## 更新日志
 
+- 1.1.33：AI 翻译前优先复用 LrcApi / 网易云 `tlyric` 现成中文译文并执行严格版本校验（歌名/歌手归一化、时长容差、Live/Remix/Acoustic/TV Size/Short Ver./Instrumental/翻唱等版本修饰词、原词时间轴与文本相似度），校验通过直接合并时间轴并保留署名，否则回退 AI；纯音乐保持两行模板。
 - 1.1.16：纯音乐/器乐/Instrumental 曲目歌词固定为 `纯音乐,敬请欣赏` 与 `- Presented by : MusicOps -` 两行并统一迁移旧占位；修复 `/am_auth` 在 wrapper 已登录时直接报错中断：优先通过 wrapper-v2 `/session/credentials` 导出 `media-user-token` Cookie 原子刷新 Vault 与 `0600` Cookie 文件，导出失败时自动关闭旧会话并用 Vault 加密凭据重新发起 2FA，一次 6 位验证码同时刷新 wrapper/ALAC 与 Cookie；署名升级为 `- Presented by : MusicOps -` / `- Presented by : MusicOps`，幂等替换 `Present by` 等旧变体并避免重复叠加。
 - 1.1.15：统一歌词末尾署名为 `- Presented by : MusicOps -`、专辑/歌手简介末尾署名为 `- Presented by : MusicOps`，幂等并自动替换旧署名（保留时间戳、空行与正文）；有损源（`*-lossy`）转封装 FLAC 固定 16-bit 并保留原采样率，严禁升位深/升采样成 24-bit 假 Hi-Res，也不作为无损/Hi-Res 升级目标。
 - 1.1.14：新增个人只读统计 API Token（服务端仅存 SHA-256 摘要，支持签发/轮换/吊销）与 `/v1/open/listening/me`、`/me/days`、`/me/history`（时区/366 天区间/游标分页/安全封面/限流/标准错误码）；Apple Music `/am_auth` 一次 6 位验证码复用同一套加密凭据刷新 wrapper-v2 登录态与 Cookie 态，状态 API 统一返回 `wrapper_logged_in`、`alac_ready`、`cookie_valid`、`saved_credentials_configured`；保留 wrapper-v2 网络错误脱敏与 Android NDK unwind shim 修复。

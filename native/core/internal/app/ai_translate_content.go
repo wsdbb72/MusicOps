@@ -118,10 +118,13 @@ func lyricsAlreadyBilingual(text string) bool {
 // It is best-effort: when AI is disabled/unavailable the original lyrics are
 // returned unchanged so a scrape never fails because of translation.
 func (a *App) translateLyricsForScrape(ctx context.Context, lyrics, artist, album, title string) string {
+	return a.translateLyricsForScrapeWithDuration(ctx, lyrics, artist, album, title, 0)
+}
+
+// translateLyricsWithAIForScrape 是回退到 AI 模型的翻译路径；输入端已完成
+// LrcApi / 网易云现成双语歌词与严格版本校验。
+func (a *App) translateLyricsWithAIForScrape(ctx context.Context, lyrics, artist, album, title string) string {
 	lyrics = strings.TrimSpace(lyrics)
-	if lyrics == "" || !lyricsNeedsChineseTranslation(lyrics) || lyricsAlreadyBilingual(lyrics) {
-		return lyrics
-	}
 	normalized := strings.ReplaceAll(lyrics, "\r\n", "\n")
 	rawLines := strings.Split(normalized, "\n")
 	type candidate struct {

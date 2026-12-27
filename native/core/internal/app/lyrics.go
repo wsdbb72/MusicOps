@@ -462,6 +462,9 @@ type lyricCandidate struct {
 	LRC     string `json:"lrc"`
 	Album   string `json:"album"`
 	Version string `json:"version"`
+	// 部分 LrcApi 兼容服务会附带曲目时长（秒或毫秒），用于翻译前的严格版本校验。
+	Duration   float64 `json:"duration"`
+	DurationMS int64   `json:"duration_ms"`
 }
 
 // lyricText is the one accessor callers use, so a missing "lyrics" field can

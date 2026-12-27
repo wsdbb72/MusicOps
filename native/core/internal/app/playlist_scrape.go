@@ -85,6 +85,10 @@ func (a *App) scrapePlaylistIncoming(ctx context.Context, incoming, name, artist
 			return "", "", nil, err
 		}
 		// Filenames are bounded later by publishComponent, but FLAC tags must keep the full catalogue title. Truncating here made a successfully downloaded long title fail every playlist presence check.
+		durationMS := int64(0)
+		if seconds, ok := flacDuration(tags.StreamInfo); ok {
+			durationMS = int64(seconds * 1000)
+		}
 		title := stripLeadingTrackNumberFromTitle(strings.TrimSpace(firstNonEmpty(tags.Title, fallbackTitle)))
 		lyrics := firstValue(tags.Raw["LYRICS"])
 		if lyrics != "" || lrc.IsInstrumentalTitle(title) {
@@ -148,7 +152,7 @@ func (a *App) scrapePlaylistIncoming(ctx context.Context, incoming, name, artist
 			syncArtistTagAliases(updates, artistValues, resolvedAlbumArtist)
 			if lyrics == "" || len(cover) == 0 {
 				request, cancel := context.WithTimeout(ctx, 20*time.Second)
-				fetchedLyrics, fetchedCover, fetchErr := a.fetchArtworkContext(request, "", "", artist, album, title)
+				fetchedLyrics, fetchedCover, fetchErr := a.fetchArtworkContextWithDuration(request, "", "", artist, album, title, durationMS)
 				cancel()
 				if ctx.Err() != nil {
 					return "", "", nil, ctx.Err()
@@ -176,7 +180,7 @@ func (a *App) scrapePlaylistIncoming(ctx context.Context, incoming, name, artist
 				}
 			}
 			if lyrics != "" && lyrics != lrc.InstrumentalLyricsText {
-				if translated := a.translateLyricsForScrape(ctx, lyrics, artist, album, title); translated != lyrics {
+				if translated := a.translateLyricsForScrapeWithDuration(ctx, lyrics, artist, album, title, durationMS); translated != lyrics {
 					lyrics = lrc.NormalizeLyricsForTrack(translated, title)
 					updates["LYRICS"] = []string{lyrics}
 				}

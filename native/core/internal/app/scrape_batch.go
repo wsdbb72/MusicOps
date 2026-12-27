@@ -125,6 +125,7 @@ func collectScrapeFailureSummary(files []scrapeFileResult, maxItems, reservedFat
 
 type scrapeArtworkLookup struct {
 	Path, Artist, Album, Title string
+	DurationMS                 int64
 }
 
 type scrapeArtworkData struct {
@@ -160,7 +161,7 @@ func (a *App) fetchScrapeArtworkBatch(ctx context.Context, requests []scrapeArtw
 			defer restore()
 			for request := range jobs {
 				requestCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-				lyrics, cover, err := a.fetchArtworkContext(requestCtx, "", "", request.Artist, request.Album, request.Title)
+				lyrics, cover, err := a.fetchArtworkContextWithDuration(requestCtx, "", "", request.Artist, request.Album, request.Title, request.DurationMS)
 				cancel()
 				results <- struct {
 					path string
@@ -447,7 +448,7 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 		if body.WithArtwork && !body.DryRun {
 			requests := make([]scrapeArtworkLookup, 0, len(group.entries))
 			for _, entry := range group.entries {
-				requests = append(requests, scrapeArtworkLookup{Path: entry.apiPath, Artist: entry.artist, Album: entry.album, Title: entry.title})
+				requests = append(requests, scrapeArtworkLookup{Path: entry.apiPath, Artist: entry.artist, Album: entry.album, Title: entry.title, DurationMS: int64(entry.duration * 1000)})
 			}
 			artworkByPath = a.fetchScrapeArtworkBatch(r.Context(), requests)
 		}

@@ -590,7 +590,7 @@ func (a *App) scrapeGenericFiles(ctx context.Context, paths []string, client *mu
 		if withArtwork && !dryRun {
 			requests := make([]scrapeArtworkLookup, 0, len(group.files))
 			for _, info := range group.files {
-				requests = append(requests, scrapeArtworkLookup{Path: info.Path, Artist: info.Artist, Album: info.Album, Title: info.Title})
+				requests = append(requests, scrapeArtworkLookup{Path: info.Path, Artist: info.Artist, Album: info.Album, Title: info.Title, DurationMS: int64(info.Duration * 1000)})
 			}
 			artworkByPath = a.fetchScrapeArtworkBatch(ctx, requests)
 		}

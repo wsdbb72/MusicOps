@@ -2611,8 +2611,14 @@ func (a *App) writeAutomationArtworkMode(ctx context.Context, path string, overw
 			break
 		}
 	}
+	durationMS := int64(0)
+	if tags, readErr := readFLACTagsPrefix(path); readErr == nil && tags != nil {
+		if seconds, ok := flacDuration(tags.StreamInfo); ok {
+			durationMS = int64(seconds * 1000)
+		}
+	}
 	request, cancel := context.WithTimeout(ctx, 20*time.Second)
-	lyrics, cover, fetchErr := a.fetchArtworkContext(request, "", "", artist, album, title)
+	lyrics, cover, fetchErr := a.fetchArtworkContextWithDuration(request, "", "", artist, album, title, durationMS)
 	cancel()
 	if fetchErr != nil {
 		return false, fetchErr

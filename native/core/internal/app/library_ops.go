@@ -582,7 +582,7 @@ func (a *App) completeMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	updates, completion := planTagWrite(current, desired, body.Overwrite)
-	lyrics, cover, err := a.fetchArtworkContext(r.Context(), body.LyricsBaseURL, body.CoverBaseURL, artist, album, title)
+	lyrics, cover, err := a.fetchArtworkContextWithDuration(r.Context(), body.LyricsBaseURL, body.CoverBaseURL, artist, album, title, int64(duration*1000))
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "ARTWORK_UNAVAILABLE", "written": false, "note": "歌词或封面没有读到，文件没有改。"})
 		return
@@ -1576,6 +1576,12 @@ func (a *App) fetchArtwork(lyricsBase, coverBase, artist, album, title string) (
 // fetchArtworkContext is the same read with a caller-supplied deadline: the
 // batch path bounds each file so one slow service cannot hold the request.
 func (a *App) fetchArtworkContext(ctx context.Context, lyricsBase, coverBase, artist, album, title string) (string, []byte, error) {
+	return a.fetchArtworkContextWithDuration(ctx, lyricsBase, coverBase, artist, album, title, 0)
+}
+
+// fetchArtworkContextWithDuration 与 fetchArtworkContext 相同，但把本地曲目时长
+// 传入翻译前的版本校验（LrcApi / 网易云现成双语歌词优先，未通过则回退 AI）。
+func (a *App) fetchArtworkContextWithDuration(ctx context.Context, lyricsBase, coverBase, artist, album, title string, durationMS int64) (string, []byte, error) {
 	lyricsTarget, coverTarget, err := a.artworkTargets(lyricsBase, coverBase)
 	if err != nil {
 		return "", nil, err
@@ -1647,7 +1653,7 @@ func (a *App) fetchArtworkContext(ctx context.Context, lyricsBase, coverBase, ar
 	// 纯音乐/器乐固定写入两行；旧占位也在这里统一迁移，跳过无谓的 AI 翻译。
 	normalized := lrc.NormalizeLyricsForTrack(lyrics, title)
 	if normalized != lrc.InstrumentalLyricsText {
-		lyrics = a.translateLyricsForScrape(ctx, lyrics, artist, album, title)
+		lyrics = a.translateLyricsForScrapeWithDuration(ctx, lyrics, artist, album, title, durationMS)
 		normalized = lrc.NormalizeLyricsForTrack(lyrics, title)
 	}
 	// 统一署名：这条漏斗是所有歌词抓取的必经之路，后续 sidecar / 内嵌写盘

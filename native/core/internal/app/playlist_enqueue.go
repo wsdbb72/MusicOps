@@ -33,8 +33,8 @@ import (
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
-	mediatextnorm "github.com/wsdbb72/MusicOps/native/core/internal/media/textnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
+	mediatextnorm "github.com/wsdbb72/MusicOps/native/core/internal/media/textnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/musicbrainz"
 	"github.com/wsdbb72/MusicOps/native/core/internal/textnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"

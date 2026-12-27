@@ -16,7 +16,7 @@ type listeningRuntime struct {
 }
 
 var (
-	listeningMu      sync.Mutex
+	listeningMu       sync.Mutex
 	listeningInstance *listeningRuntime
 )
 

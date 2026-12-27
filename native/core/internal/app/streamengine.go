@@ -1044,9 +1044,9 @@ func mergeArtistWithTitleFeat(artist, title string) string {
 
 // streamArtistsMatchForCard 在严格双射之外，为 Qobuz/Apple Music 等正规版权目录
 // 兼容两类真实元数据差异：
-// 1. 合作歌手被写在请求侧或候选侧曲名中（如 Title="Song (feat. B)"、Artist="A" vs Artist="A / B"），
-//    双向对称提取参与艺人集合严格双射比对；
-// 2. 网易云漏标或多标次要合作者，仅当主歌手命中、无翻唱/DJ 修饰词、版本一致且具备有效时长证据（<=3s）时放行。
+//  1. 合作歌手被写在请求侧或候选侧曲名中（如 Title="Song (feat. B)"、Artist="A" vs Artist="A / B"），
+//     双向对称提取参与艺人集合严格双射比对；
+//  2. 网易云漏标或多标次要合作者，仅当主歌手命中、无翻唱/DJ 修饰词、版本一致且具备有效时长证据（<=3s）时放行。
 func streamArtistsMatchForCard(plan SearchPlan, song streamSong) bool {
 	expectedArtist := strings.TrimSpace(plan.ExpectedArtist)
 	actualArtist := strings.TrimSpace(song.Artist)

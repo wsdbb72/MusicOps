@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,11 +30,7 @@ func TestNeteaseTrackIDsPageThroughSongDetail(t *testing.T) {
 	})
 	mux.HandleFunc("/api/v3/song/detail", func(w http.ResponseWriter, r *http.Request) {
 		detailCalls.Add(1)
-		raw, err := url.QueryUnescape(r.URL.Query().Get("c"))
-		if err != nil {
-			http.Error(w, "query", http.StatusBadRequest)
-			return
-		}
+		raw := r.FormValue("c")
 		var rows []struct {
 			ID int `json:"id"`
 		}

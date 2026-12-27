@@ -146,7 +146,7 @@ func TestNeteaseSongDetailsConcurrentOrderAndPartialFailure(t *testing.T) {
 			var query []struct {
 				ID int `json:"id"`
 			}
-			if err := json.Unmarshal([]byte(r.URL.Query().Get("c")), &query); err != nil {
+			if err := json.Unmarshal([]byte(r.FormValue("c")), &query); err != nil {
 				http.Error(w, "bad c", http.StatusBadRequest)
 				return
 			}
@@ -199,7 +199,7 @@ func TestNeteaseSongDetailsConcurrentOrderAndPartialFailure(t *testing.T) {
 			var query []struct {
 				ID int `json:"id"`
 			}
-			if err := json.Unmarshal([]byte(r.URL.Query().Get("c")), &query); err != nil {
+			if err := json.Unmarshal([]byte(r.FormValue("c")), &query); err != nil {
 				http.Error(w, "bad c", http.StatusBadRequest)
 				return
 			}
@@ -671,5 +671,127 @@ func TestScrapeBatchIsolatesCorruptFileAndReservesFatalErrorSlots(t *testing.T) 
 	}
 	if !foundCorrupt {
 		t.Fatalf("corrupt file fatal error was drowned out by skipped items: %+v", summaryRaw)
+	}
+}
+
+func TestNeteaseSongDetailsPostFormPreservesOrderOver500(t *testing.T) {
+	const total = 550
+	ids := make([]int, total)
+	for i := range ids {
+		ids[i] = i + 1
+	}
+	var postCalls, getCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/song/detail" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method == http.MethodGet {
+			getCalls.Add(1)
+			http.Error(w, "GET should not be used", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.Method != http.MethodPost || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+			http.Error(w, "bad method/header", http.StatusBadRequest)
+			return
+		}
+		postCalls.Add(1)
+		var query []struct {
+			ID int `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(r.FormValue("c")), &query); err != nil || len(query) == 0 {
+			http.Error(w, "bad c", http.StatusBadRequest)
+			return
+		}
+		songs := make([]map[string]any, 0, len(query))
+		for _, item := range query {
+			songs = append(songs, map[string]any{
+				"id": item.ID, "name": fmt.Sprintf("Post-%d", item.ID),
+				"ar": []map[string]any{{"name": "Artist"}}, "al": map[string]any{"name": "Album"}, "dt": 180000,
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "songs": songs})
+	}))
+	defer server.Close()
+
+	application := newApp(t)
+	tracks, truncated, err := application.neteaseSongDetails(context.Background(), remotePlatforms["netease"], server.URL, ids, "", "")
+	if err != nil || truncated {
+		t.Fatalf("err=%v truncated=%v", err, truncated)
+	}
+	if len(tracks) != total {
+		t.Fatalf("got %d tracks, want %d", len(tracks), total)
+	}
+	if postCalls.Load() != 3 || getCalls.Load() != 0 {
+		t.Fatalf("post=%d get=%d, want 3/0 (200+200+150)", postCalls.Load(), getCalls.Load())
+	}
+	for i, track := range tracks {
+		if track.NeteaseSongID != int64(i+1) || track.Title != fmt.Sprintf("Post-%d", i+1) {
+			t.Fatalf("track[%d] = (%d, %q)", i, track.NeteaseSongID, track.Title)
+		}
+	}
+}
+
+func TestNeteaseSongDetailsPost405FallsBackToGetChunksOf100(t *testing.T) {
+	const total = 550
+	ids := make([]int, total)
+	for i := range ids {
+		ids[i] = i + 1
+	}
+	var postCalls, getCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/song/detail" {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.Method {
+		case http.MethodPost:
+			postCalls.Add(1)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		case http.MethodGet:
+			getCalls.Add(1)
+			if r.URL.RawQuery == "" || len(r.URL.RawQuery) > 4096 {
+				http.Error(w, "bad query", http.StatusRequestURITooLong)
+				return
+			}
+			var query []struct {
+				ID int `json:"id"`
+			}
+			if err := json.Unmarshal([]byte(r.FormValue("c")), &query); err != nil || len(query) == 0 || len(query) > 100 {
+				http.Error(w, "bad c", http.StatusBadRequest)
+				return
+			}
+			songs := make([]map[string]any, 0, len(query))
+			for _, item := range query {
+				songs = append(songs, map[string]any{
+					"id": item.ID, "name": fmt.Sprintf("Fallback-%d", item.ID),
+					"ar": []map[string]any{{"name": "Artist"}}, "al": map[string]any{"name": "Album"}, "dt": 180000,
+				})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "songs": songs})
+		default:
+			http.Error(w, "bad method", http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	application := newApp(t)
+	tracks, truncated, err := application.neteaseSongDetails(context.Background(), remotePlatforms["netease"], server.URL, ids, "", "")
+	if err != nil || truncated {
+		t.Fatalf("err=%v truncated=%v", err, truncated)
+	}
+	if len(tracks) != total {
+		t.Fatalf("got %d tracks, want %d", len(tracks), total)
+	}
+	if postCalls.Load() != 3 || getCalls.Load() != 6 {
+		t.Fatalf("post=%d get=%d, want 3/6 (100-chunk GET fallback)", postCalls.Load(), getCalls.Load())
+	}
+	for i, track := range tracks {
+		if track.NeteaseSongID != int64(i+1) || track.Title != fmt.Sprintf("Fallback-%d", i+1) {
+			t.Fatalf("track[%d] = (%d, %q)", i, track.NeteaseSongID, track.Title)
+		}
 	}
 }

@@ -1,3 +1,8 @@
+MusicOps 1.1.29
+
+- **彻底修复网易云大歌单 1,000 首截断回归**：`neteaseSongDetails` 改为 `POST /api/v3/song/detail`（`application/x-www-form-urlencoded` 表单体 `c=...`），不再把 200 首歌曲 ID 拼到 GET URL 触发网易云网关拒收；批次保持 200 首、并发 worker 调整为 3 降低风控概率；POST 返回 HTTP 400/404/405 或空响应时自动降级为每批 100 首的 `GET /api/v3/song/detail?c=...` 兜底并保持原始顺序。
+- **回归测试**：全部网易云详情测试桩统一改用 `r.FormValue("c")`，新增 POST 表单分批拉取 550 首保序不截断测试与 POST 405 自动回退 100 首 GET 兜底测试；`go vet ./...` 通过，`go test -race ./internal/...` 除本机缺 ffmpeg 用例外全部通过，仓库 0 处旧品牌提及。
+
 MusicOps 1.1.28
 
 - **新增 Apple Music 热门歌曲所属专辑榜（Top Songs → 所属整专）**：`POST /v1/subscriptions/applemusic-charts` 新增 `chart_kind`（`albums` 默认 / `songs`）、`limit`（songs 默认 50、可配 10–100）并支持 `daily` 周期；songs 模式读取 `rss.marketingtools.apple.com` 热门歌曲榜，从条目 `url` 提取专辑 ID 去重后按每批 ≤50 个调用 iTunes Lookup 反查精确专辑名与艺人名，未命中或缺少链接时记录日志并回退歌曲自身信息；每张所属专辑以 `TrackOnly=false` + 已确认 `applemusic:album:<id>` 身份整专入队，已入库自动跳过；订阅 ID 保持 `applemusic-charts-{storefront}-{period}`（albums 完全兼容）并新增 `applemusic-charts-{storefront}-songs-{period}`。

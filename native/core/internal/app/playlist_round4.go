@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"encoding/hex"
@@ -188,7 +189,7 @@ const (
 	playlistResponseLimit         = 8 << 20
 	playlistSongDetailBatch       = 200
 	playlistSongDetailMaxBatches  = 200
-	playlistSongDetailWorkers     = 4
+	playlistSongDetailWorkers     = 3
 	playlistSongDetailThrottle    = 15 * time.Millisecond
 	playlistSongDetailBackoffBase = 100 * time.Millisecond
 	playlistMaxPages              = 200
@@ -215,7 +216,7 @@ func (a *App) neteaseSongDetails(ctx context.Context, spec remotePlatform, origi
 	if len(ids) == 0 {
 		return nil, false, nil
 	}
-	// 每批 200 首、上限 200 批（覆盖 40,000 首），配合最多 4 并发 worker 与共享连接池加速大歌单拉取。
+	// 每批 200 首、上限 200 批（覆盖 40,000 首），配合最多 3 并发 worker 与共享连接池降低风控概率。
 	// 任一批失败仍保留所有已成功批次并标记 truncated=true，供订阅稍后补齐。
 	totalBatches := (len(ids) + playlistSongDetailBatch - 1) / playlistSongDetailBatch
 	capped := false
@@ -224,25 +225,40 @@ func (a *App) neteaseSongDetails(ctx context.Context, spec remotePlatform, origi
 		capped = true
 	}
 
-	fetchBatch := func(start, end int) ([]playlistTrack, error) {
+	detailForm := func(start, end int) (string, error) {
 		query := make([]map[string]int, 0, end-start)
 		for _, id := range ids[start:end] {
 			query = append(query, map[string]int{"id": id, "v": 0})
 		}
 		encoded, err := json.Marshal(query)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
-		endpoint := origin + "/api/v3/song/detail?c=" + url.QueryEscape(string(encoded))
+		return "c=" + url.QueryEscape(string(encoded)), nil
+	}
+
+	// fetchOnce 负责单次请求与 429/5xx 重试。POST 返回 400/404/405 或空响应时
+	// 返回 fallback=true，由调用方降级为每批 100 首的 GET 兜底。
+	fetchOnce := func(method, endpoint, formBody string) ([]playlistTrack, bool, error) {
 		var detailErr error
 		for attempt := 0; attempt < 3; attempt++ {
-			request, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+			var reader io.Reader
+			if method == http.MethodPost {
+				reader = strings.NewReader(formBody)
+			}
+			request, reqErr := http.NewRequestWithContext(ctx, method, endpoint, reader)
 			if reqErr != nil {
-				return nil, errors.New("网易云音乐地址无效")
+				return nil, false, errors.New("网易云音乐地址无效")
+			}
+			if method == http.MethodPost {
+				request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			}
 			body, _, err := a.playlistDoResponse(request, spec.Name, cookie, bearer)
 			if err != nil {
 				statusErr, ok := err.(*playlistHTTPStatusError)
+				if ok && method == http.MethodPost && (statusErr.status == http.StatusBadRequest || statusErr.status == http.StatusNotFound || statusErr.status == http.StatusMethodNotAllowed) {
+					return nil, true, nil
+				}
 				if !ok || (statusErr.status != http.StatusTooManyRequests && statusErr.status < 500) {
 					detailErr = err
 					break
@@ -256,9 +272,12 @@ func (a *App) neteaseSongDetails(ctx context.Context, spec remotePlatform, origi
 					delay *= 2
 				}
 				if err := playlistSleep(ctx, delay); err != nil {
-					return nil, err
+					return nil, false, err
 				}
 				continue
+			}
+			if method == http.MethodPost && len(bytes.TrimSpace(body)) == 0 {
+				return nil, true, nil
 			}
 			var decoded struct {
 				Code  *int  `json:"code"`
@@ -275,7 +294,7 @@ func (a *App) neteaseSongDetails(ctx context.Context, spec remotePlatform, origi
 						delay *= 2
 					}
 					if err := playlistSleep(ctx, delay); err != nil {
-						return nil, err
+						return nil, false, err
 					}
 					continue
 				}
@@ -286,9 +305,42 @@ func (a *App) neteaseSongDetails(ctx context.Context, spec remotePlatform, origi
 				}
 				break
 			}
-			return neteaseArtists(decoded.Songs), nil
+			return neteaseArtists(decoded.Songs), false, nil
 		}
-		return nil, detailErr
+		return nil, false, detailErr
+	}
+
+	fetchBatch := func(start, end int) ([]playlistTrack, error) {
+		form, err := detailForm(start, end)
+		if err != nil {
+			return nil, err
+		}
+		// 使用 POST 表单提交 c 参数，避免 200 首经 URL 编码后 GET 超过网关长度限制。
+		tracks, fallback, err := fetchOnce(http.MethodPost, origin+"/api/v3/song/detail", form)
+		if err != nil {
+			return nil, err
+		}
+		if !fallback {
+			return tracks, nil
+		}
+		// 降级兜底：每批 100 首的 GET 请求，保证路径长度可控且按原顺序合并。
+		var combined []playlistTrack
+		for chunkStart := start; chunkStart < end; chunkStart += 100 {
+			chunkEnd := chunkStart + 100
+			if chunkEnd > end {
+				chunkEnd = end
+			}
+			chunkForm, formErr := detailForm(chunkStart, chunkEnd)
+			if formErr != nil {
+				return combined, formErr
+			}
+			part, _, chunkErr := fetchOnce(http.MethodGet, origin+"/api/v3/song/detail?"+chunkForm, "")
+			combined = append(combined, part...)
+			if chunkErr != nil {
+				return combined, chunkErr
+			}
+		}
+		return combined, nil
 	}
 
 	if totalBatches == 1 {

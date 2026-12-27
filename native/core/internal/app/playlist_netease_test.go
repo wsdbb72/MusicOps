@@ -40,7 +40,7 @@ func TestNeteasePlaylistReadsEveryTrackID(t *testing.T) {
 		var query []struct {
 			ID int `json:"id"`
 		}
-		if err := json.Unmarshal([]byte(r.URL.Query().Get("c")), &query); err != nil {
+		if err := json.Unmarshal([]byte(r.FormValue("c")), &query); err != nil {
 			http.Error(w, "bad c", http.StatusBadRequest)
 			return
 		}

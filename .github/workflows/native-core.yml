@@ -17,8 +17,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'workflow_call' && format('native-core-call-{0}-{1}', github.run_id, github.run_attempt) || format('native-core-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
+  # 直接 push 与被 desktop-release 复用的 workflow_call 必须各自独立分组：
+  # 可复用工作流里的 github.event_name 仍是调用方事件，按它区分会导致
+  # 发布工作流取消 main 上正在运行的 native-core，反之亦然。
+  group: native-core-${{ github.run_id }}-${{ github.run_attempt }}
+  cancel-in-progress: false
 jobs:
   native:
     strategy:

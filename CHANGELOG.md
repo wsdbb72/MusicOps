@@ -1,3 +1,9 @@
+MusicOps 1.1.26
+
+- **修复 Native core CI 并发分组互相取消**：`native-core.yml` 原按 `github.event_name == 'workflow_call'` 区分可复用调用，但被调用工作流中的 `github.event_name` 仍是调用方事件（`workflow_dispatch`），导致 desktop-release 复用调用与 `main` 推送共享 `native-core-refs/heads/main` 分组并互相取消；现改用每次运行唯一的 `native-core-<run_id>-<run_attempt>` 分组并关闭取消，两个 CI 工作流恢复稳定通过。
+- **完整保留 1.1.25 全部功能**：网易云 `#/` SPA 歌单链接全形态解析；`neteaseSongDetails` 每批 200 首 × 最多 4 并发保序拉取与 3 分钟订阅超时；受鉴权保护的网易云扫码登录 `start/poll`（800/801/802/803，授权后落盘 Vault 与 `playlist-sources`）；共享连接池、`os=pc; appver=8.10.35`、`Set-Cookie` 轮换回写与 `neteaseCookieStatus` 二次复核；批量刮削单坏文件隔离与致命错误保底；侧车 `.lrc`/封面禁符号链接与大小上限；AI 翻译 502/503/504 瞬态短重试；仓库代码、文档与提交信息保持 0 处旧品牌提及。
+- **回归与验证**：`go vet ./...` 通过，`go test -race ./...` 除本机 macOS 缺少 ffmpeg 的用例外全部通过；发布工作流安装 ffmpeg 后全矩阵通过。
+
 MusicOps 1.1.25
 
 - **网易云 `#/` SPA 路由歌单链接全形态解析**：`playlistIDFromURL` 在主路径/查询未命中时解析 `#`/`!` 子路由，兼容 `#/playlist?id=...&creatorId=...`、`#/m/playlist`、`#/my/m/music/playlist`、`#/discover/toplist?id=...`、`/playlist/<id>`，并保持 QQ 音乐/酷狗/酷我/咪咕的 `#/` 回退与单曲链接拒绝。

@@ -1,3 +1,16 @@
+MusicOps 1.1.35
+
+- **实现第三方播放器个人订阅开放接口（Issue #36 / #37）**：
+  - **个人令牌 Scope 隔离（向后兼容）**：在 `listening` 令牌模型与管理端签发接口（`POST /v1/open/listening/tokens`）中支持可选 `scopes` 字段（`listening:read`、`track_requests:read`、`track_requests:write`）；旧版无 `scopes` 字段的只读统计令牌默认等价于 `["listening:read"]`，禁止调用 `/v1/open/track-requests*` 接口（返回 `403 FORBIDDEN_SCOPE`）。同一用户可共存独立的只读统计令牌与播放器订阅令牌，并支持按槽位（`?slot=track_requests`）或全量吊销。
+  - **新增 5 个第三方播放器开放接口**（严格走个人 Bearer 令牌 + `scope` 校验 + 每用户限流 `429 RATE_LIMITED` + `Retry-After`，绕过管理 BasicAuth）：
+    - `GET /v1/open/track-requests/me`：校验个人订阅令牌，返回脱敏用户信息、`scopes`、`max_batch_size`（50）、`poll_interval_seconds`（5）、`retention_days`（30）与归一化支持平台清单（`wy`/`netease`、`tx`/`qqmusic`、`kg`/`kugou`、`kw`/`kuwo`、`qs`/`qishui`、`am`/`applemusic`、`qobuz`）。
+    - `POST /v1/open/track-requests`：支持 `Idempotency-Key` 幂等防重（重放返回 `200` + `idempotent_replay: true`）、单曲/批量缺曲异步受理（`202 Accepted` + 随机 `receipt_token` + 严格互斥汇总 `accepted`/`already_in_library`/`in_progress`/`rejected`）、保留版本后缀防 Live/翻唱串版、本地曲库/归档查重、在途指纹去重（`reused: true`）以及部分无效项不阻塞整批。
+    - `GET /v1/open/track-requests/{request_id}`：实时映射底层工作流状态为标准态（`queued`/`processing`/`needs_review`/`imported`/`already_in_library`/`failed`/`rejected`），支持归属隔离（`403 FORBIDDEN_OWNER`）、`404 NOT_FOUND`、`410 EXPIRED` 与 `receipt_token` 凭证校验。
+    - `GET /v1/open/track-request-batches/{batch_id}`：支持 `limit`/`offset` 分页查询整批进度与 7 态严格互斥汇总。
+    - `POST /v1/open/track-requests/{request_id}/retry`：仅允许本人对 `failed` 且 `retryable: true` 的单项重新入队并返回新 `job_id`。
+  - **持久化与保留期**：批次与请求记录原子持久化至状态目录 `track-requests.json`（0600 权限，重启不丢失），保留 30 天，超期查询返回 `410 EXPIRED`。
+- **文档与测试**：更新 `native/core/docs/open-api.md` 与 `GET /v1/openapi.json` / `GET /v1/open/info`；新增 `internal/listening/scopes_test.go` 与 `internal/app/track_requests_test.go`，`go vet ./...` 与 `go test -race` 全绿。
+
 MusicOps 1.1.34
 
 - **修复 Issue #34 全部 8 项缺陷**：

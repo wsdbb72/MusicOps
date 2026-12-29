@@ -181,6 +181,8 @@ type App struct {
 	reconcileMu   sync.Mutex
 	listeningMu   sync.Mutex
 	listeningSvc  *listening.Service
+	trackReqMu    sync.Mutex
+	trackReqStore *trackRequestStore
 	lastTokenRead map[string]time.Time
 	// solver is the managed FlareSolverr process. launchSolver builds the
 	// child command; tests replace it so the supervisor can run without a

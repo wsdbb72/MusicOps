@@ -123,8 +123,13 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/open/listening/me/history", personal.History)
 	mux.HandleFunc("POST /v1/open/listening/tokens", personal.IssueToken)
 	mux.HandleFunc("DELETE /v1/open/listening/tokens/{user_id}", func(w http.ResponseWriter, r *http.Request) {
-		personal.RevokeToken(w, r.PathValue("user_id"))
+		personal.RevokeTokenWithSlot(w, r.PathValue("user_id"), r.URL.Query().Get("slot"))
 	})
+	mux.HandleFunc("GET /v1/open/track-requests/me", a.openTrackRequestsMe)
+	mux.HandleFunc("POST /v1/open/track-requests", a.openCreateTrackRequests)
+	mux.HandleFunc("GET /v1/open/track-requests/{request_id}", a.openGetTrackRequest)
+	mux.HandleFunc("GET /v1/open/track-request-batches/{batch_id}", a.openGetTrackRequestBatch)
+	mux.HandleFunc("POST /v1/open/track-requests/{request_id}/retry", a.openRetryTrackRequest)
 	mux.HandleFunc("GET /{$}", a.home)
 	mux.HandleFunc("GET /app.css", cssAsset.serve)
 	mux.HandleFunc("GET /app.js", jsAsset.serve)
@@ -331,6 +336,18 @@ func (a *App) Handler() http.Handler {
 					return
 				}
 				mux.ServeHTTP(w, listening.WithProfile(r, profile))
+				return
+			}
+			// Personal open track-request endpoints strictly require a valid
+			// personal Bearer token and must not fall through to BasicAuth.
+			if r.URL.Path == "/v1/open/track-requests" ||
+				strings.HasPrefix(r.URL.Path, "/v1/open/track-requests/") ||
+				strings.HasPrefix(r.URL.Path, "/v1/open/track-request-batches/") {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{
+					"ok":    false,
+					"code":  "AUTH_REQUIRED",
+					"error": "请通过 Telegram Bot 获取个人订阅令牌并在 Authorization: Bearer 中携带",
+				})
 				return
 			}
 			if !a.authorized(r) {

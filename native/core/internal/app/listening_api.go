@@ -60,10 +60,20 @@ func (a *App) listeningService() *listening.Service {
 
 func defaultNow() (t time.Time) { return time.Now() }
 
-// listeningBearerAuthorized authenticates a personal read-only token for the
-// /v1/open/listening/me* surface only. It never grants access to admin routes.
+// isPersonalOpenRoute reports whether path belongs to the personal bearer-token
+// open API surface (/v1/open/listening/me*, /v1/open/track-requests*,
+// /v1/open/track-request-batches*). These routes never grant admin access.
+func isPersonalOpenRoute(path string) bool {
+	return strings.HasPrefix(path, "/v1/open/listening/me") ||
+		path == "/v1/open/track-requests" ||
+		strings.HasPrefix(path, "/v1/open/track-requests/") ||
+		strings.HasPrefix(path, "/v1/open/track-request-batches/")
+}
+
+// listeningBearerAuthorized authenticates a personal bearer token for the
+// personal open API routes only. It never grants access to admin routes.
 func (a *App) listeningBearerAuthorized(r *http.Request) (listening.Profile, bool) {
-	if !strings.HasPrefix(r.URL.Path, "/v1/open/listening/me") {
+	if !isPersonalOpenRoute(r.URL.Path) {
 		return listening.Profile{}, false
 	}
 	value := strings.TrimSpace(r.Header.Get("Authorization"))

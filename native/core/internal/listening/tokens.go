@@ -22,7 +22,81 @@ import (
 const (
 	TokenPrefix  = "mops_"
 	TokenEntropy = 32
+
+	ScopeListeningRead     = "listening:read"
+	ScopeTrackRequestsRead = "track_requests:read"
+	ScopeTrackRequestsWrite = "track_requests:write"
 )
+
+// ValidScope reports whether scope is a supported personal-token scope.
+func ValidScope(scope string) bool {
+	switch strings.TrimSpace(scope) {
+	case ScopeListeningRead, ScopeTrackRequestsRead, ScopeTrackRequestsWrite:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeScopes validates, deduplicates and sorts personal-token scopes.
+// An empty list defaults to ["listening:read"] for strict backward compatibility.
+func NormalizeScopes(scopes []string) ([]string, error) {
+	if len(scopes) == 0 {
+		return []string{ScopeListeningRead}, nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(scopes))
+	for _, raw := range scopes {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if !ValidScope(s) {
+			return nil, errors.New("unsupported scope: " + s)
+		}
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return []string{ScopeListeningRead}, nil
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func effectiveScopes(scopes []string) []string {
+	if len(scopes) == 0 {
+		return []string{ScopeListeningRead}
+	}
+	norm, err := NormalizeScopes(scopes)
+	if err != nil {
+		return []string{ScopeListeningRead}
+	}
+	return norm
+}
+
+func tokenSlot(scopes []string) string {
+	eff := effectiveScopes(scopes)
+	hasListening := false
+	hasTrackReq := false
+	for _, s := range eff {
+		if s == ScopeListeningRead {
+			hasListening = true
+		} else if s == ScopeTrackRequestsRead || s == ScopeTrackRequestsWrite {
+			hasTrackReq = true
+		}
+	}
+	switch {
+	case hasListening && hasTrackReq:
+		return "all"
+	case hasTrackReq:
+		return "track_requests"
+	default:
+		return "listening"
+	}
+}
 
 // Profile is the public identity derived from a personal token.
 type Profile struct {
@@ -31,8 +105,35 @@ type Profile struct {
 	DisplayName  string   `json:"display_name"`
 	Timezone     string   `json:"timezone"`
 	Sources      []string `json:"sources"`
+	Scopes       []string `json:"scopes,omitempty"`
 	FirstDate    string   `json:"first_date"`
 	LastPlayedAt string   `json:"last_played_at"`
+}
+
+// EffectiveScopes returns the profile's normalized scopes, defaulting legacy
+// tokens without scopes to ["listening:read"].
+func (p Profile) EffectiveScopes() []string {
+	return effectiveScopes(p.Scopes)
+}
+
+// HasScope reports whether the profile carries the exact scope.
+func (p Profile) HasScope(scope string) bool {
+	for _, s := range p.EffectiveScopes() {
+		if s == scope {
+			return true
+		}
+	}
+	return false
+}
+
+// HasAnyScope reports whether the profile carries at least one of the scopes.
+func (p Profile) HasAnyScope(scopes ...string) bool {
+	for _, want := range scopes {
+		if p.HasScope(want) {
+			return true
+		}
+	}
+	return false
 }
 
 type tokenRecord struct {
@@ -41,6 +142,7 @@ type tokenRecord struct {
 	DisplayName  string    `json:"display_name"`
 	Timezone     string    `json:"timezone"`
 	Sources      []string  `json:"sources"`
+	Scopes       []string  `json:"scopes,omitempty"`
 	FirstDate    string    `json:"first_date"`
 	LastPlayedAt string    `json:"last_played_at"`
 	TokenHash    string    `json:"token_hash"`
@@ -101,7 +203,15 @@ func (s *TokenStore) load() (tokenFile, error) {
 }
 
 func (s *TokenStore) save(doc tokenFile) error {
-	sort.Slice(doc.Tokens, func(i, j int) bool { return doc.Tokens[i].UserID < doc.Tokens[j].UserID })
+	sort.Slice(doc.Tokens, func(i, j int) bool {
+		if doc.Tokens[i].UserID != doc.Tokens[j].UserID {
+			return doc.Tokens[i].UserID < doc.Tokens[j].UserID
+		}
+		if tokenSlot(doc.Tokens[i].Scopes) != tokenSlot(doc.Tokens[j].Scopes) {
+			return tokenSlot(doc.Tokens[i].Scopes) < tokenSlot(doc.Tokens[j].Scopes)
+		}
+		return doc.Tokens[i].TokenHash < doc.Tokens[j].TokenHash
+	})
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err
@@ -150,6 +260,11 @@ func (s *TokenStore) Issue(userID, username, displayName string, rotate bool, pr
 	if profile.Sources == nil {
 		profile.Sources = []string{}
 	}
+	scopes, err := NormalizeScopes(profile.Scopes)
+	if err != nil {
+		return "", err
+	}
+	slot := tokenSlot(scopes)
 	var entropy [TokenEntropy]byte
 	if _, err := rand.Read(entropy[:]); err != nil {
 		return "", err
@@ -168,6 +283,7 @@ func (s *TokenStore) Issue(userID, username, displayName string, rotate bool, pr
 		DisplayName:  strings.TrimSpace(displayName),
 		Timezone:     profile.Timezone,
 		Sources:      append([]string{}, profile.Sources...),
+		Scopes:       scopes,
 		FirstDate:    profile.FirstDate,
 		LastPlayedAt: profile.LastPlayedAt,
 		TokenHash:    HashToken(token),
@@ -176,7 +292,7 @@ func (s *TokenStore) Issue(userID, username, displayName string, rotate bool, pr
 	}
 	replaced := false
 	for i := range doc.Tokens {
-		if doc.Tokens[i].UserID == userID {
+		if doc.Tokens[i].UserID == userID && tokenSlot(doc.Tokens[i].Scopes) == slot {
 			if !rotate {
 				return "", errors.New("token already exists")
 			}
@@ -195,8 +311,14 @@ func (s *TokenStore) Issue(userID, username, displayName string, rotate bool, pr
 	return token, nil
 }
 
-// Revoke deletes the user's token, if any. It is idempotent.
+// Revoke deletes all tokens of the user, if any. It is idempotent.
 func (s *TokenStore) Revoke(userID string) (bool, error) {
+	return s.RevokeSlot(userID, "")
+}
+
+// RevokeSlot deletes tokens of the user matching slot ("listening",
+// "track_requests", "all"), or all tokens for the user when slot is empty.
+func (s *TokenStore) RevokeSlot(userID, slot string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	doc, err := s.load()
@@ -206,7 +328,7 @@ func (s *TokenStore) Revoke(userID string) (bool, error) {
 	kept := doc.Tokens[:0]
 	found := false
 	for _, rec := range doc.Tokens {
-		if rec.UserID == userID {
+		if rec.UserID == userID && (slot == "" || tokenSlot(rec.Scopes) == slot) {
 			found = true
 			continue
 		}
@@ -241,7 +363,7 @@ func (s *TokenStore) Authenticate(raw string) (Profile, string, bool) {
 		if rec.LastUsedAt.IsZero() || now.Sub(rec.LastUsedAt) >= time.Minute {
 			rec.LastUsedAt = now
 			for i := range doc.Tokens {
-				if doc.Tokens[i].UserID == rec.UserID {
+				if doc.Tokens[i].TokenHash == rec.TokenHash {
 					doc.Tokens[i] = rec
 				}
 			}
@@ -253,6 +375,7 @@ func (s *TokenStore) Authenticate(raw string) (Profile, string, bool) {
 			DisplayName:  rec.DisplayName,
 			Timezone:     rec.Timezone,
 			Sources:      append([]string{}, rec.Sources...),
+			Scopes:       effectiveScopes(rec.Scopes),
 			FirstDate:    rec.FirstDate,
 			LastPlayedAt: rec.LastPlayedAt,
 		}, rec.UserID, true

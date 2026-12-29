@@ -123,6 +123,10 @@ func (s *Service) guard(w http.ResponseWriter, r *http.Request, token string) (P
 			}
 		}
 	}
+	if !profile.HasScope(ScopeListeningRead) {
+		writeError(w, http.StatusForbidden, "FORBIDDEN_SCOPE", "scopes", "当前个人令牌缺少 listening:read 权限")
+		return Profile{}, false
+	}
 	return profile, true
 }
 
@@ -225,11 +229,12 @@ func (s *Service) IssueToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		UserID      string  `json:"user_id"`
-		Username    string  `json:"username"`
-		DisplayName string  `json:"display_name"`
-		Rotate      bool    `json:"rotate"`
-		Profile     Profile `json:"profile"`
+		UserID      string   `json:"user_id"`
+		Username    string   `json:"username"`
+		DisplayName string   `json:"display_name"`
+		Rotate      bool     `json:"rotate"`
+		Scopes      []string `json:"scopes"`
+		Profile     Profile  `json:"profile"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "", "请求体无效")
@@ -239,26 +244,43 @@ func (s *Service) IssueToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "user_id", "缺少 user_id")
 		return
 	}
+	rawScopes := body.Scopes
+	if len(rawScopes) == 0 {
+		rawScopes = body.Profile.Scopes
+	}
+	scopes, err := NormalizeScopes(rawScopes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "scopes", "包含不支持的权限范围")
+		return
+	}
+	body.Profile.Scopes = scopes
 	token, err := s.Tokens.Issue(body.UserID, body.Username, body.DisplayName, body.Rotate, body.Profile)
 	if err != nil {
-		writeError(w, http.StatusConflict, "TOKEN_ALREADY_EXISTS", "rotate", "该用户已有令牌，请设置 rotate=true 轮换")
+		writeError(w, http.StatusConflict, "TOKEN_ALREADY_EXISTS", "rotate", "该用户已有同类型令牌，请设置 rotate=true 轮换")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"token":    token,
-		"user_id":  strings.TrimSpace(body.UserID),
-		"rotated":  body.Rotate,
+		"ok":      true,
+		"token":   token,
+		"user_id": strings.TrimSpace(body.UserID),
+		"scopes":  scopes,
+		"rotated": body.Rotate,
 	})
 }
 
 // RevokeToken handles DELETE /v1/open/listening/tokens/{user_id}.
 func (s *Service) RevokeToken(w http.ResponseWriter, userID string) {
+	s.RevokeTokenWithSlot(w, userID, "")
+}
+
+// RevokeTokenWithSlot revokes tokens for a user optionally filtered by slot
+// ("listening" or "track_requests").
+func (s *Service) RevokeTokenWithSlot(w http.ResponseWriter, userID, slot string) {
 	if s == nil || s.Tokens == nil {
 		writeError(w, http.StatusServiceUnavailable, "UPSTREAM_UNAVAILABLE", "", "令牌存储暂不可用")
 		return
 	}
-	revoked, err := s.Tokens.Revoke(userID)
+	revoked, err := s.Tokens.RevokeSlot(userID, strings.TrimSpace(slot))
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "UPSTREAM_UNAVAILABLE", "", "令牌存储暂不可用")
 		return

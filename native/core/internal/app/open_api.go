@@ -31,7 +31,7 @@ const openAPIDocument = `{
     "securitySchemes": {
       "basicAuth": { "type": "http", "scheme": "basic", "description": "用户名固定 musicops，密码是启动时的 MUSICOPS_APP_PASSWORD" },
       "apiKey": { "type": "apiKey", "in": "header", "name": "X-API-Key", "description": "仅当宿主设置了 MUSICOPS_API_KEY 时有效；权限与密码相同" },
-      "personalToken": { "type": "http", "scheme": "bearer", "description": "个人只读统计令牌，由配套 Telegram Bot 自助签发/轮换/吊销；仅可访问本人 /v1/open/listening/me*" }
+      "personalToken": { "type": "http", "scheme": "bearer", "description": "个人令牌，由配套 Telegram Bot 自助签发/轮换/吊销；按 scopes 严格隔离：listening:read 仅可访问本人 /v1/open/listening/me*，track_requests:read / track_requests:write 用于本人 /v1/open/track-requests* 与 /v1/open/track-request-batches*" }
     },
     "schemas": {
       "Error": {
@@ -278,9 +278,86 @@ const openAPIDocument = `{
     },
     "/v1/open/listening/tokens/{user_id}": {
       "delete": {
-        "summary": "管理员接口：吊销用户个人只读统计令牌",
+        "summary": "管理员接口：吊销用户个人令牌（可按 slot=listening|track_requests 过滤，缺省吊销全部）",
         "parameters": [{ "name": "user_id", "in": "path", "required": true, "schema": { "type": "string" } }],
         "responses": { "200": { "description": "已吊销" } }
+      }
+    },
+    "/v1/open/track-requests/me": {
+      "get": {
+        "summary": "校验个人订阅令牌并返回脱敏用户资料、权限范围与批次配额参数",
+        "security": [{ "personalToken": [] }],
+        "responses": {
+          "200": { "description": "绑定信息与服务端约束" },
+          "401": { "description": "AUTH_REQUIRED" },
+          "403": { "description": "FORBIDDEN_SCOPE" },
+          "429": { "description": "RATE_LIMITED" }
+        }
+      }
+    },
+    "/v1/open/track-requests": {
+      "post": {
+        "summary": "第三方播放器提交单曲或批量缺曲入库请求（支持 Idempotency-Key 幂等防重）",
+        "security": [{ "personalToken": [] }],
+        "responses": {
+          "200": { "description": "幂等键重放结果（idempotent_replay=true）" },
+          "202": { "description": "异步受理成功，返回 batch_id、receipt_token、互斥汇总与逐项结果" },
+          "400": { "description": "INVALID_REQUEST 或 BATCH_TOO_LARGE" },
+          "401": { "description": "AUTH_REQUIRED" },
+          "403": { "description": "FORBIDDEN_SCOPE" },
+          "429": { "description": "RATE_LIMITED" }
+        }
+      }
+    },
+    "/v1/open/track-requests/{request_id}": {
+      "get": {
+        "summary": "查询本人单曲入库请求的实时进度与状态机映射",
+        "security": [{ "personalToken": [] }],
+        "parameters": [{ "name": "request_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "请求状态详情" },
+          "401": { "description": "AUTH_REQUIRED" },
+          "403": { "description": "FORBIDDEN_SCOPE 或 FORBIDDEN_OWNER" },
+          "404": { "description": "NOT_FOUND" },
+          "410": { "description": "EXPIRED" },
+          "429": { "description": "RATE_LIMITED" }
+        }
+      }
+    },
+    "/v1/open/track-request-batches/{batch_id}": {
+      "get": {
+        "summary": "分页查询本人整批补缺请求的实时进度与互斥状态汇总",
+        "security": [{ "personalToken": [] }],
+        "parameters": [
+          { "name": "batch_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 50, "minimum": 1, "maximum": 100 } },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "default": 0, "minimum": 0 } }
+        ],
+        "responses": {
+          "200": { "description": "批次汇总与分页条目" },
+          "400": { "description": "INVALID_REQUEST" },
+          "401": { "description": "AUTH_REQUIRED" },
+          "403": { "description": "FORBIDDEN_SCOPE 或 FORBIDDEN_OWNER" },
+          "404": { "description": "NOT_FOUND" },
+          "410": { "description": "EXPIRED" },
+          "429": { "description": "RATE_LIMITED" }
+        }
+      }
+    },
+    "/v1/open/track-requests/{request_id}/retry": {
+      "post": {
+        "summary": "对本人 failed 且 retryable=true 的单曲请求重新入队",
+        "security": [{ "personalToken": [] }],
+        "parameters": [{ "name": "request_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "202": { "description": "已重新入队并返回新 job_id" },
+          "401": { "description": "AUTH_REQUIRED" },
+          "403": { "description": "FORBIDDEN_SCOPE 或 FORBIDDEN_OWNER" },
+          "404": { "description": "NOT_FOUND" },
+          "409": { "description": "RETRY_NOT_ALLOWED" },
+          "410": { "description": "EXPIRED" },
+          "429": { "description": "RATE_LIMITED" }
+        }
       }
     }
   }
@@ -328,6 +405,11 @@ func (a *App) openInfo(w http.ResponseWriter, _ *http.Request) {
 			"GET /v1/open/listening/me/history",
 			"POST /v1/open/listening/tokens",
 			"DELETE /v1/open/listening/tokens/{user_id}",
+			"GET /v1/open/track-requests/me",
+			"POST /v1/open/track-requests",
+			"GET /v1/open/track-requests/{request_id}",
+			"GET /v1/open/track-request-batches/{batch_id}",
+			"POST /v1/open/track-requests/{request_id}/retry",
 		},
 		"note": "GET /v1/openapi.json 是机器可读的同一份契约。检索任务默认停在待核对身份，不会在没有证据时去读站点。",
 	})

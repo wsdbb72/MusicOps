@@ -3975,7 +3975,7 @@ const appJS = `(function () {
         }
       } else {
         var jobsURL = (reqView === "review" || (reqView === "tasks" && taskFilter === "review")) ? "/v1/jobs?review=1&counts=1" : "/v1/jobs?roots=1&counts=1&live=1";
-        var tasks = [fetchTimeout(jobsURL, {}, 15000).then(function (r) { return r.json(); })];
+        var tasks = [fetchTimeout(jobsURL, {}, 25000).then(function (r) { return r.json(); })];
         if (reqView === "overview") {
           tasks.push(fetchJSON("/v1/library/automation"));
         }

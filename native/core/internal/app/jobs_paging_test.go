@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -179,6 +180,48 @@ func TestPrioritizeLiveWorkflowJobsKeepsOldRunningTask(t *testing.T) {
 	}, 2)
 	if len(got) != 2 || got[0].ID != "running-old" || got[1].ID != "queued-new" {
 		t.Fatalf("live priority truncated the running task: %+v", got)
+	}
+}
+
+func TestLiveWorkflowJobsBoundsLargeQueuedBacklogAndKeepsRunning(t *testing.T) {
+	application := newApp(t)
+	now := time.Now().UnixNano()
+	plan, err := json.Marshal(SearchPlan{RootJobID: "backlog-root", Query: "Artist Album", ExpectedTitle: "Album", ExpectedArtist: "Artist", Scene: "expand"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 45; i++ {
+		id := fmt.Sprintf("backlog-queued-%03d", i)
+		if _, err := application.flows.Start("start-"+id, workflow.Start{
+			JobID: id, BatchID: "pl-backlog", Scene: "expand", Stage: "identifying", Label: id, Payload: plan, NowNS: now + int64(i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runningID := "backlog-running-000"
+	if _, err := application.flows.Start("start-"+runningID, workflow.Start{
+		JobID: runningID, BatchID: "pl-backlog", Scene: "expand", Stage: "identifying", Label: runningID, Payload: plan, NowNS: now + 1000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = claimAndBeginWorkflowTask(t, application, runningID, "identify", now+1001)
+
+	got, err := application.liveWorkflowJobs(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 10 {
+		t.Fatalf("expected 10 live jobs, got %d", len(got))
+	}
+	foundRunning := false
+	for _, job := range got {
+		if job.ID == runningID {
+			foundRunning = true
+			break
+		}
+	}
+	if !foundRunning {
+		t.Fatalf("expected running job %q in live results, got %+v", runningID, got)
 	}
 }
 

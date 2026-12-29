@@ -956,15 +956,36 @@ func (a *App) liveWorkflowJobs(limit int) ([]workflow.Job, error) {
 	seen := map[string]bool{}
 	states := map[string]string{}
 	jobs := make([]workflow.Job, 0, limit)
-	for _, lane := range []string{"identify", "publish", "transcode", "aux", "download"} {
-		for _, state := range []string{"running", "recovery_required", "queued", "paused"} {
+	lanes := []string{"identify", "publish", "transcode", "aux", "download"}
+	// Scan by state priority instead of lane-first so running/recovery work is
+	// always collected completely, while huge queued/paused backlogs (e.g.
+	// thousands of fallback tasks in aux) are strictly bounded instead of doing
+	// tens of thousands of Pebble point lookups on every Web UI load.
+	stateOrder := []string{"running", "recovery_required", "queued", "paused"}
+	for _, state := range stateOrder {
+		bounded := state == "queued" || state == "paused"
+		if bounded && len(jobs) >= limit {
+			break
+		}
+		perLaneLimit := limit
+		if perLaneLimit < 20 {
+			perLaneLimit = 20
+		}
+		for _, lane := range lanes {
 			var after []byte
+			laneAdded := 0
+			laneScanned := 0
+			pageSize := 200
+			if bounded && pageSize > perLaneLimit*2 {
+				pageSize = perLaneLimit * 2
+			}
 			for {
-				page, err := a.tasks.List(lane, state, after, 200)
+				page, err := a.tasks.List(lane, state, after, pageSize)
 				if err != nil {
 					return nil, err
 				}
 				for _, task := range page.Tasks {
+					laneScanned++
 					if task.WorkflowJobID == "" || seen[task.WorkflowJobID] {
 						continue
 					}
@@ -978,8 +999,15 @@ func (a *App) liveWorkflowJobs(limit int) ([]workflow.Job, error) {
 					seen[job.ID] = true
 					states[job.ID] = state
 					jobs = append(jobs, *job)
+					laneAdded++
+					if bounded && laneAdded >= perLaneLimit {
+						break
+					}
 				}
 				if len(page.Next) == 0 {
+					break
+				}
+				if bounded && (laneAdded >= perLaneLimit || laneScanned >= perLaneLimit*3) {
 					break
 				}
 				after = page.Next

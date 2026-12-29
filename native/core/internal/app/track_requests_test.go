@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,8 +91,9 @@ func TestTrackRequestsScopeIsolationAndAuth(t *testing.T) {
 func TestTrackRequestsLifecycleIdempotencyOwnershipPagingAndRetry(t *testing.T) {
 	t.Setenv("MUSICOPS_VAULT_KEY_FILE", filepath.Join(t.TempDir(), "vault.key"))
 	application := newApp(t)
-	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
-	application.setNow(func() time.Time { return now })
+	var nowNano atomic.Int64
+	nowNano.Store(time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC).UnixNano())
+	application.setNow(func() time.Time { return time.Unix(0, nowNano.Load()).UTC() })
 
 	// 预先导入一首录音室版音轨到本地曲库，验证 already_in_library 与 Live 版本隔离。
 	incoming := filepath.Join(application.Dir, "incoming")
@@ -284,6 +286,16 @@ func TestTrackRequestsLifecycleIdempotencyOwnershipPagingAndRetry(t *testing.T) 
 	if err := application.supersedePlaylistFamily(liveJobID); err != nil {
 		t.Fatalf("cancel job family failed: %v", err)
 	}
+	// 等待底层任务家族完成取消并映射为 failed（避免慢速 CI 上 worker 仍在收尾时误判 processing）。
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = application.supersedePlaylistFamily(liveJobID)
+		check := openTrackCall(t, application, http.MethodGet, "/v1/open/track-requests/"+liveReqID, userATok, nil, nil)
+		if check.Code == http.StatusOK && decodeBody(t, check)["status"] == "failed" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	// 跨用户重试必须返回 403 FORBIDDEN_OWNER。
 	if rec := openTrackCall(t, application, http.MethodPost, "/v1/open/track-requests/"+liveReqID+"/retry", userBTok, nil, nil); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "FORBIDDEN_OWNER") {
 		t.Fatalf("other user retry must return 403 FORBIDDEN_OWNER, got %d %s", rec.Code, rec.Body.String())
@@ -308,7 +320,7 @@ func TestTrackRequestsLifecycleIdempotencyOwnershipPagingAndRetry(t *testing.T) 
 	}
 
 	// 10. 超过 30 天保留期查询返回 410 EXPIRED。
-	now = now.Add(31 * 24 * time.Hour)
+	nowNano.Add(int64(31 * 24 * time.Hour))
 	if expRec := openTrackCall(t, application, http.MethodGet, "/v1/open/track-requests/"+liveReqID, userATok, nil, nil); expRec.Code != http.StatusGone || !strings.Contains(expRec.Body.String(), "EXPIRED") {
 		t.Fatalf("expired request must return 410 EXPIRED, got %d %s", expRec.Code, expRec.Body.String())
 	}

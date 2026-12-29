@@ -6,12 +6,14 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 const (
@@ -20,29 +22,22 @@ const (
 )
 
 var (
-	macKeyMu    sync.Mutex
-	macKeyCache = map[string][]byte{}
+	macKeyMu     sync.Mutex
+	macKeyFileMu sync.Mutex
+	macKeyCache  = map[string][]byte{}
 )
 
 // platformProtect encrypts/decrypts with the macOS Keychain master key.
 func platformProtect(data []byte, decrypt bool) ([]byte, error) {
-	if os.Getenv("MUSICOPS_VAULT_KEY_FILE") != "" {
-		raw, err := os.ReadFile(os.Getenv("MUSICOPS_VAULT_KEY_FILE"))
+	if keyFile := os.Getenv("MUSICOPS_VAULT_KEY_FILE"); keyFile != "" {
+		key, err := darwinKeyFileMasterKey(keyFile, !decrypt)
 		if err != nil {
-			if !decrypt {
-				key := make([]byte, 32)
-				_, _ = rand.Read(key)
-				_ = os.MkdirAll(filepath.Dir(os.Getenv("MUSICOPS_VAULT_KEY_FILE")), 0o700)
-				_ = os.WriteFile(os.Getenv("MUSICOPS_VAULT_KEY_FILE"), key, 0o600)
-				raw, err = key, nil
-			} else {
-				return nil, err
-			}
+			return nil, err
 		}
 		if decrypt {
-			return open(macMagic, raw[:32], data)
+			return open(macMagic, key, data)
 		}
-		return seal(macMagic, raw[:32], data)
+		return seal(macMagic, key, data)
 	}
 	key, err := macMasterKey(!decrypt)
 	if err != nil {
@@ -52,6 +47,84 @@ func platformProtect(data []byte, decrypt bool) ([]byte, error) {
 		return open(macMagic, key, data)
 	}
 	return seal(macMagic, key, data)
+}
+
+// darwinKeyFileMasterKey loads or atomically creates a 32-byte master key file
+// when MUSICOPS_VAULT_KEY_FILE is set on macOS, mirroring protect_linux.go.
+func darwinKeyFileMasterKey(path string, create bool) ([]byte, error) {
+	if !filepath.IsAbs(path) {
+		return nil, errors.New("macOS credential key path must be absolute")
+	}
+	macKeyFileMu.Lock()
+	defer macKeyFileMu.Unlock()
+	if err := privateDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	lockPath := filepath.Join(filepath.Dir(path), filepath.Base(path)+".lock")
+	release, err := lockFile(lockPath)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) && create {
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			return nil, err
+		}
+		tmpPath := path + ".tmp"
+		_ = os.Remove(tmpPath)
+		fd, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return nil, err
+		}
+		writeOK := false
+		defer func() {
+			if !writeOK {
+				_ = os.Remove(tmpPath)
+			}
+		}()
+		if _, err := fd.Write(key); err != nil {
+			_ = fd.Close()
+			return nil, err
+		}
+		if err := fd.Sync(); err != nil {
+			_ = fd.Close()
+			return nil, err
+		}
+		if err := fd.Close(); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(tmpPath, path); err != nil {
+			return nil, err
+		}
+		writeOK = true
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	fd, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("macOS credential master key is missing; restore the original key, a new key cannot decrypt old credentials")
+		}
+		return nil, err
+	}
+	defer fd.Close()
+	info, err := fd.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || int(info.Sys().(*syscall.Stat_t).Uid) != os.Getuid() || info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("macOS credential key must belong to the current user with 0600 permissions")
+	}
+	buf := make([]byte, 33)
+	n, err := io.ReadFull(fd, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	if n != 32 {
+		return nil, errors.New("macOS credential master key is corrupt")
+	}
+	return buf[:32], nil
 }
 
 // macMasterKey returns the 32-byte master key from the macOS Keychain,

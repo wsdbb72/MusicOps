@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -35,7 +36,11 @@ func (s *EventStore) readUpstream() (string, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
-	resp, err := client.Do(req)
+	cloned := *client
+	cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := cloned.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -61,16 +66,10 @@ func (s *EventStore) readUpstream() (string, error) {
 }
 
 func isPrivateHost(host string) bool {
-	if strings.HasPrefix(host, "127.") || strings.HasPrefix(host, "10.") || host == "::1" {
-		return true
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return false
 	}
-	if strings.HasPrefix(host, "192.168.") {
-		return true
-	}
-	if strings.HasPrefix(host, "172.") {
-		var second int
-		_, err := fmt.Sscanf(host, "172.%d.", &second)
-		return err == nil && second >= 16 && second <= 31
-	}
-	return false
+	addr = addr.Unmap()
+	return addr.IsLoopback() || addr.IsPrivate()
 }

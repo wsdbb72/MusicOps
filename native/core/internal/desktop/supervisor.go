@@ -43,6 +43,18 @@ type CoreHandle struct {
 	PID         int
 	Password    string
 	StartedByUs bool
+	stdinW      *os.File
+}
+
+// Close releases the parent-pipe handle held by a non-detached EnsureCore
+// start so the core can exit cleanly when the caller is done with it.
+func (h *CoreHandle) Close() error {
+	if h == nil || h.stdinW == nil {
+		return nil
+	}
+	err := h.stdinW.Close()
+	h.stdinW = nil
+	return err
 }
 
 // CoreStatusInfo is the result of CoreStatus: whether the rendezvous core
@@ -756,6 +768,7 @@ func EnsureCore(profile, coreBinary string) (*CoreHandle, error) {
 	if err != nil {
 		return nil, err
 	}
+	rc.handle.stdinW = rc.stdinW
 	return rc.handle, nil
 }
 

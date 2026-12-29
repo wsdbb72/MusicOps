@@ -11,16 +11,6 @@ import (
 )
 
 func TestListeningPersonalTokenHTTPEndpoints(t *testing.T) {
-	listeningMu.Lock()
-	previous := listeningInstance
-	listeningInstance = nil
-	listeningMu.Unlock()
-	t.Cleanup(func() {
-		listeningMu.Lock()
-		listeningInstance = previous
-		listeningMu.Unlock()
-	})
-
 	dir := t.TempDir()
 	events := `[{"play_id":"p2","user_id":"u_1","played_at":"2026-12-22T23:30:00+08:00","title":"B","artist":"Y","album":"A2","played_seconds":120,"track_duration_seconds":200,"artwork_key":"` + strings.Repeat("a", 64) + `","source":"plex"}]`
 	eventsPath := filepath.Join(dir, "events.json")

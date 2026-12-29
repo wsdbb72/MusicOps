@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -58,8 +59,9 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 		// Enqueue creates the playlist job that actually works through the
 		// list. Saving the name list alone never produced a task, which is
 		// why "歌单入库" looked like a no-op.
-		Enqueue bool   `json:"enqueue"`
-		Mode    string `json:"mode"`
+		Enqueue       bool   `json:"enqueue"`
+		Mode          string `json:"mode"`
+		IncludeTracks bool   `json:"include_tracks"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
@@ -176,12 +178,48 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 	} else if remote.Truncated {
 		note = "这份名单可能不完整，且没有可复用的完整本地名单。没有下载音频，也没有写入音乐库。"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok": true, "platform": remote.Platform, "playlist_id": slug, "remote_id": remote.ID,
 		"name": canonical.Name, "track_count": len(canonical.Tracks), "remote_track_count": remoteTrackCount,
 		"canonical_reused": canonicalReused, "truncated": remote.Truncated,
 		"preview": remote.Preview, "downloaded": false, "imported": false, "note": note, "job_id": jobID,
-	})
+	}
+	if body.IncludeTracks {
+		resp["tracks"] = formatPlaylistFetchTracks(canonical.Tracks)
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+type playlistFetchTrack struct {
+	Title          string `json:"title"`
+	Artist         string `json:"artist"`
+	Album          string `json:"album,omitempty"`
+	AlbumID        string `json:"album_id,omitempty"`
+	Year           string `json:"year,omitempty"`
+	DurationMS     int64  `json:"duration_ms,omitempty"`
+	NeteaseSongID  int64  `json:"netease_song_id,omitempty"`
+	NeteaseAlbumID int64  `json:"netease_album_id,omitempty"`
+}
+
+func formatPlaylistFetchTracks(tracks []playlistTrack) []playlistFetchTrack {
+	out := make([]playlistFetchTrack, 0, len(tracks))
+	for _, tr := range tracks {
+		var durationMS int64
+		if sec, err := strconv.ParseFloat(strings.TrimSpace(tr.Duration), 64); err == nil && sec > 0 {
+			durationMS = int64(math.Round(sec * 1000))
+		}
+		out = append(out, playlistFetchTrack{
+			Title:          tr.Title,
+			Artist:         tr.Artist,
+			Album:          tr.Album,
+			AlbumID:        tr.AlbumID,
+			Year:           tr.Year,
+			DurationMS:     durationMS,
+			NeteaseSongID:  tr.NeteaseSongID,
+			NeteaseAlbumID: tr.NeteaseAlbumID,
+		})
+	}
+	return out
 }
 
 func (a *App) fetchRemotePlaylist(ctx context.Context, platform, id, base string) (remotePlaylist, error) {

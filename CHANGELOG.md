@@ -1,3 +1,26 @@
+MusicOps 1.1.34
+
+- **修复 Issue #34 全部 8 项缺陷**：
+  - 非网易云多曲歌单订阅（`queueSubscriptionAlbum`）改用 SHA-256 前 8 字节十六进制 ASCII 摘要生成 `SubjectID`（`playlist:album:<hash>:<count>`），避免含空格或中日韩文触发 `ErrInvalidRequest` 导致任务卡死在 `recovery_required`。
+  - 修复 `listening.EventStore.History` 单边日期范围过滤（仅传 `from` 或仅传 `to`），拆分为两个独立边界判断。
+  - Web UI `appJS` 顶部显式声明 `var libraryAutomation = null;`，避免自动化接口失败时抛出 `ReferenceError` 导致概览/曲库页面崩溃。
+  - macOS `vault` 启用 `MUSICOPS_VAULT_KEY_FILE` 时对齐 `protect_linux.go` 安全实现：仅在 `os.ErrNotExist` 时加锁原子创建 32 字节密钥文件，严格校验 `rand.Read`/写盘错误与长度 `== 32`，拒绝符号链接、相对路径与宽权限文件，防止越界 Panic 与覆写主密钥。
+  - 修复 Web UI 任务页「待核对」筛选死分支：`(reqView === "tasks" && taskFilter === "review")` 时请求 `/v1/jobs?review=1&counts=1`，切换待核对筛选按钮时重置分页并触发 `load()`，统一分页游标体系。
+  - `POST /v1/audio/incoming` 与歌单 multipart 上传在 `ParseMultipartForm` 成功后立即 `defer r.MultipartForm.RemoveAll()`，避免大文件上传泄漏临时文件。
+  - `POST /api/applemusic/wrapper/login/verify` 状态白名单补充 `LoginStateAwaitingTwoFactor`。
+  - Windows 更新交接脚本等待列表更新为 `@('MusicOps.exe','musicops-core.exe','apple-music-wrapper.exe','MusicOps-worker.exe')`。
+- **修复 Issue #35 全部 8 项加固与一致性问题**：
+  - `listening.Service.{Me,Days,History}` 直接使用 `profile, ok := s.guard(w, r, bearerToken(r))`，不再丢弃已鉴权的 `Profile`。
+  - 定义 `listening.ErrInvalidCursor` 哨兵错误：`History` 仅对非法游标返回 `400 INVALID_REQUEST`，存储/上游异常返回 `503 UPSTREAM_UNAVAILABLE`。
+  - 将 `listeningMu` 与 `listeningSvc` 下沉为 `App` 实例字段，消除进程级全局单例导致的跨实例目录/令牌串扰与旧实例滞留。
+  - `listening.EventStore.History` 将 `play_id` 的 `TrimSpace` 与 `UnixNano` 回退计算提前到游标过滤之前，防止空 `play_id` 翻页重复或 `limit=1` 死循环。
+  - `listening/upstream.go` 的 `isPrivateHost` 改用 `netip.ParseAddr` 严格校验 `IsLoopback() || IsPrivate()`，并设置 `CheckRedirect` 返回 `http.ErrUseLastResponse` 禁止重定向。
+  - `sameOriginMutationAllowed` 改为仅当 `X-API-Key` 通过 `MUSICOPS_API_KEY` 常量时间校验时豁免同源检查，移除未使用的 `X-MusicOps-Key`。
+  - `applyAppleMusicCookieContent` 返回真实 `subscriptionActive`，`POST /api/applemusic/cookies/refresh` 如实输出 `subscription_active`。
+  - `desktop.CoreHandle` 持有 `stdinW` 并提供幂等 `Close()` 方法，`EnsureCore` 保留管道引用防止 GC 提前关闭 `--parent-pipe` 致核心意外退出。
+- **跨仓契约增强**：`POST /v1/playlists/fetch` 支持请求体可选字段 `include_tracks: true`，为真时在响应中返回 `tracks` 数组（含 `title`、`artist`、`album`、`duration_ms` 等字段），默认 `false` 保持向后兼容。
+- **回归测试**：新增 `internal/listening/issues34_35_test.go`、`internal/vault/protect_darwin_test.go`、`internal/updater/handoff_test.go`、`internal/desktop/handle_close_test.go`、`internal/app/issues34_35_test.go`；`go vet ./...` 与 `go test -race` 全绿。
+
 MusicOps 1.1.33
 
 - **AI 翻译前优先复用 LrcApi / 网易云现成中文译文**：对需要中文翻译的非中文歌曲，按顺序查询已配置 LrcApi 的候选双语歌词与网易云 `tlyric` 双语歌词，通过校验后直接合并到本地时间轴并保留结尾署名 `- Presented by : MusicOps -`，跳过 AI 翻译；纯音乐仍严格保持 `纯音乐,敬请欣赏` 与署名两行。

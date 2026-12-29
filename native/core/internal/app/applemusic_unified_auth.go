@@ -113,7 +113,7 @@ func (a *App) syncAppleMusicCookieFromWrapper(ctx context.Context) (synced, vali
 		if content == "" {
 			continue
 		}
-		valid, _, msg, code, _ := a.applyAppleMusicCookieContent(ctx, content, "auto")
+		valid, _, _, msg, code, _ := a.applyAppleMusicCookieContent(ctx, content, "auto")
 		if code == "" && valid {
 			return true, true, "wrapper 会话与 Cookie 已同步刷新"
 		}

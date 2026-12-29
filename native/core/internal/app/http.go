@@ -471,8 +471,8 @@ func sameOriginMutationAllowed(r *http.Request) bool {
 			return true
 		}
 	}
-	// 带自定义认证头的调用非浏览器简单跨站请求（服务端不返回 CORS 允许头）。
-	if strings.TrimSpace(r.Header.Get("X-MusicOps-Key")) != "" {
+	// 仅当 X-API-Key 通过 MUSICOPS_API_KEY 常量时间校验时豁免同源检查。
+	if apiKeyAuthorized(r) {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))) {
@@ -494,14 +494,20 @@ func sameOriginMutationAllowed(r *http.Request) bool {
 	return true
 }
 
+func apiKeyAuthorized(r *http.Request) bool {
+	key := os.Getenv("MUSICOPS_API_KEY")
+	if len(key) < 16 {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(r.Header.Get("X-API-Key")), []byte(key)) == 1
+}
+
 func (a *App) authorized(r *http.Request) bool {
 	// Other software authenticates with a key instead of the UI password.
 	// The key is only honoured when the host sets MUSICOPS_API_KEY and it is
 	// long enough to be worth comparing; unset means the old Basic-only mode.
-	if key := os.Getenv("MUSICOPS_API_KEY"); len(key) >= 16 {
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-API-Key")), []byte(key)) == 1 {
-			return true
-		}
+	if apiKeyAuthorized(r) {
+		return true
 	}
 	value := r.Header.Get("Authorization")
 	if !strings.HasPrefix(value, "Basic ") {

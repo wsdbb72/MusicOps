@@ -135,7 +135,7 @@ try {
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
     do {
         $free = $true
-        foreach ($name in @('MusicOps.exe','MusicOps-worker.exe')) {
+        foreach ($name in @('MusicOps.exe','musicops-core.exe','apple-music-wrapper.exe','MusicOps-worker.exe')) {
             $candidate = Join-Path $updateInfo.directory $name
             if (Test-Path -LiteralPath $candidate) {
                 try { $stream = [IO.File]::Open($candidate,'Open','Read','None'); $stream.Dispose() }

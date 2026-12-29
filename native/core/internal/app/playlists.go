@@ -104,6 +104,9 @@ func readPlaylistUpload(r *http.Request) ([]byte, string, string, error) {
 			}
 			return nil, "", "", errors.New("无法解析上传表单")
 		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
+		}
 		file, header, err := r.FormFile("file")
 		if err != nil {
 			return nil, "", "", errors.New("请上传一个歌单文件")

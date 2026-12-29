@@ -35,6 +35,7 @@ const appJS = `(function () {
   var lyricsSettings = null;
   var discogsSettings = null;
   var librarySettings = null;
+  var libraryAutomation = null;
   var catalogAllowedBase = "";
   var migrationReport = null;
   var logEvents = [];
@@ -3973,7 +3974,7 @@ const appJS = `(function () {
           if (libRes[3].result && Array.isArray(libRes[3].result.groups)) duplicateRows = libRes[3].result.groups;
         }
       } else {
-        var jobsURL = reqView === "review" ? "/v1/jobs?review=1&counts=1" : "/v1/jobs?roots=1&counts=1&live=1";
+        var jobsURL = (reqView === "review" || (reqView === "tasks" && taskFilter === "review")) ? "/v1/jobs?review=1&counts=1" : "/v1/jobs?roots=1&counts=1&live=1";
         var tasks = [fetchTimeout(jobsURL, {}, 15000).then(function (r) { return r.json(); })];
         if (reqView === "overview") {
           tasks.push(fetchJSON("/v1/library/automation"));
@@ -4251,9 +4252,17 @@ const appJS = `(function () {
     }
     var filterButton = event.target.closest("button[data-task-filter]");
     if (filterButton) {
-      taskFilter = filterButton.getAttribute("data-task-filter") || "all";
+      var nextFilter = filterButton.getAttribute("data-task-filter") || "all";
+      var switchedReview = (taskFilter === "review") !== (nextFilter === "review");
+      taskFilter = nextFilter;
       selectedJobs = {};
-      render();
+      if (switchedReview) {
+        jobsExpanded = false;
+        jobsNext = "";
+        load();
+      } else {
+        render();
+      }
       return;
     }
     if (event.target.closest("#review-more") && !loading) { loadMoreReview(); return; }

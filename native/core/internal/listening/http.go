@@ -3,6 +3,7 @@ package listening
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -134,18 +135,18 @@ func bearerToken(r *http.Request) string {
 }
 
 func (s *Service) Me(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.guard(w, r, bearerToken(r)); !ok {
+	profile, ok := s.guard(w, r, bearerToken(r))
+	if !ok {
 		return
 	}
-	profile := ProfileFrom(r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "profile": profile})
 }
 
 func (s *Service) Days(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.guard(w, r, bearerToken(r)); !ok {
+	profile, ok := s.guard(w, r, bearerToken(r))
+	if !ok {
 		return
 	}
-	profile := ProfileFrom(r)
 	q := r.URL.Query()
 	from, to, tz := strings.TrimSpace(q.Get("from")), strings.TrimSpace(q.Get("to")), strings.TrimSpace(q.Get("tz"))
 	if from == "" {
@@ -177,10 +178,10 @@ func (s *Service) Days(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) History(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.guard(w, r, bearerToken(r)); !ok {
+	profile, ok := s.guard(w, r, bearerToken(r))
+	if !ok {
 		return
 	}
-	profile := ProfileFrom(r)
 	q := r.URL.Query()
 	from, to := strings.TrimSpace(q.Get("from")), strings.TrimSpace(q.Get("to"))
 	tz, cursor := strings.TrimSpace(q.Get("tz")), strings.TrimSpace(q.Get("cursor"))
@@ -207,7 +208,11 @@ func (s *Service) History(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.Events.History(profile.UserID, from, to, tz, cursor, limit, s.now())
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "cursor", "游标或参数无效")
+		if errors.Is(err, ErrInvalidCursor) {
+			writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "cursor", "游标无效")
+			return
+		}
+		writeError(w, http.StatusServiceUnavailable, "UPSTREAM_UNAVAILABLE", "", "统计存储暂不可用")
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

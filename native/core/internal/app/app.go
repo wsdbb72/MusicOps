@@ -19,6 +19,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
 	"github.com/wsdbb72/MusicOps/native/core/internal/configmigrate"
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
+	"github.com/wsdbb72/MusicOps/native/core/internal/listening"
 	"github.com/wsdbb72/MusicOps/native/core/internal/livemigrate"
 	"github.com/wsdbb72/MusicOps/native/core/internal/qobuz"
 	"github.com/wsdbb72/MusicOps/native/core/internal/reviewai"
@@ -178,6 +179,8 @@ type App struct {
 	// read leaves no trace there, and a 30-second ticker would otherwise read
 	// every other sweep.
 	reconcileMu   sync.Mutex
+	listeningMu   sync.Mutex
+	listeningSvc  *listening.Service
 	lastTokenRead map[string]time.Time
 	// solver is the managed FlareSolverr process. launchSolver builds the
 	// child command; tests replace it so the supervisor can run without a

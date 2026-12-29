@@ -5,29 +5,21 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/listening"
 )
 
-type listeningRuntime struct {
-	service *listening.Service
-}
-
-var (
-	listeningMu       sync.Mutex
-	listeningInstance *listeningRuntime
-)
-
-// listeningService is the single process-wide personal-token/statistics service.
+// listeningService returns the per-App personal-token/statistics service.
 // The token store lives inside the profile state directory with 0600 permissions;
 // no plaintext token or listening credential is written to settings or logs.
 func (a *App) listeningService() *listening.Service {
-	listeningMu.Lock()
-	defer listeningMu.Unlock()
-	if listeningInstance != nil {
-		return listeningInstance.service
+	if a != nil {
+		a.listeningMu.Lock()
+		defer a.listeningMu.Unlock()
+		if a.listeningSvc != nil {
+			return a.listeningSvc
+		}
 	}
 	dir := ""
 	if a != nil {
@@ -39,7 +31,10 @@ func (a *App) listeningService() *listening.Service {
 	if dir == "" {
 		dir = "."
 	}
-	now := a.currentNow
+	var now func() time.Time
+	if a != nil {
+		now = a.currentNow
+	}
 	if now == nil {
 		now = defaultNow
 	}
@@ -57,7 +52,9 @@ func (a *App) listeningService() *listening.Service {
 	if svc.Events.Path == "" {
 		svc.Events.Path = filepath.Join(dir, "listening-events.json")
 	}
-	listeningInstance = &listeningRuntime{service: svc}
+	if a != nil {
+		a.listeningSvc = svc
+	}
 	return svc
 }
 

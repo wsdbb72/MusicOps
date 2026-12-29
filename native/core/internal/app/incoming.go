@@ -32,6 +32,9 @@ func (a *App) uploadIncoming(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
 	origin := "local_import"
 	if values := r.MultipartForm.Value["origin"]; len(values) > 0 && values[0] != "" {
 		origin = values[0]

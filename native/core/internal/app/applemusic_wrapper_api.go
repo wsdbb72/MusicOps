@@ -767,6 +767,7 @@ func (a *App) appleMusicWrapperLoginVerify(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if session.State != applemusicwrapper.LoginStateAwaitingSMSCode &&
+		session.State != applemusicwrapper.LoginStateAwaitingTwoFactor &&
 		session.State != applemusicwrapper.LoginStateAwaitingCode &&
 		session.State != applemusicwrapper.LoginStateStarting {
 		state := session.State

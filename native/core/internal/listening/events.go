@@ -316,14 +316,17 @@ func encodeCursor(c historyCursor) string {
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
+// ErrInvalidCursor indicates a malformed or unreadable pagination cursor.
+var ErrInvalidCursor = errors.New("invalid cursor")
+
 func decodeCursor(raw string) (historyCursor, error) {
 	var c historyCursor
 	data, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
-		return c, err
+		return c, fmt.Errorf("%w: %v", ErrInvalidCursor, err)
 	}
 	if err := json.Unmarshal(data, &c); err != nil || c.PlayedAt == "" || c.PlayID == "" {
-		return c, errors.New("invalid cursor")
+		return c, ErrInvalidCursor
 	}
 	return c, nil
 }
@@ -347,10 +350,11 @@ func (s *EventStore) History(userID, from, to, tz, cursor string, limit int, now
 		return HistoryResponse{}, fmt.Errorf("limit must be 1..%d", MaxLimit)
 	}
 	var after historyCursor
-	if strings.TrimSpace(cursor) != "" {
-		after, err = decodeCursor(strings.TrimSpace(cursor))
+	cursor = strings.TrimSpace(cursor)
+	if cursor != "" {
+		after, err = decodeCursor(cursor)
 		if err != nil {
-			return HistoryResponse{}, errors.New("invalid cursor")
+			return HistoryResponse{}, ErrInvalidCursor
 		}
 	}
 	events, err := s.events(userID)
@@ -371,18 +375,21 @@ func (s *EventStore) History(userID, from, to, tz, cursor string, limit int, now
 			continue
 		}
 		key := dayOf(t)
-		if !a.IsZero() && (key < a.Format("2006-01-02") || key > b.Format("2006-01-02")) {
+		if !a.IsZero() && key < a.Format("2006-01-02") {
 			continue
 		}
-		iso := t.Format(time.RFC3339)
-		if cursor != "" {
-			if iso > after.PlayedAt || (iso == after.PlayedAt && ev.PlayID >= after.PlayID) {
-				continue
-			}
+		if !b.IsZero() && key > b.Format("2006-01-02") {
+			continue
 		}
 		playID := strings.TrimSpace(ev.PlayID)
 		if playID == "" {
 			playID = strconv.FormatInt(t.UnixNano(), 10)
+		}
+		iso := t.Format(time.RFC3339)
+		if cursor != "" {
+			if iso > after.PlayedAt || (iso == after.PlayedAt && playID >= after.PlayID) {
+				continue
+			}
 		}
 		seconds := clampSeconds(ev.PlayedSeconds)
 		if seconds == 0 && ev.TrackDurationSeconds > 0 {

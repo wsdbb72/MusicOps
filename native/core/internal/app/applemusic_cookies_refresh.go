@@ -318,17 +318,17 @@ func overwriteRegularFileInPlace(path string, data []byte, mode os.FileMode) err
 // cookie into both the Vault and the configured gamdl cookies.txt path, with
 // file and Vault rollback on failure. It is shared by manual refresh and the
 // unified wrapper 2FA flow so both sides never drift.
-func (a *App) applyAppleMusicCookieContent(ctx context.Context, content, format string) (valid bool, storefront, message, code string, status int) {
+func (a *App) applyAppleMusicCookieContent(ctx context.Context, content, format string) (valid, subscriptionActive bool, storefront, message, code string, status int) {
 	parsed, netscape, err := parseAppleMusicRefreshCookies(content, format)
 	if err != nil {
-		return false, "", sanitizeAppleMusicMessage(err.Error()), "INVALID_COOKIE", http.StatusBadRequest
+		return false, false, "", sanitizeAppleMusicMessage(err.Error()), "INVALID_COOKIE", http.StatusBadRequest
 	}
 	if a.vault == nil {
-		return false, "", "", "SETTINGS_UNAVAILABLE", http.StatusServiceUnavailable
+		return false, false, "", "", "SETTINGS_UNAVAILABLE", http.StatusServiceUnavailable
 	}
 	encoded, err := cookies.Marshal(parsed)
 	if err != nil {
-		return false, "", "Cookie 序列化失败", "INVALID_COOKIE", http.StatusBadRequest
+		return false, false, "", "Cookie 序列化失败", "INVALID_COOKIE", http.StatusBadRequest
 	}
 	unlock := a.lockKey("settings:" + string(applemusicStreamingRef))
 	defer unlock()
@@ -341,27 +341,27 @@ func (a *App) applyAppleMusicCookieContent(ctx context.Context, content, format 
 	if cookiePath != "" {
 		if info, statErr := os.Lstat(cookiePath); statErr == nil {
 			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-				return false, "", "Cookie 路径必须是普通文件", "INVALID_COOKIE_PATH", http.StatusBadRequest
+				return false, false, "", "Cookie 路径必须是普通文件", "INVALID_COOKIE_PATH", http.StatusBadRequest
 			}
 			previous, readErr := readFileLimited(cookiePath, applemusicMaxCookie)
 			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-				return false, "", "无法读取现有 Cookie 文件", "COOKIE_STORE_FAILED", http.StatusServiceUnavailable
+				return false, false, "", "无法读取现有 Cookie 文件", "COOKIE_STORE_FAILED", http.StatusServiceUnavailable
 			}
 			previousFile = previous
 			previousFileMode = info.Mode().Perm()
 			fileExisted = true
 		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return false, "", "Cookie 路径不可用", "COOKIE_STORE_FAILED", http.StatusServiceUnavailable
+			return false, false, "", "Cookie 路径不可用", "COOKIE_STORE_FAILED", http.StatusServiceUnavailable
 		}
 		parent := filepath.Dir(cookiePath)
 		if err := os.MkdirAll(parent, 0o700); err != nil {
-			return false, "", "Cookie 目录不可用", "COOKIE_STORE_FAILED", http.StatusServiceUnavailable
+			return false, false, "", "Cookie 目录不可用", "COOKIE_STORE_FAILED", http.StatusServiceUnavailable
 		}
 		if info, dirErr := os.Lstat(parent); dirErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return false, "", "Cookie 目录不可用", "COOKIE_STORE_FAILED", http.StatusServiceUnavailable
+			return false, false, "", "Cookie 目录不可用", "COOKIE_STORE_FAILED", http.StatusServiceUnavailable
 		}
 		if err := writeAppleMusicCookieFile(cookiePath, []byte(netscape), previousFile, fileExisted, previousFileMode); err != nil {
-			return false, "", "Cookie 文件写入失败", "COOKIE_STORE_FAILED", http.StatusServiceUnavailable
+			return false, false, "", "Cookie 文件写入失败", "COOKIE_STORE_FAILED", http.StatusServiceUnavailable
 		}
 		fileWritten = true
 	}
@@ -382,7 +382,7 @@ func (a *App) applyAppleMusicCookieContent(ctx context.Context, content, format 
 	}
 	if _, err := a.vault.Set(applemusicStreamingRef, encoded, applemusicHost); err != nil {
 		rollbackFile()
-		return false, "", "", "SETTINGS_UNAVAILABLE", http.StatusServiceUnavailable
+		return false, false, "", "", "SETTINGS_UNAVAILABLE", http.StatusServiceUnavailable
 	}
 	rollbackVault := func() {
 		if prevFound {
@@ -397,14 +397,14 @@ func (a *App) applyAppleMusicCookieContent(ctx context.Context, content, format 
 	}); err != nil {
 		rollbackVault()
 		rollbackFile()
-		return false, "", "", "SETTINGS_UNAVAILABLE", http.StatusServiceUnavailable
+		return false, false, "", "", "SETTINGS_UNAVAILABLE", http.StatusServiceUnavailable
 	}
 	a.clearAppleMusicCookieStatusCache()
 
 	result, probeErr := a.appleMusicProbe(ctx)
 	storefront = a.appleMusicStorefront()
 	valid = false
-	subscriptionActive := false
+	subscriptionActive = false
 	message = ""
 	if probeErr != nil {
 		message = sanitizeAppleMusicMessage(probeErr.Error())
@@ -450,7 +450,7 @@ func (a *App) applyAppleMusicCookieContent(ctx context.Context, content, format 
 			}
 		}
 	}
-	return valid, storefront, message, "", http.StatusOK
+	return valid, subscriptionActive, storefront, message, "", http.StatusOK
 }
 
 func (a *App) appleMusicCookiesRefresh(w http.ResponseWriter, r *http.Request) {
@@ -462,7 +462,7 @@ func (a *App) appleMusicCookiesRefresh(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
-	valid, storefront, message, code, status := a.applyAppleMusicCookieContent(r.Context(), body.Content, body.Format)
+	valid, subscriptionActive, storefront, message, code, status := a.applyAppleMusicCookieContent(r.Context(), body.Content, body.Format)
 	if code != "" {
 		writeJSON(w, status, map[string]any{"ok": false, "code": code, "error": message})
 		return
@@ -471,7 +471,7 @@ func (a *App) appleMusicCookiesRefresh(w http.ResponseWriter, r *http.Request) {
 		"ok":                  true,
 		"valid":               valid,
 		"storefront":          storefront,
-		"subscription_active": valid,
+		"subscription_active": subscriptionActive,
 		"message":             message,
 	})
 }

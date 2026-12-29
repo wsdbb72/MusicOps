@@ -1190,9 +1190,10 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 			"source": "playlist", "artist": artist, "album": album,
 			"tracks": tracks, "track_count": len(tracks),
 		})
+		sum := sha256.Sum256([]byte(textnorm.Fold(artist) + "\x00" + textnorm.Fold(album)))
 		plan.Identity = Identity{
 			ID: evidenceID(jobID, 0, "playlist-identity"), Kind: "api", Source: "playlist",
-			SubjectID:         fmt.Sprintf("playlist:album:%s:%s:%d", textnorm.Fold(artist), textnorm.Fold(album), len(tracks)),
+			SubjectID:         fmt.Sprintf("playlist:album:%s:%d", hex.EncodeToString(sum[:8]), len(tracks)),
 			TracklistVerified: true, IdentityConfirmed: true, Payload: string(identityPayload),
 		}
 	}

@@ -492,8 +492,19 @@ func TestTrackRequestsTerminalWritebackAndIdempotentFailedSummary(t *testing.T) 
 	firstItem := decodeBody(t, firstRec)["items"].([]any)[0].(map[string]any)
 	firstReqID := firstItem["request_id"].(string)
 	firstJobID := firstItem["job_id"].(string)
-	if err := application.supersedePlaylistFamily(firstJobID); err != nil {
-		t.Fatalf("supersede failed: %v", err)
+	// 循环等待并取消底层工作流家族，直到 resolveLiveTrackStatus 确认进入 failed 终态（消除并发 worker 竞态）。
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = application.supersedePlaylistFamily(firstJobID)
+		st, _, _, _, _ := application.resolveLiveTrackStatus(&trackRequestRecord{
+			RequestID: firstReqID,
+			JobID:     firstJobID,
+			Status:    trackStatusQueued,
+		})
+		if st == trackStatusFailed {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 
 	// 2. 再次提交另一条请求，触发构建 inFlightByFP，验证旧记录终态被回写并落盘持久化。

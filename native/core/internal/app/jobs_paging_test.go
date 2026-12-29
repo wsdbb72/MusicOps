@@ -185,26 +185,29 @@ func TestPrioritizeLiveWorkflowJobsKeepsOldRunningTask(t *testing.T) {
 
 func TestLiveWorkflowJobsBoundsLargeQueuedBacklogAndKeepsRunning(t *testing.T) {
 	application := newApp(t)
+	if err := application.runner.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UnixNano()
 	plan, err := json.Marshal(SearchPlan{RootJobID: "backlog-root", Query: "Artist Album", ExpectedTitle: "Album", ExpectedArtist: "Artist", Scene: "expand"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	runningID := "backlog-running-000"
+	if _, err := application.flows.Start("start-"+runningID, workflow.Start{
+		JobID: runningID, BatchID: "pl-backlog", Scene: "expand", Stage: "identifying", Label: runningID, Payload: plan, NowNS: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = claimAndBeginWorkflowTask(t, application, runningID, "identify", now+1)
 	for i := 0; i < 45; i++ {
 		id := fmt.Sprintf("backlog-queued-%03d", i)
 		if _, err := application.flows.Start("start-"+id, workflow.Start{
-			JobID: id, BatchID: "pl-backlog", Scene: "expand", Stage: "identifying", Label: id, Payload: plan, NowNS: now + int64(i),
+			JobID: id, BatchID: "pl-backlog", Scene: "expand", Stage: "identifying", Label: id, Payload: plan, NowNS: now + 100 + int64(i),
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	runningID := "backlog-running-000"
-	if _, err := application.flows.Start("start-"+runningID, workflow.Start{
-		JobID: runningID, BatchID: "pl-backlog", Scene: "expand", Stage: "identifying", Label: runningID, Payload: plan, NowNS: now + 1000,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	_ = claimAndBeginWorkflowTask(t, application, runningID, "identify", now+1001)
 
 	got, err := application.liveWorkflowJobs(10)
 	if err != nil {
@@ -213,15 +216,8 @@ func TestLiveWorkflowJobsBoundsLargeQueuedBacklogAndKeepsRunning(t *testing.T) {
 	if len(got) != 10 {
 		t.Fatalf("expected 10 live jobs, got %d", len(got))
 	}
-	foundRunning := false
-	for _, job := range got {
-		if job.ID == runningID {
-			foundRunning = true
-			break
-		}
-	}
-	if !foundRunning {
-		t.Fatalf("expected running job %q in live results, got %+v", runningID, got)
+	if got[0].ID != runningID {
+		t.Fatalf("expected running job %q first, got %q", runningID, got[0].ID)
 	}
 }
 

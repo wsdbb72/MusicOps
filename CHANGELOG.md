@@ -1,3 +1,13 @@
+MusicOps 1.1.36
+
+- **第三方播放器个人订阅开放接口与排行榜安全/一致性加固（全量审阅 P2 & 关键 P3 修复）**：
+  - **尊重全局 `StreamingEnabled` 开关**：`enqueueSingleTrackRequest` 在 `loadDownloadSettings()` 成功时直接按 `settings.StreamingEnabled` 赋值，不再在关闭流媒体下载时强行保持 `true`。
+  - **修复带曲目编号归档路径查重漏判**：`isTrackAlreadyInLibrary` 复用 `trackPathOf(e.File)` 剥离 `01 - ` / `01. ` 等前置曲目编号，避免已入库的 Live/Remix 或 `exact_version=true` 曲目漏判重复入队。
+  - **消除持全局锁线性性能退化**：`openCreateTrackRequests` 将只读的 `isTrackAlreadyInLibrary` 预检移出 `store.mu` 锁临界区（并保留幂等快路径与锁内双检）；构建在途去重索引时跳过已落盘终态，观测到记录进入终态时回写 `rec.Status` 并随 `saveLocked` 一并持久化。
+  - **幂等重放汇总口径一致**：`buildCreateResponseForBatch` 显式处理 `trackStatusFailed`，使 `ENQUEUE_FAILED` 幂等重放与首次响应计入一致的 `rejected` 字段，不再误计入 `accepted`。
+  - **输入边界、重试上限与重定向白名单加固**：`POST /v1/open/track-requests` 增加 `title`/`artist`/`album` 300 字符上限、`artists` 32 项上限与 `cover_url` 仅允许 `http://`/`https://` 校验；`POST /v1/open/track-requests/{request_id}/retry` 增加 `RetryCount` 上限（10 次，超限返回 `409 RETRY_LIMIT_EXCEEDED`）；`fetchAppleMusicTopSongs` 附加 `appleMusicChartRedirectCheck` 重定向白名单校验。
+- **回归测试**：补充上述全部修复点的单元测试（`track_requests_test.go`、`applemusic_charts_test.go`），`go vet ./...` 与 `go test -race -count=3` 全绿。
+
 MusicOps 1.1.35
 
 - **实现第三方播放器个人订阅开放接口（Issue #36 / #37）**：

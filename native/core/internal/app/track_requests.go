@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
@@ -34,6 +36,10 @@ const (
 	trackRequestMaxIdempotencyLen   = 128
 	trackRequestDefaultPageLimit    = 50
 	trackRequestMaxPageLimit        = 100
+	trackRequestMaxTextLen          = 300
+	trackRequestMaxArtistsCount     = 32
+	trackRequestMaxURLLen           = 2048
+	trackRequestMaxRetryCount       = 10
 )
 
 const (
@@ -363,6 +369,21 @@ func buildTrackFingerprint(artist, title, album string, src *trackRequestSource,
 	return hex.EncodeToString(sum[:16])
 }
 
+func validateTrackCoverURL(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	if len(raw) > trackRequestMaxURLLen {
+		return false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	return scheme == "http" || scheme == "https"
+}
+
 func trackStatusIsFinal(status string) bool {
 	switch status {
 	case trackStatusImported, trackStatusAlreadyInLibrary, trackStatusFailed, trackStatusRejected:
@@ -382,7 +403,7 @@ func (a *App) resolveLiveTrackStatus(rec *trackRequestRecord) (status string, fi
 	if rec == nil {
 		return trackStatusFailed, true, false, "NOT_FOUND", ""
 	}
-	if rec.Status == trackStatusAlreadyInLibrary || rec.Status == trackStatusRejected {
+	if trackStatusIsFinal(rec.Status) {
 		return rec.Status, true, rec.Retryable, rec.ErrorCode, rec.Message
 	}
 	if strings.TrimSpace(rec.JobID) == "" || a == nil || a.flows == nil {
@@ -490,29 +511,6 @@ func (a *App) buildTrackRequestItemView(rec *trackRequestRecord, includeDetails 
 	return view
 }
 
-// parseArchiveEntryPath splits a relative library entry path like
-// "Artist/Album/01 - Title.flac" or "Artist/Album/Title.wav" into artist,
-// album and title components.
-func parseArchiveEntryPath(rel string) (artist, album, title string) {
-	cleaned := strings.Trim(filepath.ToSlash(strings.TrimSpace(rel)), "/")
-	if cleaned == "" {
-		return "", "", ""
-	}
-	parts := strings.Split(cleaned, "/")
-	base := parts[len(parts)-1]
-	if ext := filepath.Ext(base); ext != "" {
-		base = strings.TrimSuffix(base, ext)
-	}
-	title = strings.TrimSpace(base)
-	if len(parts) >= 2 {
-		album = strings.TrimSpace(parts[len(parts)-2])
-	}
-	if len(parts) >= 3 {
-		artist = strings.TrimSpace(parts[len(parts)-3])
-	}
-	return artist, album, title
-}
-
 // isTrackAlreadyInLibrary checks local library records and archive entries while
 // respecting version qualifiers (Live/Remix/Acoustic/etc.) to prevent studio vs
 // live mismatches.
@@ -527,7 +525,13 @@ func (a *App) isTrackAlreadyInLibrary(ctx context.Context, artist, album, title 
 		wantTitle := normalizeKey(title)
 		wantArtist := artistnorm.Key(artist)
 		for _, e := range entries {
-			eArtist, eAlbum, eTitle := parseArchiveEntryPath(e.File)
+			eArtist, eAlbum, eTitle := trackPathOf(e.File)
+			if eArtist == "." {
+				eArtist = ""
+			}
+			if eAlbum == "." {
+				eAlbum = ""
+			}
 			if normalizeKey(eTitle) != wantTitle {
 				continue
 			}
@@ -597,9 +601,7 @@ func (a *App) enqueueSingleTrackRequest(batchID string, rec *trackRequestRecord,
 	streaming := true
 	if settings, err := a.loadDownloadSettings(); err == nil {
 		budget = settings.TokenBudget
-		if settings.StreamingEnabled {
-			streaming = true
-		}
+		streaming = settings.StreamingEnabled
 	}
 	var neteaseSongID int64
 	if rec.Source != nil && rec.Source.Platform == "netease" {
@@ -774,6 +776,127 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 	now := a.now().UTC()
 	expiresAt := now.Add(time.Duration(trackRequestRetentionDays) * 24 * time.Hour)
 
+	// Fast-path idempotent replay check before running read-only library lookups.
+	if idemKey != "" {
+		compositeKey := profile.UserID + "\x00" + idemKey
+		store.mu.Lock()
+		doc, err := store.loadLocked()
+		store.mu.Unlock()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "STORE_UNAVAILABLE", "error": "请求记录存储不可用"})
+			return
+		}
+		if existingBatchID, ok := doc.Idempotency[compositeKey]; ok {
+			if batch, exists := doc.Batches[existingBatchID]; exists && batch.UserID == profile.UserID && !now.After(batch.ExpiresAt) {
+				items, summary := a.buildCreateResponseForBatch(doc, batch)
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":                    true,
+					"batch_id":              batch.BatchID,
+					"origin":                batch.Origin,
+					"idempotent_replay":     true,
+					"poll_interval_seconds": trackRequestPollIntervalSeconds,
+					"expires_at":            batch.ExpiresAt.UTC().Format(time.RFC3339),
+					"summary":               summary,
+					"items":                 items,
+				})
+				return
+			}
+		}
+	}
+
+	// Pre-validate items and perform read-only library existence checks outside store.mu.
+	type preparedTrackItem struct {
+		clientItemID string
+		title        string
+		artist       string
+		cleanArtists []string
+		album        string
+		durationMS   int64
+		source       *trackRequestSource
+		coverURL     string
+		exactVersion bool
+		fingerprint  string
+		rejectCode   string
+		rejectMsg    string
+		inLibrary    bool
+	}
+	prepared := make([]preparedTrackItem, len(body.Items))
+	for idx, item := range body.Items {
+		title := strings.TrimSpace(item.Title)
+		artist := strings.TrimSpace(item.Artist)
+		cleanArtists := make([]string, 0, len(item.Artists))
+		artistElemTooLong := false
+		for _, ar := range item.Artists {
+			if trimmed := strings.TrimSpace(ar); trimmed != "" {
+				if utf8.RuneCountInString(trimmed) > trackRequestMaxTextLen {
+					artistElemTooLong = true
+				}
+				cleanArtists = append(cleanArtists, trimmed)
+			}
+		}
+		if artist == "" && len(cleanArtists) > 0 {
+			artist = strings.Join(cleanArtists, " / ")
+		}
+		album := strings.TrimSpace(item.Album)
+		coverURL := strings.TrimSpace(item.CoverURL)
+		var normSource *trackRequestSource
+		platformValid := true
+		if item.Source != nil {
+			normPlat, ok := normalizeTrackPlatform(item.Source.Platform)
+			if !ok {
+				platformValid = false
+			} else if normPlat != "" || strings.TrimSpace(item.Source.ID) != "" {
+				normSource = &trackRequestSource{
+					Platform: normPlat,
+					ID:       strings.TrimSpace(item.Source.ID),
+				}
+			}
+		}
+
+		p := preparedTrackItem{
+			clientItemID: strings.TrimSpace(item.ClientItemID),
+			title:        title,
+			artist:       artist,
+			cleanArtists: cleanArtists,
+			album:        album,
+			durationMS:   item.DurationMS,
+			source:       normSource,
+			coverURL:     coverURL,
+			exactVersion: item.ExactVersion,
+		}
+		hasSourceID := normSource != nil && normSource.Platform != "" && normSource.ID != ""
+		switch {
+		case title == "":
+			p.rejectCode = "MISSING_TITLE"
+			p.rejectMsg = "缺少曲目标题 title"
+		case utf8.RuneCountInString(title) > trackRequestMaxTextLen:
+			p.rejectCode = "FIELD_TOO_LONG"
+			p.rejectMsg = fmt.Sprintf("title 超过 %d 字符上限", trackRequestMaxTextLen)
+		case len(item.Artists) > trackRequestMaxArtistsCount:
+			p.rejectCode = "TOO_MANY_ARTISTS"
+			p.rejectMsg = fmt.Sprintf("artists 数量超过 %d 上限", trackRequestMaxArtistsCount)
+		case artistElemTooLong || utf8.RuneCountInString(artist) > trackRequestMaxTextLen:
+			p.rejectCode = "FIELD_TOO_LONG"
+			p.rejectMsg = fmt.Sprintf("artist 超过 %d 字符上限", trackRequestMaxTextLen)
+		case utf8.RuneCountInString(album) > trackRequestMaxTextLen:
+			p.rejectCode = "FIELD_TOO_LONG"
+			p.rejectMsg = fmt.Sprintf("album 超过 %d 字符上限", trackRequestMaxTextLen)
+		case !validateTrackCoverURL(coverURL):
+			p.rejectCode = "INVALID_COVER_URL"
+			p.rejectMsg = "cover_url 仅支持 http:// 或 https:// 地址"
+		case !platformValid:
+			p.rejectCode = "UNSUPPORTED_PLATFORM"
+			p.rejectMsg = "不支持的来源平台"
+		case artist == "" && !hasSourceID:
+			p.rejectCode = "MISSING_ARTIST_OR_SOURCE"
+			p.rejectMsg = "至少需要提供歌手（artist/artists）或有效的来源平台与曲目 ID"
+		default:
+			p.fingerprint = buildTrackFingerprint(artist, title, album, normSource, item.ExactVersion)
+			p.inLibrary = a.isTrackAlreadyInLibrary(r.Context(), artist, album, title, item.DurationMS, item.ExactVersion)
+		}
+		prepared[idx] = p
+	}
+
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	doc, err := store.loadLocked()
@@ -782,7 +905,7 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Idempotent replay for same user + same Idempotency-Key.
+	// Idempotent replay double-check under lock for concurrent identical requests.
 	if idemKey != "" {
 		compositeKey := profile.UserID + "\x00" + idemKey
 		if existingBatchID, ok := doc.Idempotency[compositeKey]; ok {
@@ -804,6 +927,8 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Build active in-flight fingerprint index for deduplication.
+	// Skip already-persisted terminal records and write back newly observed
+	// terminal states so saveLocked persists them and avoids repeated lookups.
 	inFlightByFP := map[string]*trackRequestRecord{}
 	for _, existing := range doc.Requests {
 		if existing == nil || existing.Fingerprint == "" || existing.JobID == "" {
@@ -812,7 +937,18 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 		if now.After(existing.ExpiresAt) {
 			continue
 		}
-		st, _, _, _, _ := a.resolveLiveTrackStatus(existing)
+		if trackStatusIsFinal(existing.Status) {
+			continue
+		}
+		st, final, retryable, errCode, msg := a.resolveLiveTrackStatus(existing)
+		if final {
+			existing.Status = st
+			existing.Retryable = retryable
+			existing.ErrorCode = errCode
+			existing.Message = msg
+			existing.UpdatedAt = now
+			continue
+		}
 		if trackStatusIsInProgress(st) {
 			if prev, exists := inFlightByFP[existing.Fingerprint]; !exists || existing.CreatedAt.After(prev.CreatedAt) {
 				inFlightByFP[existing.Fingerprint] = existing
@@ -852,85 +988,47 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 	}
 	respItems := make([]trackRequestItemView, 0, len(body.Items))
 
-	for idx, item := range body.Items {
+	for idx, p := range prepared {
 		reqID, idErr := generateRandomID("trq_", 8)
 		if idErr != nil {
 			reqID = fmt.Sprintf("trq_%s_%d", batchID, idx)
-		}
-		title := strings.TrimSpace(item.Title)
-		artist := strings.TrimSpace(item.Artist)
-		cleanArtists := make([]string, 0, len(item.Artists))
-		for _, ar := range item.Artists {
-			if trimmed := strings.TrimSpace(ar); trimmed != "" {
-				cleanArtists = append(cleanArtists, trimmed)
-			}
-		}
-		if artist == "" && len(cleanArtists) > 0 {
-			artist = strings.Join(cleanArtists, " / ")
-		}
-		album := strings.TrimSpace(item.Album)
-		var normSource *trackRequestSource
-		platformValid := true
-		if item.Source != nil {
-			normPlat, ok := normalizeTrackPlatform(item.Source.Platform)
-			if !ok {
-				platformValid = false
-			} else if normPlat != "" || strings.TrimSpace(item.Source.ID) != "" {
-				normSource = &trackRequestSource{
-					Platform: normPlat,
-					ID:       strings.TrimSpace(item.Source.ID),
-				}
-			}
 		}
 
 		rec := &trackRequestRecord{
 			RequestID:    reqID,
 			BatchID:      batchID,
 			UserID:       profile.UserID,
-			ClientItemID: strings.TrimSpace(item.ClientItemID),
+			ClientItemID: p.clientItemID,
 			Origin:       origin,
-			Title:        title,
-			Artist:       artist,
-			Artists:      cleanArtists,
-			Album:        album,
-			DurationMS:   item.DurationMS,
-			Source:       normSource,
-			CoverURL:     strings.TrimSpace(item.CoverURL),
-			ExactVersion: item.ExactVersion,
+			Title:        p.title,
+			Artist:       p.artist,
+			Artists:      p.cleanArtists,
+			Album:        p.album,
+			DurationMS:   p.durationMS,
+			Source:       p.source,
+			CoverURL:     p.coverURL,
+			ExactVersion: p.exactVersion,
+			Fingerprint:  p.fingerprint,
 			CreatedAt:    now,
 			UpdatedAt:    now,
 			ExpiresAt:    expiresAt,
 		}
 
-		hasSourceID := normSource != nil && normSource.Platform != "" && normSource.ID != ""
 		switch {
-		case title == "":
+		case p.rejectCode != "":
 			rec.Status = trackStatusRejected
-			rec.ErrorCode = "MISSING_TITLE"
-			rec.Message = "缺少曲目标题 title"
+			rec.ErrorCode = p.rejectCode
+			rec.Message = p.rejectMsg
 			rec.Retryable = false
 			summary["rejected"]++
-		case !platformValid:
-			rec.Status = trackStatusRejected
-			rec.ErrorCode = "UNSUPPORTED_PLATFORM"
-			rec.Message = "不支持的来源平台"
+		case p.inLibrary:
+			rec.Status = trackStatusAlreadyInLibrary
+			rec.Reused = false
 			rec.Retryable = false
-			summary["rejected"]++
-		case artist == "" && !hasSourceID:
-			rec.Status = trackStatusRejected
-			rec.ErrorCode = "MISSING_ARTIST_OR_SOURCE"
-			rec.Message = "至少需要提供歌手（artist/artists）或有效的来源平台与曲目 ID"
-			rec.Retryable = false
-			summary["rejected"]++
+			rec.Message = "曲库中已存在同版本音轨"
+			summary["already_in_library"]++
 		default:
-			rec.Fingerprint = buildTrackFingerprint(artist, title, album, normSource, item.ExactVersion)
-			if a.isTrackAlreadyInLibrary(r.Context(), artist, album, title, item.DurationMS, item.ExactVersion) {
-				rec.Status = trackStatusAlreadyInLibrary
-				rec.Reused = false
-				rec.Retryable = false
-				rec.Message = "曲库中已存在同版本音轨"
-				summary["already_in_library"]++
-			} else if existing, ok := inFlightByFP[rec.Fingerprint]; ok {
+			if existing, ok := inFlightByFP[rec.Fingerprint]; ok {
 				liveStatus, _, _, _, liveMsg := a.resolveLiveTrackStatus(existing)
 				if !trackStatusIsInProgress(liveStatus) {
 					liveStatus = trackStatusQueued
@@ -1017,7 +1115,7 @@ func (a *App) buildCreateResponseForBatch(doc trackRequestStoreFile, batch *trac
 		switch {
 		case rec.Status == trackStatusAlreadyInLibrary:
 			summary["already_in_library"]++
-		case rec.Status == trackStatusRejected:
+		case rec.Status == trackStatusRejected, rec.Status == trackStatusFailed:
 			summary["rejected"]++
 		case rec.Reused:
 			summary["in_progress"]++
@@ -1269,6 +1367,16 @@ func (a *App) openRetryTrackRequest(w http.ResponseWriter, r *http.Request) {
 			"code":   "RETRY_NOT_ALLOWED",
 			"status": liveStatus,
 			"error":  "仅允许对 failed 且 retryable=true 的单项执行重试",
+		})
+		return
+	}
+	if rec.RetryCount >= trackRequestMaxRetryCount {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":          false,
+			"code":        "RETRY_LIMIT_EXCEEDED",
+			"retry_count": rec.RetryCount,
+			"max_retries": trackRequestMaxRetryCount,
+			"error":       fmt.Sprintf("已达到最大重试次数上限（%d 次）", trackRequestMaxRetryCount),
 		})
 		return
 	}

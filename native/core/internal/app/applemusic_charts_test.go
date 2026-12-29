@@ -499,3 +499,28 @@ func TestAppleMusicChartUsesNewDomainAndAllowsOfficialRedirect(t *testing.T) {
 		}
 	}
 }
+
+func TestAppleMusicChartTopSongsRejectsUntrustedRedirect(t *testing.T) {
+	var evilHit atomic.Int32
+	evilServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		evilHit.Add(1)
+		_, _ = io.WriteString(w, `{"feed":{"results":[{"id":"1","name":"Evil","artistName":"Evil"}]}}`)
+	}))
+	defer evilServer.Close()
+
+	redirectServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evilServer.URL+"/steal", http.StatusFound)
+	}))
+	defer redirectServer.Close()
+
+	prev := appleMusicChartsBase
+	appleMusicChartsBase = redirectServer.URL
+	defer func() { appleMusicChartsBase = prev }()
+
+	if _, err := fetchAppleMusicTopSongs(context.Background(), "us", 10); err == nil {
+		t.Fatal("expected fetchAppleMusicTopSongs to reject untrusted redirect")
+	}
+	if evilHit.Load() != 0 {
+		t.Fatalf("untrusted redirect target was followed %d times", evilHit.Load())
+	}
+}

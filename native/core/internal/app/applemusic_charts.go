@@ -727,7 +727,9 @@ func fetchAppleMusicTopSongs(ctx context.Context, storefront string, limit int) 
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "MusicOps")
-	response, err := appleMusicITunesHTTPClient.Do(request)
+	client := *appleMusicITunesHTTPClient
+	client.CheckRedirect = appleMusicChartRedirectCheck
+	response, err := client.Do(request)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err

@@ -359,3 +359,286 @@ func TestTrackRequestsBatchLimitAndRateLimit(t *testing.T) {
 		t.Fatalf("expected 429 RATE_LIMITED with Retry-After, got %d headers=%v body=%s", limited.Code, limited.Header(), limited.Body.String())
 	}
 }
+
+func TestTrackRequestsRespectsStreamingEnabledSetting(t *testing.T) {
+	t.Setenv("MUSICOPS_VAULT_KEY_FILE", filepath.Join(t.TempDir(), "vault.key"))
+	application := newApp(t)
+	tok := issuePersonalToken(t, application, "u_stream", "streamer", []string{listening.ScopeTrackRequestsRead, listening.ScopeTrackRequestsWrite})
+
+	settings, err := application.loadDownloadSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.StreamingEnabled = false
+	if _, err := application.saveDownloadSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := openTrackCall(t, application, http.MethodPost, "/v1/open/track-requests", tok, nil, map[string]any{
+		"origin": "now_playing",
+		"items":  []map[string]any{{"client_item_id": "s1", "title": "光辉岁月", "artist": "Beyond"}},
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("create failed: %d %s", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	jobID := body["items"].([]any)[0].(map[string]any)["job_id"].(string)
+	raw, found, err := application.tasks.Data(jobID, "arguments", 0)
+	if err != nil || !found {
+		t.Fatalf("job %s arguments missing: found=%v err=%v", jobID, found, err)
+	}
+	var plan SearchPlan
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		t.Fatalf("unmarshal SearchPlan: %v", err)
+	}
+	if plan.StreamingEnabled {
+		t.Fatalf("expected SearchPlan.StreamingEnabled=false when global setting is disabled, got true")
+	}
+
+	settings.StreamingEnabled = true
+	if _, err := application.saveDownloadSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	rec2 := openTrackCall(t, application, http.MethodPost, "/v1/open/track-requests", tok, nil, map[string]any{
+		"origin": "now_playing",
+		"items":  []map[string]any{{"client_item_id": "s2", "title": "喜欢你", "artist": "Beyond"}},
+	})
+	if rec2.Code != http.StatusAccepted {
+		t.Fatalf("create2 failed: %d %s", rec2.Code, rec2.Body.String())
+	}
+	jobID2 := decodeBody(t, rec2)["items"].([]any)[0].(map[string]any)["job_id"].(string)
+	raw2, found2, err := application.tasks.Data(jobID2, "arguments", 0)
+	if err != nil || !found2 {
+		t.Fatalf("job %s arguments missing: found=%v err=%v", jobID2, found2, err)
+	}
+	var plan2 SearchPlan
+	if err := json.Unmarshal(raw2, &plan2); err != nil {
+		t.Fatalf("unmarshal SearchPlan2: %v", err)
+	}
+	if !plan2.StreamingEnabled {
+		t.Fatalf("expected SearchPlan.StreamingEnabled=true when global setting is enabled, got false")
+	}
+}
+
+func TestTrackRequestsNumberedArchiveDedupeAndExactVersion(t *testing.T) {
+	t.Setenv("MUSICOPS_VAULT_KEY_FILE", filepath.Join(t.TempDir(), "vault.key"))
+	application := newApp(t)
+	tok := issuePersonalToken(t, application, "u_num", "numuser", []string{listening.ScopeTrackRequestsRead, listening.ScopeTrackRequestsWrite})
+
+	// 导入带曲目编号的 Live 版曲目（会落盘为 "01 - 海阔天空 (Live).wav" 或 "01 海阔天空 (Live).wav"）。
+	incoming := filepath.Join(application.Dir, "incoming")
+	writeToneWAV(t, filepath.Join(incoming, "live_numbered.wav"), 520)
+	imp := postRaw(t, application, "/v1/open/library/import", map[string]any{
+		"source": "incoming/live_numbered.wav",
+		"artist": "Beyond",
+		"album":  "Beyond Live 1991",
+		"title":  "海阔天空 (Live)",
+		"track":  1,
+	})
+	if imp.Code != http.StatusOK {
+		t.Fatalf("import live fixture failed: %d %s", imp.Code, imp.Body.String())
+	}
+
+	// 以 exact_version=true 请求同首 Live 版，必须命中 already_in_library，不得漏判重复入队。
+	rec := openTrackCall(t, application, http.MethodPost, "/v1/open/track-requests", tok, nil, map[string]any{
+		"origin": "now_playing",
+		"items": []map[string]any{
+			{
+				"client_item_id": "live-exact",
+				"title":          "海阔天空 (Live)",
+				"artist":         "Beyond",
+				"album":          "Beyond Live 1991",
+				"exact_version":  true,
+			},
+			{
+				"client_item_id": "studio-diff",
+				"title":          "海阔天空",
+				"artist":         "Beyond",
+				"album":          "乐与怒",
+				"exact_version":  true,
+			},
+		},
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("create failed: %d %s", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	summary := body["summary"].(map[string]any)
+	items := body["items"].([]any)
+	if summary["already_in_library"].(float64) != 1 || summary["accepted"].(float64) != 1 {
+		t.Fatalf("expected 1 already_in_library and 1 accepted, got summary=%+v items=%+v", summary, items)
+	}
+	if items[0].(map[string]any)["status"] != trackStatusAlreadyInLibrary {
+		t.Fatalf("numbered live archive track should be already_in_library, got %+v", items[0])
+	}
+	if items[1].(map[string]any)["status"] != trackStatusQueued {
+		t.Fatalf("studio track should still be queued, got %+v", items[1])
+	}
+}
+
+func TestTrackRequestsTerminalWritebackAndIdempotentFailedSummary(t *testing.T) {
+	t.Setenv("MUSICOPS_VAULT_KEY_FILE", filepath.Join(t.TempDir(), "vault.key"))
+	application := newApp(t)
+	tok := issuePersonalToken(t, application, "u_wb", "wbuser", []string{listening.ScopeTrackRequestsRead, listening.ScopeTrackRequestsWrite})
+
+	// 1. 先创建一条在途请求并取消其底层工作流任务，使其进入终态 failed。
+	firstRec := openTrackCall(t, application, http.MethodPost, "/v1/open/track-requests", tok, nil, map[string]any{
+		"origin": "now_playing",
+		"items":  []map[string]any{{"client_item_id": "wb-1", "title": "灰色轨迹", "artist": "Beyond"}},
+	})
+	if firstRec.Code != http.StatusAccepted {
+		t.Fatalf("first create failed: %d %s", firstRec.Code, firstRec.Body.String())
+	}
+	firstItem := decodeBody(t, firstRec)["items"].([]any)[0].(map[string]any)
+	firstReqID := firstItem["request_id"].(string)
+	firstJobID := firstItem["job_id"].(string)
+	if err := application.supersedePlaylistFamily(firstJobID); err != nil {
+		t.Fatalf("supersede failed: %v", err)
+	}
+
+	// 2. 再次提交另一条请求，触发构建 inFlightByFP，验证旧记录终态被回写并落盘持久化。
+	secondRec := openTrackCall(t, application, http.MethodPost, "/v1/open/track-requests", tok, nil, map[string]any{
+		"origin": "now_playing",
+		"items":  []map[string]any{{"client_item_id": "wb-2", "title": "真的爱你", "artist": "Beyond"}},
+	})
+	if secondRec.Code != http.StatusAccepted {
+		t.Fatalf("second create failed: %d %s", secondRec.Code, secondRec.Body.String())
+	}
+	store := application.trackRequestsStore()
+	store.mu.Lock()
+	doc, err := store.loadLocked()
+	store.mu.Unlock()
+	if err != nil {
+		t.Fatalf("load store failed: %v", err)
+	}
+	persisted := doc.Requests[firstReqID]
+	if persisted == nil || persisted.Status != trackStatusFailed {
+		t.Fatalf("expected terminal status failed written back to disk, got %+v", persisted)
+	}
+
+	// 3. 幂等重放 ENQUEUE_FAILED：汇总口径必须与首次一致（计入 rejected，不得误计入 accepted）。
+	idemKey := "idem-enqueue-failed-001"
+	batchID := "trb_failed_replay"
+	reqFailedID := "trq_failed_replay_1"
+	now := time.Now().UTC()
+	store.mu.Lock()
+	doc, err = store.loadLocked()
+	if err != nil {
+		store.mu.Unlock()
+		t.Fatal(err)
+	}
+	doc.Requests[reqFailedID] = &trackRequestRecord{
+		RequestID:    reqFailedID,
+		BatchID:      batchID,
+		UserID:       "u_wb",
+		ClientItemID: "enq-fail-1",
+		Origin:       "now_playing",
+		Title:        "入队失败曲目",
+		Artist:       "测试歌手",
+		Status:       trackStatusFailed,
+		ErrorCode:    "ENQUEUE_FAILED",
+		Message:      "提交入库队列失败，请稍后重试",
+		Retryable:    true,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+		ExpiresAt:    now.Add(24 * time.Hour),
+	}
+	doc.Batches[batchID] = &trackRequestBatch{
+		BatchID:        batchID,
+		UserID:         "u_wb",
+		Origin:         "now_playing",
+		IdempotencyKey: idemKey,
+		RequestIDs:     []string{reqFailedID},
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		ExpiresAt:      now.Add(24 * time.Hour),
+	}
+	doc.Idempotency["u_wb\x00"+idemKey] = batchID
+	if err := store.saveLocked(doc); err != nil {
+		store.mu.Unlock()
+		t.Fatal(err)
+	}
+	store.mu.Unlock()
+
+	replayRec := openTrackCall(t, application, http.MethodPost, "/v1/open/track-requests", tok, map[string]string{
+		"Idempotency-Key": idemKey,
+	}, map[string]any{
+		"origin": "now_playing",
+		"items":  []map[string]any{{"client_item_id": "enq-fail-1", "title": "入队失败曲目", "artist": "测试歌手"}},
+	})
+	if replayRec.Code != http.StatusOK {
+		t.Fatalf("replay expected 200, got %d %s", replayRec.Code, replayRec.Body.String())
+	}
+	replayBody := decodeBody(t, replayRec)
+	replaySummary := replayBody["summary"].(map[string]any)
+	if replaySummary["rejected"].(float64) != 1 || replaySummary["accepted"].(float64) != 0 {
+		t.Fatalf("idempotent replay of ENQUEUE_FAILED must count as rejected=1 accepted=0, got %+v", replaySummary)
+	}
+}
+
+func TestTrackRequestsFieldBoundsCoverURLAndRetryLimit(t *testing.T) {
+	t.Setenv("MUSICOPS_VAULT_KEY_FILE", filepath.Join(t.TempDir(), "vault.key"))
+	application := newApp(t)
+	tok := issuePersonalToken(t, application, "u_sec", "secuser", []string{listening.ScopeTrackRequestsRead, listening.ScopeTrackRequestsWrite})
+
+	longText := strings.Repeat("歌", trackRequestMaxTextLen+1)
+	tooManyArtists := make([]string, trackRequestMaxArtistsCount+1)
+	for i := range tooManyArtists {
+		tooManyArtists[i] = fmt.Sprintf("Artist%d", i)
+	}
+
+	rec := openTrackCall(t, application, http.MethodPost, "/v1/open/track-requests", tok, nil, map[string]any{
+		"origin": "playlist_import",
+		"items": []map[string]any{
+			{"client_item_id": "long-title", "title": longText, "artist": "Beyond"},
+			{"client_item_id": "long-artist", "title": "冷雨夜", "artist": longText},
+			{"client_item_id": "long-album", "title": "冷雨夜", "artist": "Beyond", "album": longText},
+			{"client_item_id": "many-artists", "title": "冷雨夜", "artists": tooManyArtists},
+			{"client_item_id": "bad-cover-js", "title": "冷雨夜", "artist": "Beyond", "cover_url": "javascript:alert(1)"},
+			{"client_item_id": "bad-cover-file", "title": "冷雨夜", "artist": "Beyond", "cover_url": "file:///etc/passwd"},
+			{"client_item_id": "good-https", "title": "冷雨夜", "artist": "Beyond", "cover_url": "https://cdn.example.com/cover.jpg"},
+		},
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("create failed: %d %s", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	summary := body["summary"].(map[string]any)
+	if summary["rejected"].(float64) != 6 || summary["accepted"].(float64) != 1 {
+		t.Fatalf("expected 6 rejected and 1 accepted, got summary=%+v items=%+v", summary, body["items"])
+	}
+	items := body["items"].([]any)
+	wantCodes := []string{"FIELD_TOO_LONG", "FIELD_TOO_LONG", "FIELD_TOO_LONG", "TOO_MANY_ARTISTS", "INVALID_COVER_URL", "INVALID_COVER_URL", ""}
+	for idx, want := range wantCodes {
+		gotCode, _ := items[idx].(map[string]any)["error_code"].(string)
+		if gotCode != want {
+			t.Fatalf("item[%d] error_code=%q want=%q item=%+v", idx, gotCode, want, items[idx])
+		}
+	}
+
+	// RetryCount 达到上限（10 次）时，再次重试必须返回 409 RETRY_LIMIT_EXCEEDED。
+	goodReqID := items[6].(map[string]any)["request_id"].(string)
+	store := application.trackRequestsStore()
+	store.mu.Lock()
+	doc, err := store.loadLocked()
+	if err != nil {
+		store.mu.Unlock()
+		t.Fatal(err)
+	}
+	target := doc.Requests[goodReqID]
+	target.JobID = ""
+	target.Status = trackStatusFailed
+	target.Retryable = true
+	target.ErrorCode = "JOB_FAILED"
+	target.RetryCount = trackRequestMaxRetryCount
+	if err := store.saveLocked(doc); err != nil {
+		store.mu.Unlock()
+		t.Fatal(err)
+	}
+	store.mu.Unlock()
+
+	retryRec := openTrackCall(t, application, http.MethodPost, "/v1/open/track-requests/"+goodReqID+"/retry", tok, nil, nil)
+	if retryRec.Code != http.StatusConflict || !strings.Contains(retryRec.Body.String(), "RETRY_LIMIT_EXCEEDED") {
+		t.Fatalf("expected 409 RETRY_LIMIT_EXCEEDED, got %d %s", retryRec.Code, retryRec.Body.String())
+	}
+}

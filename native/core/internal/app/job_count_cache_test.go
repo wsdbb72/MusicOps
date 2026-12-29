@@ -100,3 +100,50 @@ func TestWorkflowCountsChangedIgnoresTaskProgressButTracksState(t *testing.T) {
 		t.Fatal("workflow job update did not invalidate counts")
 	}
 }
+
+func TestJobCountCacheLoadBoundedReturnsStaleAndDoesNotBlockColdStart(t *testing.T) {
+	var cache jobCountCache
+	release := make(chan struct{})
+	var calls atomic.Int32
+	compute := func() (map[string]int, error) {
+		n := int(calls.Add(1))
+		<-release
+		return map[string]int{"total": n * 10}, nil
+	}
+
+	start := time.Unix(2000, 0)
+	// Cold start with slow compute returns nil after maxWait instead of hanging.
+	got, err := cache.loadBounded(start, 30*time.Millisecond, compute)
+	if err != nil || got != nil {
+		t.Fatalf("expected non-blocking nil on slow cold start, got=%v err=%v", got, err)
+	}
+	close(release)
+
+	// Wait briefly for background compute to finish populating the cache.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err = cache.loadBounded(start.Add(time.Second), 50*time.Millisecond, compute)
+		if err == nil && got != nil && got["total"] == 10 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got == nil || got["total"] != 10 {
+		t.Fatalf("expected warmed count 10, got=%v err=%v", got, err)
+	}
+
+	// Mark dirty and advance past interval: loadBounded must return stale immediately
+	// while triggering async refresh in the background.
+	cache.invalidate()
+	block2 := make(chan struct{})
+	compute2 := func() (map[string]int, error) {
+		calls.Add(1)
+		<-block2
+		return map[string]int{"total": 20}, nil
+	}
+	stale, err := cache.loadBounded(start.Add(jobCountCacheRefreshInterval+time.Second), 20*time.Millisecond, compute2)
+	if err != nil || stale == nil || stale["total"] != 10 {
+		t.Fatalf("expected immediate stale=10, got=%v err=%v", stale, err)
+	}
+	close(block2)
+}

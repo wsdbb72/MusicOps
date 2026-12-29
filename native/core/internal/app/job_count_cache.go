@@ -15,15 +15,22 @@ import (
 // snapshot walks every historical root. Mutations invalidate this cache; a
 // short floor coalesces bursts from an actively progressing workflow without
 // hiding terminal changes for more than one refresh interval.
-const jobCountCacheRefreshInterval = 10 * time.Second
+const (
+	jobCountCacheRefreshInterval     = 10 * time.Second
+	jobCountCacheSlowRefreshInterval = 60 * time.Second
+	jobCountCacheSlowThreshold       = 2 * time.Second
+)
 
 type jobCountCache struct {
-	mu         sync.Mutex
-	refreshMu  sync.Mutex
-	values     map[string]int
-	computedAt time.Time
-	dirty      bool
-	epoch      uint64
+	mu           sync.Mutex
+	refreshMu    sync.Mutex
+	values       map[string]int
+	computedAt   time.Time
+	minInterval  time.Duration
+	dirty        bool
+	epoch        uint64
+	refreshDone  chan struct{}
+	lastErr      error
 }
 
 func (c *jobCountCache) invalidate() {
@@ -31,6 +38,83 @@ func (c *jobCountCache) invalidate() {
 	c.dirty = true
 	c.epoch++
 	c.mu.Unlock()
+}
+
+func (c *jobCountCache) effectiveIntervalLocked() time.Duration {
+	if c.minInterval > jobCountCacheRefreshInterval {
+		return c.minInterval
+	}
+	return jobCountCacheRefreshInterval
+}
+
+// loadBounded returns cached counts immediately (stale-while-revalidate) when
+// a previous snapshot exists, or waits up to maxWait on cold start while a
+// singleflight background goroutine computes the full rollup. This prevents
+// 100k+ row Pebble scans from blocking Web UI HTTP requests past their timeout.
+func (c *jobCountCache) loadBounded(now time.Time, maxWait time.Duration, compute func() (map[string]int, error)) (map[string]int, error) {
+	c.mu.Lock()
+	interval := c.effectiveIntervalLocked()
+	if len(c.values) > 0 && (!c.dirty || now.Sub(c.computedAt) < interval) {
+		result := cloneJobCounts(c.values)
+		c.mu.Unlock()
+		return result, nil
+	}
+	stale := cloneJobCounts(c.values)
+	done := c.refreshDone
+	if done == nil {
+		done = make(chan struct{})
+		c.refreshDone = done
+		epoch := c.epoch
+		go func(startEpoch uint64, ch chan struct{}) {
+			started := time.Now()
+			values, err := compute()
+			elapsed := time.Since(started)
+			c.mu.Lock()
+			c.computedAt = now
+			if elapsed >= jobCountCacheSlowThreshold {
+				c.minInterval = jobCountCacheSlowRefreshInterval
+			} else {
+				c.minInterval = jobCountCacheRefreshInterval
+			}
+			c.lastErr = err
+			if err == nil {
+				c.values = cloneJobCounts(values)
+				if c.epoch == startEpoch {
+					c.dirty = false
+				}
+			}
+			if c.refreshDone == ch {
+				c.refreshDone = nil
+			}
+			close(ch)
+			c.mu.Unlock()
+		}(epoch, done)
+	}
+	c.mu.Unlock()
+
+	// Stale-while-revalidate: never block the UI when we already have a snapshot.
+	if len(stale) > 0 {
+		return stale, nil
+	}
+
+	if maxWait <= 0 {
+		<-done
+	} else {
+		timer := time.NewTimer(maxWait)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			return nil, nil
+		}
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.values) > 0 {
+		return cloneJobCounts(c.values), nil
+	}
+	return nil, c.lastErr
 }
 
 // load returns the cached rollup and recomputes only when the cache is empty,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -167,6 +168,7 @@ func TestSameOriginMutationAllowedUsesAPIKey(t *testing.T) {
 }
 
 func TestAppleMusicCookiesRefreshReportsRealSubscriptionActive(t *testing.T) {
+	t.Setenv("MUSICOPS_VAULT_KEY_FILE", filepath.Join(t.TempDir(), "vault.key"))
 	a := newApp(t)
 	t.Setenv("MUSICOPS_APPLE_DEVELOPER_TOKEN", "test-developer-token")
 	amp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -479,6 +480,9 @@ func TestTrackRequestsNumberedArchiveDedupeAndExactVersion(t *testing.T) {
 func TestTrackRequestsTerminalWritebackAndIdempotentFailedSummary(t *testing.T) {
 	t.Setenv("MUSICOPS_VAULT_KEY_FILE", filepath.Join(t.TempDir(), "vault.key"))
 	application := newApp(t)
+	if err := application.runner.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	tok := issuePersonalToken(t, application, "u_wb", "wbuser", []string{listening.ScopeTrackRequestsRead, listening.ScopeTrackRequestsWrite})
 
 	// 1. 先创建一条在途请求并取消其底层工作流任务，使其进入终态 failed。

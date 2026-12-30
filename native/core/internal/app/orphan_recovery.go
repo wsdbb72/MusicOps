@@ -231,8 +231,19 @@ func (a *App) reconcileSupersededQueuedTasks(ctx context.Context, log StartupLog
 	if log != nil {
 		log("task_recovery", "checking queued tasks against current workflow stages")
 	}
+	// Bound each background pass so a 150k-row legacy backlog with one job
+	// lookup per row can never saturate the media volume while live downloads
+	// run. Remaining superseded rows stay harmless and are cancelled later.
+	scanCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
 	prefix := "startup-queued-" + strconv.FormatInt(a.currentNow().UnixNano(), 10)
-	count, err := a.flows.ReconcileQueuedSupersededThrottledContext(ctx, prefix, a.currentNow().UnixNano(), startupQueuedReconcilePageDelay)
+	count, err := a.flows.ReconcileQueuedSupersededThrottledContext(scanCtx, prefix, a.currentNow().UnixNano(), startupQueuedReconcilePageDelay)
+	if errors.Is(err, context.DeadlineExceeded) {
+		if log != nil {
+			log("task_recovery", "queued reconciliation time budget reached; continuing later")
+		}
+		err = nil
+	}
 	if err != nil && !errors.Is(err, context.Canceled) && log != nil {
 		log("task_recovery", "queued reconciliation failed: "+scrub(err.Error()))
 	}
@@ -257,10 +268,15 @@ func (a *App) normalizeLegacyRetrySchedules(ctx context.Context, log StartupLogg
 	if log != nil {
 		log("task_recovery", "normalizing legacy retry schedules")
 	}
+	scanCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	var after []byte
 	updated := 0
 	for {
-		if ctx.Err() != nil {
+		if scanCtx.Err() != nil {
+			if errors.Is(scanCtx.Err(), context.DeadlineExceeded) && log != nil {
+				log("task_recovery", "legacy retry normalization time budget reached; skipped remaining legacy rows")
+			}
 			return
 		}
 		page, err := a.tasks.List("identify", "queued", after, 200)
@@ -271,7 +287,7 @@ func (a *App) normalizeLegacyRetrySchedules(ctx context.Context, log StartupLogg
 			return
 		}
 		for _, task := range page.Tasks {
-			if ctx.Err() != nil {
+			if scanCtx.Err() != nil {
 				return
 			}
 			if task.Command != workflow.CommandSearch || task.NotBeforeNS != 0 || task.WorkflowJobID == "" {
@@ -290,7 +306,7 @@ func (a *App) normalizeLegacyRetrySchedules(ctx context.Context, log StartupLogg
 			break
 		}
 		after = page.Next
-		if !sleepContext(ctx, startupQueuedReconcilePageDelay) {
+		if !sleepContext(scanCtx, startupQueuedReconcilePageDelay) {
 			return
 		}
 	}

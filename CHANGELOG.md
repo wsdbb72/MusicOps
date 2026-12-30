@@ -1,3 +1,8 @@
+MusicOps 1.1.42
+
+- **限制启动后台历史队列核对的时间预算（P0 续修）**：`normalizeLegacyRetrySchedules` 与 `reconcileSupersededQueuedTasks` 在 15 万 queued 队列上逐行点查工作流任务会连续读取数十 GB、拖慢所有下载和订阅检查。现分别限制为 2 秒 / 4 秒时间预算（感知 ctx 取消）后让路，剩余历史行保持原样、不删除任何有效任务；启动后台任务不再持续压垮机械盘 I/O。
+- **保留 1.1.41 全部修复**：热路径只解析活跃缓存引用、queued 保护扫描 2000 行 / 2 秒上限、订阅增量 priority=5 替换任务族、调度空闲看门狗、Qobuz 节流与 403/429 冷却。
+
 MusicOps 1.1.41
 
 - **修复 1.1.40 在 15 万历史队列上的缓存引用扫描阻塞（P0 热修）**：热路径 `reserveAudioCacheContext` / 下载缓存预留改为只解析实时活跃状态引用（`running` / `paused` / `blocked` / `recovery_required`），不再因维护性保护扫描 queued 历史队列；维护清理的 queued 保护扫描限制为最多 2000 行 / 2 秒，并保持先 queued 后活跃的快照顺序消除 queued→running 状态迁移竞态；`queued` 引用继续跨 worker 共享 2 分钟 TTL 缓存与后台刷新。确保 15 万历史队列下 8 个 worker 槽位持续流动，不再出现 55 分钟级卡死。

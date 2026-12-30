@@ -703,7 +703,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 			if !retrySeenMissing {
 				continue
 			}
-			if !(manual && row.IncludeExisting) {
+			if !manual && !row.IncludeExisting {
 				if retryAt, err := time.Parse(time.RFC3339, row.RetryMissing[key]); err == nil && now.Before(retryAt) {
 					continue
 				}
@@ -961,7 +961,7 @@ func (a *App) queueSubscriptionAlbumGroupWithPriority(playlistID, groupKey, albu
 	baseJobID := subscriptionBaseJobID(playlistID, groupKey)
 	unlockBase := a.lockKey("playlist:" + baseJobID)
 	defer unlockBase()
-	jobID, reusable, replacing, err := a.resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey, cache)
+	jobID, reusable, replacing, err := a.resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey, cache, priority)
 	if err != nil || reusable {
 		return jobID, reusable, err
 	}
@@ -987,7 +987,7 @@ func (a *App) resolveSubscriptionAlbumJobID(playlistID, groupKey string) (string
 	baseJobID := subscriptionBaseJobID(playlistID, groupKey)
 	unlock := a.lockKey("playlist:" + baseJobID)
 	defer unlock()
-	jobID, reusable, _, err := a.resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey, &subscriptionReusableCache{})
+	jobID, reusable, _, err := a.resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey, &subscriptionReusableCache{}, workflowPriorityDefault)
 	return jobID, reusable, err
 }
 
@@ -995,12 +995,15 @@ func (a *App) resolveSubscriptionAlbumJobIDWithCache(playlistID, groupKey string
 	baseJobID := subscriptionBaseJobID(playlistID, groupKey)
 	unlock := a.lockKey("playlist:" + baseJobID)
 	defer unlock()
-	jobID, reusable, _, err := a.resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey, cache)
+	jobID, reusable, _, err := a.resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey, cache, workflowPriorityDefault)
 	return jobID, reusable, err
 }
 
-func (a *App) resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey string, cache *subscriptionReusableCache) (string, bool, bool, error) {
+func (a *App) resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey string, cache *subscriptionReusableCache, priority int) (string, bool, bool, error) {
 	baseJobID := subscriptionBaseJobID(playlistID, groupKey)
+	if priority <= 0 {
+		priority = workflowPriorityDefault
+	}
 	existing, err := a.flows.Job(baseJobID)
 	if err != nil {
 		return "", false, false, err
@@ -1008,7 +1011,10 @@ func (a *App) resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey 
 	if existing == nil {
 		return baseJobID, false, false, nil
 	}
-	if !existing.CancelRequested && playlistJobTargetReusable(existing.Stage) {
+	// An older task created before priority grading keeps its low-priority queue
+	// index forever if reused as-is; replace the family once so incremental
+	// subscription tracks actually preempt the historical backlog.
+	if !existing.CancelRequested && playlistJobTargetReusable(existing.Stage) && existing.Priority <= priority {
 		return baseJobID, true, false, nil
 	}
 	if cache != nil {
@@ -1016,7 +1022,7 @@ func (a *App) resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey 
 			return "", false, false, err
 		}
 		if reusableID, ok := cache.byBase[baseJobID]; ok {
-			if live, jobErr := a.flows.Job(reusableID); jobErr == nil && live != nil && !live.CancelRequested && playlistJobTargetReusable(live.Stage) {
+			if live, jobErr := a.flows.Job(reusableID); jobErr == nil && live != nil && !live.CancelRequested && playlistJobTargetReusable(live.Stage) && live.Priority <= priority {
 				if err := a.supersedePlaylistFamilyExcept(baseJobID, reusableID); err != nil {
 					return "", false, false, err
 				}

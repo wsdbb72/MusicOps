@@ -703,7 +703,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 			if !retrySeenMissing {
 				continue
 			}
-			if !manual && !row.IncludeExisting {
+			if !(manual && row.IncludeExisting) {
 				if retryAt, err := time.Parse(time.RFC3339, row.RetryMissing[key]); err == nil && now.Before(retryAt) {
 					continue
 				}

@@ -16,6 +16,7 @@ type Execution struct {
 	last      taskrepo.Point
 	lastWrite time.Time
 	interval  time.Duration
+	touch     func()
 }
 
 func (e *Execution) Token() taskrepo.Token { return e.token }
@@ -23,6 +24,9 @@ func (e *Execution) Token() taskrepo.Token { return e.token }
 // Checkpoint is called at safe boundaries, before starting the next external
 // action. Waiting for resume holds no database snapshot or transaction open.
 func (e *Execution) Checkpoint(ctx context.Context, phase string, percent float64, message string) error {
+	if e.touch != nil {
+		e.touch()
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for {

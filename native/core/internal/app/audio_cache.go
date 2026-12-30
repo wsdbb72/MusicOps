@@ -174,7 +174,19 @@ func reserveAudioCache(dir string, bytes int64) (func(), error) {
 }
 
 func (a *App) reserveAudioCache(dir string, bytes int64) (func(), error) {
-	references, err := a.activeAudioCacheReferences()
+	return a.reserveAudioCacheContext(context.Background(), dir, bytes)
+}
+
+// reserveAudioCacheContext is the executor-facing variant. Cache protection
+// scans observe ctx so a cancelled or timed-out task releases immediately.
+func (a *App) reserveAudioCacheContext(ctx context.Context, dir string, bytes int64) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	references, err := a.activeAudioCacheReferencesContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1165,8 +1177,22 @@ func cachePathInsideRoots(path string, roots []string) bool {
 // running, queued, paused, blocked or recovery task/job id. The published-byte
 // hash proof alone is not enough while a task may still need its staged input.
 func (a *App) activeAudioCacheReferences() ([]string, error) {
+	return a.activeAudioCacheReferencesContext(context.Background())
+}
+
+// activeAudioCacheReferencesContext collects cache references held by tasks
+// that may still read a staged file. It deliberately ignores the queued state:
+// a queued task has not staged audio yet, and a large legacy backlog (150k+
+// rows) made the old all-state scan an unbounded Pebble read storm on every
+// download write, starving every scheduler worker for hours. Running, paused,
+// blocked and recovery_required rows stay protected, and cancelled/requeued
+// tasks simply re-stage if their old cache copy aged out.
+func (a *App) activeAudioCacheReferencesContext(ctx context.Context) ([]string, error) {
 	if a == nil || a.tasks == nil {
 		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	seen := map[string]bool{}
 	add := func(value string) {
@@ -1179,14 +1205,23 @@ func (a *App) activeAudioCacheReferences() ([]string, error) {
 	}
 	jobIDs := map[string]bool{}
 	for _, lane := range []string{"identify", "publish", "transcode", "aux", "download"} {
-		for _, state := range []string{"queued", "running", "paused", "blocked", "recovery_required"} {
+		for _, state := range []string{"running", "paused", "blocked", "recovery_required"} {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			var after []byte
 			for {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
 				page, err := a.tasks.List(lane, state, after, 200)
 				if err != nil {
 					return nil, err
 				}
 				for _, task := range page.Tasks {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
 					add(task.ID)
 					add(task.ParentID)
 					add(task.WorkflowJobID)

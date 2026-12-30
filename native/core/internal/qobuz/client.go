@@ -77,6 +77,12 @@ type Config struct {
 	Now                func() time.Time
 	AppID              string
 	AppSecrets         []string
+	// MinRequestInterval is the minimum spacing between outbound Qobuz API
+	// requests. Values <= 0 use the conservative default.
+	MinRequestInterval time.Duration
+	// ForbiddenCooldown is how long a 403 pauses further outbound requests
+	// after a fast ErrRateLimited response. Values <= 0 use the default.
+	ForbiddenCooldown time.Duration
 }
 
 // Track is a normalized search result item returned by Qobuz track/search.
@@ -150,7 +156,18 @@ type Client struct {
 	appSecrets   []string
 	activeSecret string
 	fetchedAt    time.Time
+
+	minInterval       time.Duration
+	forbiddenCooldown time.Duration
+	lastRequest       time.Time
+	cooldownUntil     time.Time
 }
+
+const (
+	defaultQobuzMinRequestInterval  = 120 * time.Millisecond
+	defaultQobuzForbiddenCooldown   = 10 * time.Minute
+	defaultQobuzRateLimitedCooldown = 60 * time.Second
+)
 
 // NewClient constructs a Client with safe defaults.
 func NewClient(cfg Config) *Client {
@@ -195,16 +212,74 @@ func NewClient(cfg Config) *Client {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	return &Client{
-		webBase:      webBase,
-		apiBase:      apiBase,
-		userAgent:    ua,
-		http:         httpClient,
-		downloadHTTP: downloadClient,
-		now:          nowFn,
-		appID:        strings.TrimSpace(cfg.AppID),
-		appSecrets:   append([]string(nil), cfg.AppSecrets...),
+	minInterval := cfg.MinRequestInterval
+	if minInterval <= 0 {
+		minInterval = defaultQobuzMinRequestInterval
 	}
+	forbiddenCooldown := cfg.ForbiddenCooldown
+	if forbiddenCooldown <= 0 {
+		forbiddenCooldown = defaultQobuzForbiddenCooldown
+	}
+	return &Client{
+		webBase:           webBase,
+		apiBase:           apiBase,
+		userAgent:         ua,
+		http:              httpClient,
+		downloadHTTP:      downloadClient,
+		now:               nowFn,
+		appID:             strings.TrimSpace(cfg.AppID),
+		appSecrets:        append([]string(nil), cfg.AppSecrets...),
+		minInterval:       minInterval,
+		forbiddenCooldown: forbiddenCooldown,
+	}
+}
+
+// waitRequestSlot applies a simple client-side request spacing and pauses all
+// outbound Qobuz traffic after a 403/429 cooldown. During cooldown it fails fast
+// with ErrRateLimited instead of retrying against a protected endpoint. It
+// never attempts to solve captchas or bypass access controls.
+func (c *Client) waitRequestSlot(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	now := time.Now()
+	if !c.cooldownUntil.IsZero() && now.Before(c.cooldownUntil) {
+		c.mu.Unlock()
+		return ErrRateLimited
+	}
+	slot := now
+	if c.lastRequest.After(slot) {
+		slot = c.lastRequest
+	}
+	c.lastRequest = slot.Add(c.minInterval)
+	c.mu.Unlock()
+	if wait := slot.Sub(now); wait > 0 {
+		if !waitQobuzBackoff(ctx, wait) {
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (c *Client) noteResponseStatus(status int) {
+	if status != http.StatusForbidden && status != http.StatusTooManyRequests {
+		return
+	}
+	now := time.Now()
+	cooldown := c.forbiddenCooldown
+	if status == http.StatusTooManyRequests {
+		cooldown = defaultQobuzRateLimitedCooldown
+		if cooldown > c.forbiddenCooldown {
+			cooldown = c.forbiddenCooldown
+		}
+	}
+	until := now.Add(cooldown)
+	c.mu.Lock()
+	if until.After(c.cooldownUntil) {
+		c.cooldownUntil = until
+	}
+	c.mu.Unlock()
 }
 
 // NormalizeMaxFormatID clamps a user format preference to a lossless Qobuz
@@ -677,6 +752,9 @@ func (c *Client) DownloadAudio(ctx context.Context, fileURL string, maxBytes int
 			return nil, err
 		}
 		req.Header.Set("User-Agent", c.userAgent)
+		if err := c.waitRequestSlot(ctx); err != nil {
+			return nil, err
+		}
 		resp, err := dlClient.Do(req)
 		if err != nil {
 			lastErr = err
@@ -688,6 +766,7 @@ func (c *Client) DownloadAudio(ctx context.Context, fileURL string, maxBytes int
 			}
 			continue
 		}
+		c.noteResponseStatus(resp.StatusCode)
 		if resp.StatusCode == http.StatusTooManyRequests {
 			resp.Body.Close()
 			return nil, ErrRateLimited
@@ -858,6 +937,9 @@ func (c *Client) getBytes(ctx context.Context, rawURL string, headers map[string
 				req.Header.Set(k, v)
 			}
 		}
+		if err := c.waitRequestSlot(ctx); err != nil {
+			return nil, 0, err
+		}
 		resp, err := c.http.Do(req)
 		if err != nil {
 			lastErr = err
@@ -869,6 +951,7 @@ func (c *Client) getBytes(ctx context.Context, rawURL string, headers map[string
 			}
 			continue
 		}
+		c.noteResponseStatus(resp.StatusCode)
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, limit))
 		status := resp.StatusCode
 		resp.Body.Close()

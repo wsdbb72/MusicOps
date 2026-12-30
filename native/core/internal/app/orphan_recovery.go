@@ -151,6 +151,53 @@ func (a *App) recoverOrphanedTasks(ctx context.Context, currentOwner string, log
 	}
 }
 
+// timedOutRetryBackoff keeps a task cancelled by the idle watchdog out of the
+// queue briefly so repeated stalls cannot hot-loop the worker slots.
+const timedOutRetryBackoff = 2 * time.Minute
+
+// recoverTimedOutTask settles a running task cancelled by the scheduler idle
+// watchdog. It interrupts the execution first (the task is already
+// recovery_required/needs_review after this write, so no worker slot owns an
+// ambiguous running row), then requeues safe idempotent commands behind a
+// short durable backoff. Anything unsafe stays in interrupted review for an
+// operator instead of being replayed blindly.
+func (a *App) recoverTimedOutTask(requestID string, token taskrepo.Token, nowNS int64, reason string) (bool, error) {
+	task, err := a.tasks.Get(token.ID)
+	if err != nil {
+		return false, err
+	}
+	if task == nil || task.WorkflowJobID == "" || !autoRecoverableCommand(task.Command) {
+		return false, nil
+	}
+	if _, err := a.flows.Interrupt("timeout-interrupt-"+requestID, token, nowNS, reason); err != nil {
+		if errors.Is(err, workflow.ErrStale) {
+			// The task/job was already settled or moved by another path.
+			return false, nil
+		}
+		return false, err
+	}
+	if task.Command == workflow.CommandDownload && !a.restoreDownloadCredentials(task.WorkflowJobID) {
+		return true, nil
+	}
+	result, err := a.flows.RecoverInterrupted(boundedReviewRequestID("timeout-recover-"+requestID), task.WorkflowJobID, time.Now().UnixNano())
+	if err != nil {
+		// The interruption is persisted; leave the job in recovery_required
+		// review (for example token-spending tracker acquisitions).
+		return true, nil
+	}
+	recoveredID := task.ID
+	if result.Task != nil && result.Task.ID != "" {
+		recoveredID = result.Task.ID
+	} else if len(result.Followups) > 0 {
+		recoveredID = result.Followups[0].ID
+	}
+	if recoveredID != "" {
+		now := time.Now().UnixNano()
+		_, _ = a.tasks.Schedule(boundedReviewRequestID("timeout-backoff-"+requestID), recoveredID, now+int64(timedOutRetryBackoff), now)
+	}
+	return true, nil
+}
+
 // startupQueuedReconcilePageDelay paces the post-start queued backlog scan.
 // It is a variable so startup/race tests can slow the scan down and prove that
 // Open() and scheduler_start no longer wait for it.

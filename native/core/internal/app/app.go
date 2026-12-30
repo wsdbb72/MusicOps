@@ -414,6 +414,7 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 			}
 			return err
 		},
+		Timeout: app.recoverTimedOutTask,
 	}); err != nil {
 		engine.Close()
 		return nil, fmt.Errorf("install workflow hooks: %w", err)

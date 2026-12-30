@@ -1851,7 +1851,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 				}
 			}
 		}
-		if err := a.copyIncoming(source, filepath.Join(incoming, incomingName)); err != nil {
+		if err := a.copyIncomingContext(ctx, source, filepath.Join(incoming, incomingName)); err != nil {
 			rollbackReceipts()
 			if df, ok := err.(*downloadFailure); ok {
 				return nil, df
@@ -2136,6 +2136,16 @@ func filesEqualStream(leftPath, rightPath string) (bool, error) {
 // the same bytes are already there, so a re-run does not ingest twice). A
 // different file under the same name is a conflict, never an overwrite.
 func (a *App) copyIncoming(source, dest string) error {
+	return a.copyIncomingContext(context.Background(), source, dest)
+}
+
+func (a *App) copyIncomingContext(ctx context.Context, source, dest string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	info, err := os.Lstat(source)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > audiorelease.MaxStagedAudioBytes {
 		return downloadError("AUDIO_REJECTED", "做种音频不是普通文件或超出入库大小限制")
@@ -2157,7 +2167,7 @@ func (a *App) copyIncoming(source, dest string) error {
 		return downloadError("AUDIO_MISSING", "做种文件不可读")
 	}
 	defer srcFile.Close()
-	release, err := a.reserveAudioCache(filepath.Dir(dest), info.Size())
+	release, err := a.reserveAudioCacheContext(ctx, filepath.Dir(dest), info.Size())
 	if err != nil {
 		return downloadError("CACHE_LIMIT", err.Error())
 	}

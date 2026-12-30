@@ -85,10 +85,22 @@ type Config struct {
 	// changes claimed -> started. It closes the Check/Begin time-of-check to
 	// time-of-use window for workflow-owned tasks.
 	BeginDomain func(context.Context, taskrepo.Task) (taskrepo.Domain, error)
+	// TaskIdleTimeout bounds how long a running execution may go without any
+	// checkpoint heartbeat before the watchdog cancels it. Zero disables the
+	// watchdog (used by narrow unit tests). DefaultConfig enables it.
+	TaskIdleTimeout time.Duration
+	// WatchdogInterval controls how often the idle watchdog inspects active
+	// executions. It is only used when TaskIdleTimeout is positive.
+	WatchdogInterval time.Duration
 }
 
 func DefaultConfig() Config {
-	return Config{Limits: map[string]int{"identify": 4, "publish": 1, "transcode": 1, "aux": 4, "download": 3}, ProgressInterval: 500 * time.Millisecond}
+	return Config{
+		Limits:           map[string]int{"identify": 4, "publish": 1, "transcode": 1, "aux": 4, "download": 3},
+		ProgressInterval: 500 * time.Millisecond,
+		TaskIdleTimeout:  15 * time.Minute,
+		WatchdogInterval: 15 * time.Second,
+	}
 }
 
 // schedulerLanes is the exact set of queue lanes the coordinator runs. The
@@ -115,6 +127,21 @@ type WorkflowHooks struct {
 	// checkpoint — left the job in "downloading" (or whatever stage) with
 	// no live executor and no way out.
 	Cancel func(requestID string, token taskrepo.Token, nowNS int64) error
+	// Timeout lets the application safely settle a running task whose
+	// execution was cancelled by the idle watchdog. Returning handled=false
+	// falls back to the ordinary interrupt transition. The hook must leave
+	// the task owned by no executor (queued for a backed-off retry, or in
+	// recovery_required) before the worker slot is released.
+	Timeout func(requestID string, token taskrepo.Token, nowNS int64, reason string) (handled bool, err error)
+}
+
+type activeRun struct {
+	token        taskrepo.Token
+	lane         string
+	cancel       context.CancelFunc
+	lastActivity time.Time
+	timedOut     bool
+	reason       string
 }
 
 type Coordinator struct {
@@ -128,6 +155,7 @@ type Coordinator struct {
 	ctx      context.Context
 	done     chan struct{}
 	active   map[string]string
+	runs     map[string]*activeRun
 	failures map[string]string
 }
 
@@ -159,7 +187,16 @@ func New(repo *taskrepo.Repository, handlers map[string]Handler, config Config) 
 		limits[lane] = value
 	}
 	config.Limits = limits
-	return &Coordinator{repo: repo, handlers: copied, config: config, owner: nonce(), done: make(chan struct{}), active: map[string]string{}, failures: map[string]string{}}, nil
+	if config.TaskIdleTimeout > 0 && config.WatchdogInterval <= 0 {
+		config.WatchdogInterval = time.Second
+		if config.WatchdogInterval > config.TaskIdleTimeout {
+			config.WatchdogInterval = config.TaskIdleTimeout
+		}
+	}
+	return &Coordinator{
+		repo: repo, handlers: copied, config: config, owner: nonce(), done: make(chan struct{}),
+		active: map[string]string{}, runs: map[string]*activeRun{}, failures: map[string]string{},
+	}, nil
 }
 
 // Owner identifies this scheduler incarnation. Tasks carrying another owner
@@ -192,8 +229,64 @@ func (c *Coordinator) Start(parent context.Context) error {
 			go func(lane string) { defer workers.Done(); c.worker(ctx, lane) }(lane)
 		}
 	}
+	if c.config.TaskIdleTimeout > 0 {
+		workers.Add(1)
+		go func() { defer workers.Done(); c.watchdog(ctx) }()
+	}
 	go func() { workers.Wait(); close(c.done) }()
 	return nil
+}
+
+// watchdog cancels executions that have stopped sending heartbeats. The
+// per-execution context passed to the handler is cancelled, the handler must
+// return promptly, and execute() records the safe recovery transition before
+// returning the worker slot to its lane.
+func (c *Coordinator) watchdog(ctx context.Context) {
+	interval := c.config.WatchdogInterval
+	if interval <= 0 {
+		interval = time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		now := time.Now()
+		var expired []*activeRun
+		c.mu.Lock()
+		for _, run := range c.runs {
+			if run.timedOut {
+				continue
+			}
+			if now.Sub(run.lastActivity) < c.config.TaskIdleTimeout {
+				continue
+			}
+			run.timedOut = true
+			run.reason = fmt.Sprintf("执行超过 %s 无心跳，已安全取消并回收执行线程", c.config.TaskIdleTimeout)
+			expired = append(expired, run)
+		}
+		c.mu.Unlock()
+		for _, run := range expired {
+			// A paused execution is intentionally waiting for an operator, not
+			// stuck. Refresh its heartbeat so it is re-checked later without
+			// cancelling the user's pause.
+			if task, err := c.repo.Get(run.token.ID); err == nil && task != nil && matchesTaskToken(task, run.token) && task.State == "paused" {
+				c.mu.Lock()
+				run.timedOut = false
+				run.lastActivity = time.Now()
+				c.mu.Unlock()
+				continue
+			}
+			run.cancel()
+		}
+	}
+}
+
+func matchesTaskToken(task *taskrepo.Task, token taskrepo.Token) bool {
+	return task != nil && task.Owner == token.Owner && task.Fence == token.Fence
 }
 func (c *Coordinator) Stop(ctx context.Context) error {
 	c.mu.Lock()
@@ -339,11 +432,23 @@ func (c *Coordinator) worker(ctx context.Context, lane string) {
 }
 func (c *Coordinator) execute(ctx context.Context, claimed taskrepo.Task) {
 	token := taskrepo.Token{ID: claimed.ID, Owner: claimed.Owner, Fence: claimed.Fence}
+	taskCtx, taskCancel := context.WithCancel(ctx)
+	defer taskCancel()
+	run := &activeRun{token: token, lane: claimed.Lane, cancel: taskCancel, lastActivity: time.Now()}
 	c.mu.Lock()
 	hooks := c.hooks
 	c.active[claimed.ID] = claimed.Lane
+	c.runs[claimed.ID] = run
 	c.mu.Unlock()
-	defer func() { c.mu.Lock(); delete(c.active, claimed.ID); c.mu.Unlock() }()
+	defer func() {
+		c.mu.Lock()
+		delete(c.active, claimed.ID)
+		if c.runs[claimed.ID] == run {
+			delete(c.runs, claimed.ID)
+		}
+		c.mu.Unlock()
+	}()
+	ctx = taskCtx
 	beginID := "begin-" + nonce()
 	for {
 		if ctx.Err() != nil {
@@ -449,8 +554,39 @@ func (c *Coordinator) execute(ctx context.Context, claimed taskrepo.Task) {
 			continue
 		}
 	}
-	execution := &Execution{repo: c.repo, token: token, interval: c.config.ProgressInterval}
+	execution := &Execution{
+		repo: c.repo, token: token, interval: c.config.ProgressInterval,
+		touch: func() {
+			c.mu.Lock()
+			if c.runs[claimed.ID] == run {
+				run.lastActivity = time.Now()
+			}
+			c.mu.Unlock()
+		},
+	}
 	outcome, err := c.invoke(ctx, execution, claimed)
+	if c.runTimedOut(claimed.ID, run) {
+		c.mu.Lock()
+		reason := run.reason
+		c.mu.Unlock()
+		if reason == "" {
+			reason = "执行长时间无心跳，已安全取消并回收执行线程"
+		}
+		handled := false
+		if hooks.Timeout != nil {
+			var hookErr error
+			handled, hookErr = hooks.Timeout("timeout-recover-"+nonce(), token, time.Now().UnixNano(), reason)
+			if hookErr != nil {
+				c.failure(claimed.Lane, hookErr)
+			}
+		}
+		if !handled {
+			if persist := c.interrupt(hooks, token, reason); persist != nil {
+				c.failure(claimed.Lane, persist)
+			}
+		}
+		return
+	}
 	if ctx.Err() != nil || (err != nil && !errors.Is(err, ErrCancelled)) {
 		reason := "执行已退出，等待自动核对外部操作记录"
 		if err != nil && !errors.Is(err, ErrCancelled) {
@@ -516,6 +652,12 @@ func (c *Coordinator) execute(ctx context.Context, claimed taskrepo.Task) {
 		}
 	}
 }
+func (c *Coordinator) runTimedOut(id string, run *activeRun) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.runs[id] == run && run.timedOut
+}
+
 func (c *Coordinator) interrupt(hooks WorkflowHooks, token taskrepo.Token, reason string) error {
 	now := time.Now().UnixNano()
 	_, err := c.repo.Interrupt("interrupted-"+nonce(), token, now, reason)

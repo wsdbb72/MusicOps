@@ -867,7 +867,7 @@ func (a *App) stageQobuzAudio(ctx context.Context, plan SearchPlan, track qobuz.
 		return "", err
 	}
 	path := filepath.Join(dir, name)
-	release, cacheErr := a.reserveAudioCache(dir, 2*int64(len(body))+65536)
+	release, cacheErr := a.reserveAudioCacheContext(ctx, dir, 2*int64(len(body))+65536)
 	if cacheErr != nil {
 		return "", cacheErr
 	}

@@ -383,3 +383,75 @@ func TestBeforeExecuteGateCancelsWithoutRunningHandler(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+func TestIdleExecutionTimeoutCancelsAndReleasesWorkerSlot(t *testing.T) {
+	started := make(chan struct{})
+	handler := func(ctx context.Context, e *Execution, args []byte) (Outcome, error) {
+		if string(args) == "hang" {
+			close(started)
+			<-ctx.Done()
+			return Outcome{}, ctx.Err()
+		}
+		return Outcome{}, nil
+	}
+	config := DefaultConfig()
+	config.Limits["identify"] = 1
+	config.TaskIdleTimeout = 80 * time.Millisecond
+	config.WatchdogInterval = 10 * time.Millisecond
+	repo, c := setup(t, map[string]Handler{"controlled": handler}, config)
+	add(t, repo, "hang", "identify", "controlled", 0, "hang")
+	c.Start(context.Background())
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("hanging handler did not start")
+	}
+	add(t, repo, "next", "identify", "controlled", 1, "next")
+	until(t, func() bool {
+		return hasState(repo, "hang", "recovery_required") && hasState(repo, "next", "completed")
+	})
+	task, _ := repo.Get("hang")
+	if !strings.Contains(task.Message, "无心跳") {
+		t.Fatalf("timeout reason not recorded: %q", task.Message)
+	}
+}
+
+func TestIdleExecutionTimeoutInvokesWorkflowTimeoutHook(t *testing.T) {
+	started := make(chan struct{})
+	handler := func(ctx context.Context, e *Execution, args []byte) (Outcome, error) {
+		close(started)
+		<-ctx.Done()
+		return Outcome{}, ctx.Err()
+	}
+	config := DefaultConfig()
+	config.Limits["identify"] = 1
+	config.TaskIdleTimeout = 60 * time.Millisecond
+	config.WatchdogInterval = 10 * time.Millisecond
+	repo, c := setup(t, map[string]Handler{"controlled": handler}, config)
+	called := make(chan string, 1)
+	if err := c.SetWorkflowHooks(WorkflowHooks{
+		Timeout: func(requestID string, token taskrepo.Token, nowNS int64, reason string) (bool, error) {
+			called <- reason
+			_, err := repo.Interrupt("hook-"+requestID, token, nowNS, "handled by hook")
+			return true, err
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	add(t, repo, "hook-task", "identify", "controlled", 0, "")
+	c.Start(context.Background())
+	<-started
+	until(t, func() bool { return hasState(repo, "hook-task", "recovery_required") })
+	select {
+	case reason := <-called:
+		if !strings.Contains(reason, "无心跳") {
+			t.Fatalf("unexpected reason %q", reason)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout hook was not called")
+	}
+	task, _ := repo.Get("hook-task")
+	if task.Message != "handled by hook" {
+		t.Fatalf("hook transition not used: %q", task.Message)
+	}
+}

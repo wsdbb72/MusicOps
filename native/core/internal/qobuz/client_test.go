@@ -175,3 +175,31 @@ func mustAtoi(s string) int {
 	}
 	return n
 }
+
+func TestClientAppliesRequestSpacingAnd403Cooldown(t *testing.T) {
+	hits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("forbidden"))
+	}))
+	defer server.Close()
+	client := NewClient(Config{
+		WebBaseURL:         server.URL,
+		APIBaseURL:         server.URL,
+		MinRequestInterval: 5 * time.Millisecond,
+		ForbiddenCooldown:  time.Minute,
+	})
+	if _, status, err := client.getText(context.Background(), server.URL+"/probe", nil); err != nil || status != http.StatusForbidden {
+		t.Fatalf("first probe status=%d err=%v", status, err)
+	}
+	if hits != 1 {
+		t.Fatalf("hits=%d", hits)
+	}
+	if _, _, err := client.getText(context.Background(), server.URL+"/probe", nil); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("expected fast rate-limit cooldown, got %v", err)
+	}
+	if hits != 1 {
+		t.Fatalf("cooldown must not reach network: hits=%d", hits)
+	}
+}

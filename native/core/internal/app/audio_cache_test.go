@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -978,5 +979,50 @@ func TestPublishedCachePruneNeverDeletesOfflineSeedingPayload(t *testing.T) {
 	}
 	if _, err := os.Stat(seedPath); err != nil {
 		t.Fatalf("offline seeding payload was removed even though qBittorrent metadata can reconnect later: %v", err)
+	}
+}
+
+func TestActiveAudioCacheReferencesSkipsQueuedBacklogAndHonorsContext(t *testing.T) {
+	application := newApp(t)
+	if err := application.setPipelinePaused(true); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UnixNano()
+	if _, err := application.tasks.Enqueue("enqueue-queued-backlog", taskrepo.Spec{
+		ID: "queued-backlog-12345678", Command: "search_release", Lane: "identify", Priority: 10, CreatedNS: now, NotBeforeNS: now + int64(time.Hour),
+	}, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := application.tasks.Enqueue("enqueue-running", taskrepo.Spec{
+		ID: "running-gamdl-12345678", Command: "search_release", Lane: "identify", Priority: 1, CreatedNS: now,
+	}, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := application.tasks.Claim("claim-running", "identify", "owner-1", time.Now().UnixNano())
+	if err != nil || claimed.Task == nil {
+		t.Fatal(claimed, err)
+	}
+	token := taskrepo.Token{ID: claimed.Task.ID, Owner: claimed.Task.Owner, Fence: claimed.Task.Fence}
+	if _, err := application.tasks.Begin("begin-running", token, time.Now().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	references, err := application.activeAudioCacheReferencesContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(references, ",")
+	if strings.Contains(joined, "queuedbacklog12345678") {
+		t.Fatalf("queued backlog rows must not be scanned: %v", references)
+	}
+	if !strings.Contains(joined, "runninggamdl12345678") {
+		t.Fatalf("running execution must stay protected: %v", references)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := application.activeAudioCacheReferencesContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled scan must abort: %v", err)
+	}
+	if _, err := application.reserveAudioCacheContext(ctx, t.TempDir(), 64); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled reservation must abort: %v", err)
 	}
 }

@@ -1020,7 +1020,7 @@ func (a *App) intakeURLHandler(w http.ResponseWriter, r *http.Request) {
 			Title:  trackTitle,
 			Album:  albumName,
 		}}
-		if err := a.queueSubscriptionAlbum(jobID, pid, albumName, tracks, true); err != nil {
+		if err := a.queueSubscriptionAlbumWithPriority(jobID, pid, albumName, tracks, true, workflowPrioritySubscriptionSync); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
@@ -1126,7 +1126,7 @@ func (a *App) intakeURLHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		_, label := subscriptionTrackGroup(trList[0])
 		jobID := subscriptionJobID(playlistID, label, now, i)
-		if err := a.queueSubscriptionAlbum(jobID, playlistID, label, trList, completeAlbum); err == nil {
+		if err := a.queueSubscriptionAlbumWithPriority(jobID, playlistID, label, trList, completeAlbum, workflowPrioritySubscriptionSync); err == nil {
 			queued++
 		}
 	}
@@ -1237,7 +1237,7 @@ func (a *App) intakeArtistApplyHandler(w http.ResponseWriter, r *http.Request) {
 			Title:  albumTitle,
 			Album:  albumTitle,
 		}}
-		if err := a.queueSubscriptionAlbum(jobID, pid, albumTitle, tracks, true); err == nil {
+		if err := a.queueSubscriptionAlbumWithPriority(jobID, pid, albumTitle, tracks, true, workflowPrioritySubscriptionSync); err == nil {
 			queued++
 		}
 	}
@@ -1314,7 +1314,7 @@ func (a *App) intakeAlbumHandler(w http.ResponseWriter, r *http.Request) {
 		Title:  album,
 		Album:  album,
 	}}
-	if err := a.queueSubscriptionAlbum(jobID, pid, label, tracks, true); err != nil {
+	if err := a.queueSubscriptionAlbumWithPriority(jobID, pid, label, tracks, true, workflowPrioritySubscriptionSync); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}

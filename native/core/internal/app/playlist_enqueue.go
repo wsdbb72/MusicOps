@@ -88,6 +88,17 @@ type playlistEnqueueOptions struct {
 	VerifyFiles bool
 	// CatalogBaseURL is a test seam (loopback only); empty uses MusicBrainz.
 	CatalogBaseURL string
+	// Priority overrides the workflow priority for created track jobs. Zero
+	// uses workflowPriorityDefault (historical/batch import) so callers such
+	// as chart and hot-playlist imports can pass a higher tier.
+	Priority int
+}
+
+func (o playlistEnqueueOptions) effectivePriority() int {
+	if o.Priority <= 0 {
+		return workflowPriorityDefault
+	}
+	return o.Priority
 }
 
 type playlistEnqueueReport struct {
@@ -1972,7 +1983,7 @@ func (a *App) enqueuePlaylistTracks(ctx context.Context, playlistJobID string, r
 				}
 				continue
 			}
-			jobID, reused, err := a.startPlaylistAlbumJobWithStatus(ctx, client, playlistJobID, sites, budget, row, albumCompletion, opts.NeteaseOnly)
+			jobID, reused, err := a.startPlaylistAlbumJobWithStatus(ctx, client, playlistJobID, sites, budget, row, albumCompletion, opts.NeteaseOnly, opts.effectivePriority())
 			if err != nil {
 				report.Unmatched = append(report.Unmatched, artist+" - "+album+": "+err.Error())
 				continue
@@ -1994,7 +2005,7 @@ func (a *App) enqueuePlaylistTracks(ctx context.Context, playlistJobID string, r
 			}
 			continue
 		}
-		jobID, reused, err := a.startPlaylistAlbumJobWithStatus(ctx, client, playlistJobID, sites, budget, row, albumCompletion, opts.NeteaseOnly)
+		jobID, reused, err := a.startPlaylistAlbumJobWithStatus(ctx, client, playlistJobID, sites, budget, row, albumCompletion, opts.NeteaseOnly, opts.effectivePriority())
 		if err != nil {
 			report.Unmatched = append(report.Unmatched, artist+" - "+title+": "+err.Error())
 			continue
@@ -2104,11 +2115,11 @@ func (a *App) replacementPlaylistJobID(base string, revision uint64) (string, bo
 // startPlaylistAlbumJob creates one expand job. The album is the unit the
 // pipeline works in, so the job is named after it and the row is the evidence.
 func (a *App) startPlaylistAlbumJob(ctx context.Context, client *musicbrainz.Client, playlistJobID string, sites []string, budget int, row playlistTrack, albumCompletion, neteaseOnly bool) (string, error) {
-	jobID, _, err := a.startPlaylistAlbumJobWithStatus(ctx, client, playlistJobID, sites, budget, row, albumCompletion, neteaseOnly)
+	jobID, _, err := a.startPlaylistAlbumJobWithStatus(ctx, client, playlistJobID, sites, budget, row, albumCompletion, neteaseOnly, workflowPriorityDefault)
 	return jobID, err
 }
 
-func (a *App) startPlaylistAlbumJobWithStatus(ctx context.Context, client *musicbrainz.Client, playlistJobID string, sites []string, budget int, row playlistTrack, albumCompletion, neteaseOnly bool) (string, bool, error) {
+func (a *App) startPlaylistAlbumJobWithStatus(ctx context.Context, client *musicbrainz.Client, playlistJobID string, sites []string, budget int, row playlistTrack, albumCompletion, neteaseOnly bool, priority int) (string, bool, error) {
 	artist := strings.TrimSpace(row.Artist)
 	album := normalizePlaylistAlbumTitle(row.Album)
 	title := strings.TrimSpace(row.Title)
@@ -2189,9 +2200,12 @@ func (a *App) startPlaylistAlbumJobWithStatus(ctx context.Context, client *music
 	if evidence.ID == "" {
 		evidence = playlistRowEvidence(jobID, playlistJobID, row)
 	}
+	if priority <= 0 {
+		priority = workflowPriorityDefault
+	}
 	if _, err := a.flows.Start(boundedReviewRequestID("start-"+jobID), workflow.Start{
 		JobID: jobID, BatchID: playlistJobID, Scene: "expand", Stage: "identifying", Label: label,
-		Priority: 10, Payload: raw, Evidence: []workflow.EvidenceInput{evidence}, NowNS: a.now().UnixNano(),
+		Priority: priority, Payload: raw, Evidence: []workflow.EvidenceInput{evidence}, NowNS: a.now().UnixNano(),
 	}); err != nil {
 		return "", false, err
 	}
@@ -2468,9 +2482,14 @@ func (a *App) enqueuePlaylist(w http.ResponseWriter, r *http.Request) {
 		AlbumCompletion *bool  `json:"album_completion"`
 		NeteaseOnly     bool   `json:"netease_only"`
 		VerifyFiles     bool   `json:"verify_files"`
+		Priority        int    `json:"priority"`
 	}
 	if err := decode(r, &body); err != nil || !workflow.ValidID(body.JobID) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
+		return
+	}
+	if body.Priority < 0 || body.Priority > 9999 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "优先级须为 1-9999"})
 		return
 	}
 	if body.NeteaseOnly && !strings.HasPrefix(body.JobID, "pl-netease-") {
@@ -2491,7 +2510,7 @@ func (a *App) enqueuePlaylist(w http.ResponseWriter, r *http.Request) {
 	if body.AlbumCompletion != nil {
 		albumCompletion = *body.AlbumCompletion
 	}
-	report, err := a.enqueuePlaylistTracks(r.Context(), body.JobID, rows, indices, playlistEnqueueOptions{AlbumCompletion: albumCompletion, NeteaseOnly: body.NeteaseOnly, VerifyFiles: body.VerifyFiles})
+	report, err := a.enqueuePlaylistTracks(r.Context(), body.JobID, rows, indices, playlistEnqueueOptions{AlbumCompletion: albumCompletion, NeteaseOnly: body.NeteaseOnly, VerifyFiles: body.VerifyFiles, Priority: body.Priority})
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "PLAYLIST_ENQUEUE_FAILED", "error": err.Error()})
 		return

@@ -1093,9 +1093,19 @@ func (a *App) runAppleMusicChartsSubscriptionNow(w http.ResponseWriter, r *http.
 		ChartPeriod string `json:"chart_period"`
 		ChartKind   string `json:"chart_kind"`
 		Kind        string `json:"kind"`
+		Limit       int    `json:"limit"`
+		ChartLimit  int    `json:"chart_limit"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
+		return
+	}
+	limitOverride := body.Limit
+	if limitOverride <= 0 {
+		limitOverride = body.ChartLimit
+	}
+	if body.Limit < 0 || body.ChartLimit < 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "limit 须为正整数"})
 		return
 	}
 	id := normalizeSubscriptionPlaylistID(body.PlaylistID)
@@ -1125,7 +1135,7 @@ func (a *App) runAppleMusicChartsSubscriptionNow(w http.ResponseWriter, r *http.
 		}
 		id = appleMusicChartSubscriptionID(storefront, period, kind)
 	}
-	result, err := a.runAppleMusicChartsSubscription(id, true)
+	result, err := a.runAppleMusicChartsSubscriptionWithLimit(id, true, limitOverride)
 	if err != nil {
 		writeSubscriptionError(w, err)
 		return
@@ -1136,6 +1146,12 @@ func (a *App) runAppleMusicChartsSubscriptionNow(w http.ResponseWriter, r *http.
 // runAppleMusicChartsSubscription 拉取公开榜单，跳过本地曲库已有、本次订阅已见
 // 以及仍在途的专辑，然后把剩余专辑交给现有订阅专辑排队路径。
 func (a *App) runAppleMusicChartsSubscription(playlistID string, manual bool) (map[string]any, error) {
+	return a.runAppleMusicChartsSubscriptionWithLimit(playlistID, manual, 0)
+}
+
+// runAppleMusicChartsSubscriptionWithLimit applies an optional per-run limit
+// override without changing the persisted subscription's chart_limit.
+func (a *App) runAppleMusicChartsSubscriptionWithLimit(playlistID string, manual bool, limitOverride int) (map[string]any, error) {
 	playlistID = normalizeSubscriptionPlaylistID(playlistID)
 	if !isAppleMusicChartSubscriptionID(playlistID) {
 		return nil, errSubscriptionNotFound
@@ -1186,6 +1202,9 @@ func (a *App) runAppleMusicChartsSubscription(playlistID string, manual bool) (m
 	}
 	kind := appleMusicChartRowKind(row)
 	limit := appleMusicChartLimit(kind, row.ChartLimit)
+	if limitOverride > 0 {
+		limit = appleMusicChartLimit(kind, limitOverride)
+	}
 	a.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(a.lifecycleContext(), 60*time.Second)
@@ -1289,8 +1308,8 @@ func (a *App) runAppleMusicChartsSubscription(playlistID string, manual bool) (m
 					AlbumID:  album.ID,
 					Duration: duration,
 				}}
-				jobID, reusable, queueErr := a.queueSubscriptionAlbumGroup(
-					appleMusicChartsJobNamespace, "apple-track-v2:"+albumKey+":"+trackKey, albumName, members, false, reusableCache,
+				jobID, reusable, queueErr := a.queueSubscriptionAlbumGroupWithPriority(
+					appleMusicChartsJobNamespace, "apple-track-v2:"+albumKey+":"+trackKey, albumName, members, false, reusableCache, workflowPriorityChart,
 				)
 				if queueErr != nil {
 					sort.Strings(row.Seen)
@@ -1311,8 +1330,8 @@ func (a *App) runAppleMusicChartsSubscription(playlistID string, manual bool) (m
 				Album:   album.Name,
 				AlbumID: album.ID,
 			}}
-			jobID, reusable, queueErr := a.queueSubscriptionAlbumGroup(
-				appleMusicChartsJobNamespace, "apple-album:"+albumKey, album.Name, tracks, true, reusableCache,
+			jobID, reusable, queueErr := a.queueSubscriptionAlbumGroupWithPriority(
+				appleMusicChartsJobNamespace, "apple-album:"+albumKey, album.Name, tracks, true, reusableCache, workflowPriorityChart,
 			)
 			if queueErr != nil {
 				sort.Strings(row.Seen)
@@ -1356,6 +1375,7 @@ func (a *App) runAppleMusicChartsSubscription(playlistID string, manual bool) (m
 	}
 	return map[string]any{
 		"ok": true, "subscription": appleMusicChartSubscriptionView(row),
+		"playlist_id": playlistID, "name": row.Name,
 		"queued": queued, "job_ids": jobIDs, "downloaded": false,
 		"album_count": len(albums), "present": present, "skipped": skipped,
 		"chart_kind": kind, "kind": kind, "limit": limit, "song_count": songCount,

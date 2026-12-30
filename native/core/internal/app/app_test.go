@@ -10,12 +10,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/wsdbb72/MusicOps/native/core/internal/taskrepo"
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
 )
 
@@ -447,5 +449,76 @@ func TestEffectiveEnabledSitesHonorsGlobalDisableAndIntersection(t *testing.T) {
 		RootJobID: "global-disable-fetch", EnabledSites: []string{"open.cd"}, Synthetic: true,
 	}, "open.cd", "1", false); err != errTrackerGloballyDisabled {
 		t.Fatalf("torrent fetch crossed the global disable: %v", err)
+	}
+}
+
+func TestLargeQueuedBacklogDoesNotDelaySchedulerStart(t *testing.T) {
+	previousDelay := startupQueuedReconcilePageDelay
+	startupQueuedReconcilePageDelay = 200 * time.Millisecond
+	defer func() { startupQueuedReconcilePageDelay = previousDelay }()
+
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state")
+	backupDir := filepath.Join(root, "backups")
+
+	seed, err := Open(stateDir, backupDir, "test-password-16b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour).UnixNano()
+	for i := 0; i < 1200; i++ {
+		id := "backlog-" + strconv.Itoa(i)
+		spec := taskrepo.Spec{
+			ID: id, Command: workflow.CommandSearch, Lane: "identify",
+			Priority: workflow.DefaultPriority, CreatedNS: int64(1000 + i), NotBeforeNS: future,
+		}
+		if _, err := seed.tasks.Enqueue("seed-backlog-"+strconv.Itoa(i), spec, []byte(`{"schema":1}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	stages := map[string]bool{}
+	reconcileDone := make(chan struct{})
+	var finishOnce sync.Once
+	logger := func(stage, detail string) {
+		mu.Lock()
+		stages[stage] = true
+		mu.Unlock()
+		if strings.Contains(detail, "queued reconciliation finished") || strings.Contains(detail, "queued reconciliation failed") || strings.Contains(detail, "superseded queued task") {
+			finishOnce.Do(func() { close(reconcileDone) })
+		}
+	}
+	application, err := OpenWithLogger(stateDir, backupDir, "test-password-16b", logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	schedulerStarted := stages["scheduler_start"] && stages["ready"]
+	mu.Unlock()
+	if !schedulerStarted {
+		t.Fatalf("scheduler_start/ready missing at Open return: %v", stages)
+	}
+	select {
+	case <-reconcileDone:
+		t.Fatal("queued backlog reconciliation finished synchronously before Open returned")
+	default:
+	}
+	closed := make(chan error, 1)
+	startedClose := time.Now()
+	go func() { closed <- application.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		if elapsed := time.Since(startedClose); elapsed > 5*time.Second {
+			t.Fatalf("Close waited %s for canceled background reconciliation", elapsed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not cancel background queued reconciliation promptly")
 	}
 }

@@ -151,18 +151,41 @@ func (a *App) recoverOrphanedTasks(ctx context.Context, currentOwner string, log
 	}
 }
 
+// startupQueuedReconcilePageDelay paces the post-start queued backlog scan.
+// It is a variable so startup/race tests can slow the scan down and prove that
+// Open() and scheduler_start no longer wait for it.
+var startupQueuedReconcilePageDelay = 50 * time.Millisecond
+
+func sleepContext(ctx context.Context, delay time.Duration) bool {
+	if delay <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 // reconcileSupersededQueuedTasks performs the workflow-side cleanup after
-// orphan recovery and before any scheduler worker can claim a task. Old retry
-// chains and re-enqueued jobs can leave queued rows whose job now points at a
-// different task or stage; executing one produces a false RECOVERY_REQUIRED
-// review. These rows never crossed Begin, so cancelling the task is side-effect
-// free and does not change the current workflow job.
+// scheduler workers have started. Old retry chains and re-enqueued jobs can
+// leave queued rows whose job now points at a different task or stage;
+// executing one produces a false RECOVERY_REQUIRED review. These rows never
+// crossed Begin, so cancelling the task is side-effect free and does not change
+// the current workflow job. The scan yields between pages so a huge legacy
+// backlog stays low priority and shutdown cancels it promptly.
 func (a *App) reconcileSupersededQueuedTasks(ctx context.Context, log StartupLogger) {
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
 	if log != nil {
 		log("task_recovery", "checking queued tasks against current workflow stages")
 	}
 	prefix := "startup-queued-" + strconv.FormatInt(a.now().UnixNano(), 10)
-	count, err := a.flows.ReconcileQueuedSupersededContext(ctx, prefix, a.now().UnixNano())
+	count, err := a.flows.ReconcileQueuedSupersededThrottledContext(ctx, prefix, a.now().UnixNano(), startupQueuedReconcilePageDelay)
 	if err != nil && !errors.Is(err, context.Canceled) && log != nil {
 		log("task_recovery", "queued reconciliation failed: "+scrub(err.Error()))
 	}
@@ -220,6 +243,9 @@ func (a *App) normalizeLegacyRetrySchedules(ctx context.Context, log StartupLogg
 			break
 		}
 		after = page.Next
+		if !sleepContext(ctx, startupQueuedReconcilePageDelay) {
+			return
+		}
 	}
 	if updated > 0 && log != nil {
 		log("task_recovery", "normalized "+strconv.Itoa(updated)+" legacy retry deadline(s)")

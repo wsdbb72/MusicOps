@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/searchdecision"
@@ -26,6 +27,13 @@ func (r *Repository) ReconcileQueuedSuperseded(requestPrefix string, nowNS int64
 // ReconcileQueuedSuperseded so shutdown can interrupt a long startup scan
 // cleanly without waiting for every page on slow storage.
 func (r *Repository) ReconcileQueuedSupersededContext(ctx context.Context, requestPrefix string, nowNS int64) (int, error) {
+	return r.ReconcileQueuedSupersededThrottledContext(ctx, requestPrefix, nowNS, 0)
+}
+
+// ReconcileQueuedSupersededThrottledContext pauses pageDelay between queued
+// pages. Startup uses this after scheduler_start to drain a large legacy
+// backlog at low priority while remaining cancellation-aware for Close.
+func (r *Repository) ReconcileQueuedSupersededThrottledContext(ctx context.Context, requestPrefix string, nowNS int64, pageDelay time.Duration) (int, error) {
 	if r == nil || requestPrefix == "" || nowNS <= 0 {
 		return 0, dataengine.ErrInvalidRequest
 	}
@@ -88,6 +96,15 @@ func (r *Repository) ReconcileQueuedSupersededContext(ctx context.Context, reque
 				break
 			}
 			after = page.Next
+			if pageDelay > 0 {
+				timer := time.NewTimer(pageDelay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return reconciled, ctx.Err()
+				case <-timer.C:
+				}
+			}
 		}
 	}
 	return reconciled, nil

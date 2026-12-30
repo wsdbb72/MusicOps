@@ -749,7 +749,7 @@ func (a *App) runSubscriptionCheck(playlistID string, manual bool) (map[string]a
 		if reusableCache == nil {
 			reusableCache = &subscriptionReusableCache{}
 		}
-		jobID, reusable, err := a.queueSubscriptionAlbumGroup(playlistID, groupKey, album, members, completeAlbum, reusableCache)
+		jobID, reusable, err := a.queueSubscriptionAlbumGroupWithPriority(playlistID, groupKey, album, members, completeAlbum, reusableCache, workflowPrioritySubscriptionSync)
 		if err != nil {
 			sort.Strings(row.Seen)
 			row.LastResult = "排队未完成：" + err.Error()
@@ -954,6 +954,10 @@ func (a *App) loadSubscriptionReusableIndex(cache *subscriptionReusableCache) er
 // queueSubscriptionAlbumGroup 在同一把 playlist:<baseJobID> 锁内完成分配 ID、
 // 写盘并创建任务，再取消旧任务族；创建失败时不会提前取消旧任务。
 func (a *App) queueSubscriptionAlbumGroup(playlistID, groupKey, album string, members []playlistTrack, completeAlbum bool, cache *subscriptionReusableCache) (string, bool, error) {
+	return a.queueSubscriptionAlbumGroupWithPriority(playlistID, groupKey, album, members, completeAlbum, cache, workflowPriorityDefault)
+}
+
+func (a *App) queueSubscriptionAlbumGroupWithPriority(playlistID, groupKey, album string, members []playlistTrack, completeAlbum bool, cache *subscriptionReusableCache, priority int) (string, bool, error) {
 	baseJobID := subscriptionBaseJobID(playlistID, groupKey)
 	unlockBase := a.lockKey("playlist:" + baseJobID)
 	defer unlockBase()
@@ -961,7 +965,7 @@ func (a *App) queueSubscriptionAlbumGroup(playlistID, groupKey, album string, me
 	if err != nil || reusable {
 		return jobID, reusable, err
 	}
-	if err := a.queueSubscriptionAlbum(jobID, playlistID, album, members, completeAlbum); err != nil {
+	if err := a.queueSubscriptionAlbumWithPriority(jobID, playlistID, album, members, completeAlbum, priority); err != nil {
 		return "", false, err
 	}
 	if replacing {
@@ -1053,6 +1057,10 @@ func appleMusicChartEvidenceSubjectID(kind, albumID, artist, album, title string
 }
 
 func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []playlistTrack, completeAlbum bool) error {
+	return a.queueSubscriptionAlbumWithPriority(jobID, playlistID, album, tracks, completeAlbum, workflowPriorityDefault)
+}
+
+func (a *App) queueSubscriptionAlbumWithPriority(jobID, playlistID, album string, tracks []playlistTrack, completeAlbum bool, priority int) error {
 	if !workflow.ValidID(jobID) {
 		return fmt.Errorf("订阅任务 ID 无效：%q", jobID)
 	}
@@ -1209,9 +1217,12 @@ func (a *App) queueSubscriptionAlbum(jobID, playlistID, album string, tracks []p
 	if len(label) > 500 {
 		label = label[:500]
 	}
+	if priority <= 0 {
+		priority = workflowPriorityDefault
+	}
 	_, err = a.flows.Start(boundedReviewRequestID("start-"+jobID), workflow.Start{
 		JobID: jobID, BatchID: jobID, Scene: "playlist", Stage: "identifying", Label: label,
-		Priority: 10, SourceTrackIDs: ids, MatchedCount: uint64(len(ids)), Payload: raw,
+		Priority: priority, SourceTrackIDs: ids, MatchedCount: uint64(len(ids)), Payload: raw,
 		NowNS: a.now().UnixNano(),
 	})
 	if err != nil {

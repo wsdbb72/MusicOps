@@ -422,10 +422,11 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 	// Recovery must finish before workers can claim. Starting both at once let
 	// the scheduler execute an old queued retry while startup recovery was
 	// changing the same workflow, producing hundreds of false
-	// RECOVERY_REQUIRED reviews. Run the ordered recovery -> runner.Start
-	// sequence in a lifecycle-tracked goroutine and wait up to 5s synchronously:
-	// small/normal stores complete before New() returns, while multi-GB stores
-	// on loaded storage no longer block :8080 / /healthz for tens of minutes.
+	// RECOVERY_REQUIRED reviews. Only the bounded running/recovery_required
+	// scan stays synchronous: a large queued backlog (hundreds of thousands of
+	// rows) is reconciled after scheduler_start in a throttled background pass
+	// so workers become live within seconds. Claimed queued rows are still
+	// guarded by BeforeExecute/ReconcileClaimedSuperseded.
 	bootstrapDone := make(chan error, 1)
 	app.startBackgroundContext("scheduler-bootstrap", func(ctx context.Context) {
 		progress("tag_writeback", "recovering interrupted tag writeback runs")
@@ -436,18 +437,8 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 			bootstrapDone <- nil
 			return
 		}
-		app.normalizeLegacyRetrySchedules(ctx, progress)
-		if ctx.Err() != nil {
-			bootstrapDone <- nil
-			return
-		}
 		progress("task_recovery", "recovering orphaned tasks before starting scheduler workers")
 		app.recoverOrphanedTasks(ctx, runner.Owner(), progress)
-		if ctx.Err() != nil {
-			bootstrapDone <- nil
-			return
-		}
-		app.reconcileSupersededQueuedTasks(ctx, progress)
 		if ctx.Err() != nil {
 			bootstrapDone <- nil
 			return
@@ -458,6 +449,17 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 			bootstrapDone <- startErr
 			return
 		}
+		// Queued cleanup is bookkeeping only and never blocks the scheduler or
+		// HTTP readiness. It is lifecycle-tracked so Close cancels it before
+		// runner.Stop and engine shutdown, and it yields between pages to leave
+		// storage and CPU for live workers.
+		app.startBackgroundContext("queued-reconcile", func(reconcileCtx context.Context) {
+			app.normalizeLegacyRetrySchedules(reconcileCtx, progress)
+			if reconcileCtx.Err() != nil {
+				return
+			}
+			app.reconcileSupersededQueuedTasks(reconcileCtx, progress)
+		})
 		bootstrapDone <- nil
 	})
 	select {

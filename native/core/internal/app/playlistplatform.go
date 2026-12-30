@@ -62,9 +62,14 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 		Enqueue       bool   `json:"enqueue"`
 		Mode          string `json:"mode"`
 		IncludeTracks bool   `json:"include_tracks"`
+		Priority      int    `json:"priority"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
+		return
+	}
+	if body.Priority < 0 || body.Priority > 9999 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "优先级须为 1-9999"})
 		return
 	}
 	// The field accepts a share link as well as a bare id: pasting the link
@@ -155,7 +160,7 @@ func (a *App) fetchPlaylist(w http.ResponseWriter, r *http.Request) {
 	}
 	jobID := ""
 	if (complete || canonicalReused) && body.Enqueue && slug != "" {
-		jobID, err = a.startPlaylistJob(slug, canonical, body.Mode)
+		jobID, err = a.startPlaylistJob(slug, canonical, body.Mode, body.Priority)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "code": "PLAYLIST_JOB_UNAVAILABLE", "error": "歌单已读取，但没有创建任务：" + err.Error()})
 			return
@@ -617,7 +622,10 @@ func (a *App) writeSavedPlaylist(slug, name string, tracks []playlistTrack) erro
 // walks the list in the fallback stage: it reads incoming/playlist-<job>.m3u,
 // records the tracklist as evidence and stops in needs_review, because the
 // per-track download decisions are not this stage's to make.
-func (a *App) startPlaylistJob(slug string, remote remotePlaylist, mode string) (string, error) {
+func (a *App) startPlaylistJob(slug string, remote remotePlaylist, mode string, priority int) (string, error) {
+	if priority <= 0 {
+		priority = workflowPriorityDefault
+	}
 	jobID := "pl-" + slug + "-" + strconv.FormatInt(a.now().UnixNano(), 36)
 	if err := os.MkdirAll(a.workPath("incoming"), 0o700); err != nil {
 		return "", err
@@ -654,7 +662,7 @@ func (a *App) startPlaylistJob(slug string, remote remotePlaylist, mode string) 
 	}
 	if _, err := a.flows.Start(boundedReviewRequestID("start-"+jobID), workflow.Start{
 		JobID: jobID, BatchID: jobID, Scene: "playlist", Stage: "identifying", Label: remote.Name,
-		Priority: 10, SourceTrackIDs: ids, MatchedCount: uint64(len(ids)), Payload: raw, NowNS: a.now().UnixNano(),
+		Priority: priority, SourceTrackIDs: ids, MatchedCount: uint64(len(ids)), Payload: raw, NowNS: a.now().UnixNano(),
 	}); err != nil {
 		_ = os.Remove(filepath.Join(dir, playlistFileName(jobID)))
 		return "", err

@@ -524,3 +524,47 @@ func TestAppleMusicChartTopSongsRejectsUntrustedRedirect(t *testing.T) {
 		t.Fatalf("untrusted redirect target was followed %d times", evilHit.Load())
 	}
 }
+
+func TestAppleMusicChartRunAcceptsLimitAndQueuesPriorityTwo(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/us/music/most-played/7/albums.json" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"feed":{"results":[{"id":"701","name":"Limits Album","artistName":"Limits Artist"}]}}`)
+	}))
+	defer server.Close()
+	chartTestUseServer(t, server)
+
+	application := newApp(t)
+	application.neteaseBases = map[string]string{"api": "http://127.0.0.1:1"}
+	rec, _ := chartTestRequest(t, application.saveAppleMusicChartsSubscription, http.MethodPost, "/v1/subscriptions/applemusic-charts", map[string]any{
+		"storefront": "us", "period": "daily", "enabled": true, "limit": 100,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec, _ := chartTestRequest(t, application.runAppleMusicChartsSubscriptionNow, http.MethodPost, "/v1/subscriptions/applemusic-charts/run", map[string]any{
+		"storefront": "us", "period": "daily", "chart_kind": "albums", "limit": -1,
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("negative limit status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec, run := chartTestRequest(t, application.runAppleMusicChartsSubscriptionNow, http.MethodPost, "/v1/subscriptions/applemusic-charts/run", map[string]any{
+		"storefront": "us", "period": "daily", "chart_kind": "albums", "limit": 7,
+	})
+	if rec.Code != http.StatusOK || run["ok"] != true || run["limit"] != float64(7) || run["queued"] != float64(1) || run["playlist_id"] != "applemusic-charts-us-daily" {
+		t.Fatalf("run status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	ids, _ := run["job_ids"].([]any)
+	if len(ids) != 1 {
+		t.Fatalf("job_ids=%+v", run["job_ids"])
+	}
+	jobID, _ := ids[0].(string)
+	job, err := application.flows.Job(jobID)
+	if err != nil || job == nil {
+		t.Fatalf("job %q: %+v err=%v", jobID, job, err)
+	}
+	if job.Priority != workflowPriorityChart {
+		t.Fatalf("chart job priority=%d want %d", job.Priority, workflowPriorityChart)
+	}
+}

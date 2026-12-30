@@ -366,16 +366,21 @@ func validJob(job Job) bool {
 	return true
 }
 
+// DefaultPriority is the queue priority for work that did not request an
+// explicit interactive tier (for example historical batch backfill). Lower
+// numeric priorities are claimed first by taskrepo.
+const DefaultPriority = 10
+
 func jobPriority(job Job) int {
 	if job.Priority <= 0 {
-		return 1
+		return DefaultPriority
 	}
 	return job.Priority
 }
 
 func normalizedPriority(priority int) int {
 	if priority == 0 {
-		return 1
+		return DefaultPriority
 	}
 	return priority
 }

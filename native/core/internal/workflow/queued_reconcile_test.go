@@ -1,9 +1,12 @@
 package workflow
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/taskrepo"
@@ -153,5 +156,32 @@ func TestReconcileClaimedCancelsDuplicateBeforeBegin(t *testing.T) {
 	job, err := repo.Job("search:album1")
 	if err != nil || job == nil || job.ActiveTaskID != "search:album1" || job.Stage != "searching" {
 		t.Fatalf("job changed: %+v err=%v", job, err)
+	}
+}
+
+func TestReconcileQueuedSupersededThrottledContextCancelStopsDuringPageYield(t *testing.T) {
+	repo, tasks := fixture(t)
+	// More than one 200-row page so the throttled scan reaches its yield.
+	for i := 0; i < 260; i++ {
+		id := "queued-yield-" + strconv.Itoa(i)
+		if _, err := tasks.Enqueue("seed-yield-"+strconv.Itoa(i), taskrepo.Spec{ID: id, Command: cmdSearch, Lane: "identify", Priority: 10, CreatedNS: int64(1000 + i)}, []byte("{}")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := repo.ReconcileQueuedSupersededThrottledContext(ctx, "throttled-cancel", 5000, 5*time.Second)
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("throttled reconciliation did not stop promptly after cancel")
 	}
 }

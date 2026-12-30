@@ -62,7 +62,11 @@ func (a *App) identifyPlaylist(ctx context.Context, execution *scheduler.Executi
 		for i := range indices {
 			indices[i] = i
 		}
-		report, enqueueErr := a.enqueuePlaylistTracks(ctx, plan.RootJobID, rows, indices, playlistEnqueueOptions{AlbumCompletion: true})
+		priority := workflowPriorityDefault
+		if job, jobErr := a.flows.Job(plan.RootJobID); jobErr == nil && job != nil && job.Priority > 0 {
+			priority = job.Priority
+		}
+		report, enqueueErr := a.enqueuePlaylistTracks(ctx, plan.RootJobID, rows, indices, playlistEnqueueOptions{AlbumCompletion: true, Priority: priority})
 		if enqueueErr != nil {
 			complete.Message = "歌单已读取 " + fmt.Sprint(len(rows)) + " 首，但任务没有创建：" + enqueueErr.Error()
 			if _, err := a.flows.Complete(intentID("playlist", token.ID, token.Fence), token, complete); err != nil {

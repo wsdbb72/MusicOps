@@ -1,3 +1,10 @@
+MusicOps 1.1.39
+
+- **修复启动阶段 `task_recovery` 阻塞 `scheduler_start`（P0）**：启动时仅同步恢复少量 `running` / `recovery_required` / `interrupted` 任务，秒级进入 `scheduler_start`；大队列 `queued` 历史重试规范化与失效排队清理改为在 `scheduler_start` 之后由生命周期管理的低优先级后台任务分批限速执行，每页休眠并感知 `ctx.Done()`，`Close()` 可立即优雅退出且不与 `runner.Stop()` 竞争。补充大队列快速启动与取消的 `-race` 测试。
+- **任务优先级分级出队（P1）**：工作流默认优先级调整为 10；用户单曲点歌 / Open API 单曲请求为 1，Apple Music 榜单订阅、榜单导入与热歌榜为 2，普通用户订阅歌单增量同步与交互式媒体入库为 5，历史批量回填保持默认 10。`/v1/playlists/fetch` 与 `/v1/playlists/enqueue` 支持可选 `priority`，并按 `task-index` 数值升序优先出队；补充 taskrepo 出队顺序、工作流默认优先级与榜单优先级测试。
+- **Apple Music 榜单运行接口契约对齐**：`POST /v1/subscriptions/applemusic-charts/run` 支持可选 `limit` / `chart_limit` 临时限制本次抓取数量（不改写订阅持久化配置），响应返回 `playlist_id` 与 `name`，并对非法负数限制返回明确 `INVALID_REQUEST`；配合服务端脚本先保存订阅再以合法 `playlist_id` 运行。
+- **验证**：`go vet ./...` 通过；`go test -race ./internal/workflow ./internal/taskrepo ./internal/scheduler` 通过，`internal/app` 除本机缺少 ffmpeg 的既有转码测试外全量通过。
+
 MusicOps 1.1.36
 
 - **第三方播放器个人订阅开放接口与排行榜安全/一致性加固（全量审阅 P2 & 关键 P3 修复）**：

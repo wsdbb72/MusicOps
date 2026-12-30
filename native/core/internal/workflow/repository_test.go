@@ -38,6 +38,20 @@ func startPlaylist(t *testing.T, repo *Repository) {
 	}
 }
 
+func TestWorkflowDefaultPriorityIsTenForQueuedBacklog(t *testing.T) {
+	repo, tasks := fixture(t)
+	start := playlist(1000)
+	start.Priority = 0
+	result, err := repo.Start("start-default-priority", start)
+	if err != nil || result.Job == nil || result.Job.Priority != 10 {
+		t.Fatalf("start=%+v err=%v", result.Job, err)
+	}
+	first, err := tasks.Get("album1")
+	if err != nil || first == nil || first.Priority != 10 {
+		t.Fatalf("first=%+v err=%v", first, err)
+	}
+}
+
 func TestWorkflowPriorityPropagatesToFollowupStages(t *testing.T) {
 	repo, tasks := fixture(t)
 	start := playlist(1000)
@@ -182,7 +196,7 @@ func TestReplayRejectsADifferentIntent(t *testing.T) {
 func TestSuccessorCollisionRollsBackTheWholeStage(t *testing.T) {
 	repo, tasks := fixture(t)
 	startPlaylist(t, repo)
-	if _, err := tasks.Enqueue("seed", taskrepo.Spec{ID: "search:album1", Command: "identify_metadata", Lane: "identify", Priority: 1, CreatedNS: 1500}, []byte("occupied")); err != nil {
+	if _, err := tasks.Enqueue("seed", taskrepo.Spec{ID: "search:album1", Command: "identify_metadata", Lane: "identify", Priority: DefaultPriority, CreatedNS: 1500}, []byte("occupied")); err != nil {
 		t.Fatal(err)
 	}
 	token := begin(t, tasks, "album1", "identify")

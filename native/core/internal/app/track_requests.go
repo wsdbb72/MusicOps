@@ -115,6 +115,7 @@ type trackRequestCreateBody struct {
 }
 
 type trackRequestRecord struct {
+	PendingStart bool                `json:"pending_start,omitempty"`
 	RequestID    string              `json:"request_id"`
 	BatchID      string              `json:"batch_id"`
 	UserID       string              `json:"user_id"`
@@ -161,9 +162,10 @@ type trackRequestStoreFile struct {
 }
 
 type trackRequestStore struct {
-	mu   sync.Mutex
-	path string
-	now  func() time.Time
+	recovering bool
+	mu         sync.Mutex
+	path       string
+	now        func() time.Time
 }
 
 func newTrackRequestStore(path string, now func() time.Time) *trackRequestStore {
@@ -514,14 +516,19 @@ func (a *App) buildTrackRequestItemView(rec *trackRequestRecord, includeDetails 
 // isTrackAlreadyInLibrary checks local library records and archive entries while
 // respecting version qualifiers (Live/Remix/Acoustic/etc.) to prevent studio vs
 // live mismatches.
-func (a *App) isTrackAlreadyInLibrary(ctx context.Context, artist, album, title string, durationMS int64, exactVersion bool) bool {
+func (a *App) isTrackAlreadyInLibrary(ctx context.Context, artist, album, title string, durationMS int64, exactVersion bool) (bool, error) {
 	if a == nil || a.engine == nil || strings.TrimSpace(title) == "" {
-		return false
+		return false, nil
 	}
 	wantVer := extractVersionTokens(title, album)
 	// Fast direct check against durable archive entries first (works even without
 	// a library scan snapshot and guarantees version-token parity).
-	if entries, err := audiorelease.ListIndexed(a.engine); err == nil && len(entries) > 0 {
+	var unavailable error
+	entries, err := audiorelease.ListIndexed(a.engine)
+	if err != nil {
+		return false, err
+	}
+	if len(entries) > 0 {
 		wantTitle := normalizeKey(title)
 		wantArtist := artistnorm.Key(artist)
 		for _, e := range entries {
@@ -547,18 +554,37 @@ func (a *App) isTrackAlreadyInLibrary(ctx context.Context, artist, album, title 
 					continue
 				}
 			}
-			return true
+			if !e.FilePresent {
+				continue
+			}
+			unchanged, statErr := e.CheckPresenceUnchanged()
+			if statErr != nil {
+				if !os.IsNotExist(statErr) {
+					unavailable = statErr
+				} else if e.LibraryDir != "" {
+					if _, rootErr := os.Stat(e.LibraryDir); rootErr != nil {
+						unavailable = rootErr
+					}
+				}
+				continue
+			}
+			if unchanged {
+				return true, nil
+			}
 		}
 	}
 	// Fallback to the full playlist library index (only when version tokens are
 	// empty and exactVersion is not forcing strict album parity, to avoid
 	// studio tracks masking a requested Live/Remix edition).
+	if unavailable != nil {
+		return false, unavailable
+	}
 	if wantVer != "" || exactVersion {
-		return false
+		return false, nil
 	}
 	library, err := a.loadPlaylistLibrary()
 	if err != nil {
-		return false
+		return false, err
 	}
 	row := playlistTrack{
 		Artist: artist,
@@ -568,24 +594,93 @@ func (a *App) isTrackAlreadyInLibrary(ctx context.Context, artist, album, title 
 	if durationMS > 0 {
 		row.Duration = strconv.FormatFloat(float64(durationMS)/1000.0, 'f', 3, 64)
 	}
-	snapshotMode := len(library.scanFiles) > 0
 	library.ctx = ctx
-	library.useIndexSnapshot = snapshotMode
-	var present []bool
-	if snapshotMode {
-		present, err = playlistPresenceForIndexSnapshotContext(ctx, library, []playlistTrack{row})
-	} else {
-		present, err = playlistPresenceForIndexContext(ctx, freshPlaylistVerificationIndex(library), []playlistTrack{row})
+	present, err := playlistPresenceForIndexContext(ctx, freshPlaylistVerificationIndex(library), []playlistTrack{row})
+	return len(present) == 1 && present[0], err
+}
+
+// One durable request attempt always maps to the same workflow, including
+// recovery after Start succeeded but the acknowledgement could not be saved.
+func trackAttemptID(rec *trackRequestRecord, attempt int) string {
+	seed := fmt.Sprintf("%s/%s/%d", rec.RequestID, rec.Fingerprint, attempt)
+	sum := sha256.Sum256([]byte(seed))
+	return "trjob-" + hex.EncodeToString(sum[:16])
+}
+
+// Caller holds store.mu. Only dispatch intents already committed to disk.
+func (a *App) dispatchTrackStartsLocked(store *trackRequestStore, doc trackRequestStoreFile) error {
+	var failures []error
+	changed := false
+	now := store.now().UTC()
+	for _, rec := range doc.Requests {
+		if rec == nil || !rec.PendingStart || now.After(rec.ExpiresAt) {
+			continue
+		}
+		if a.flows == nil {
+			return errors.New("workflow store unavailable")
+		}
+		job, err := a.flows.Job(rec.JobID)
+		if err == nil && job == nil {
+			err = a.enqueueSingleTrackRequest(rec)
+		}
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		rec.PendingStart = false
+		changed = true
 	}
-	return err == nil && len(present) == 1 && present[0]
+	if changed {
+		if err := store.saveLocked(doc); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// One recovery worker per store, only at startup or after a failed dispatch.
+func (a *App) recoverTrackStartsLocked(store *trackRequestStore) {
+	if store.recovering {
+		return
+	}
+	store.recovering = true
+	a.startBackgroundContext("track-request-recovery", func(ctx context.Context) {
+		for ctx.Err() == nil {
+			store.mu.Lock()
+			doc, err := store.loadLocked()
+			if err == nil {
+				err = a.dispatchTrackStartsLocked(store, doc)
+			}
+			if err == nil {
+				store.recovering = false
+			}
+			store.mu.Unlock()
+			if err == nil {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(30 * time.Second):
+			}
+		}
+	})
+}
+
+func (a *App) saveTrackIntentsLocked(store *trackRequestStore, doc trackRequestStoreFile) error {
+	if err := store.saveLocked(doc); err != nil {
+		return err
+	}
+	if err := a.dispatchTrackStartsLocked(store, doc); err != nil {
+		a.recoverTrackStartsLocked(store)
+	}
+	return nil
 }
 
 // enqueueSingleTrackRequest submits one track request asynchronously into the
 // MusicOps workflow queue without waiting for search/download completion.
-func (a *App) enqueueSingleTrackRequest(batchID string, rec *trackRequestRecord, attempt int) (string, error) {
-	if a == nil || a.flows == nil {
-		return "", errors.New("workflow store unavailable")
-	}
+func (a *App) enqueueSingleTrackRequest(rec *trackRequestRecord) error {
+	batchID, jobID := rec.BatchID, rec.JobID
 	artist := strings.TrimSpace(rec.Artist)
 	title := strings.TrimSpace(rec.Title)
 	album := normalizePlaylistAlbumTitle(rec.Album)
@@ -613,9 +708,6 @@ func (a *App) enqueueSingleTrackRequest(batchID string, rec *trackRequestRecord,
 	if rec.DurationMS > 0 && rec.DurationMS <= 24*3600*1000 {
 		expectedDuration = int((rec.DurationMS + 500) / 1000)
 	}
-	seed := fmt.Sprintf("%s/%s/%d/%d", rec.RequestID, rec.Fingerprint, attempt, a.now().UnixNano())
-	sum := sha256.Sum256([]byte(seed))
-	jobID := "trjob-" + hex.EncodeToString(sum[:8])
 
 	evPayload, _ := json.Marshal(map[string]any{
 		"origin":        rec.Origin,
@@ -665,7 +757,7 @@ func (a *App) enqueueSingleTrackRequest(batchID string, rec *trackRequestRecord,
 	}
 	raw, err := json.Marshal(plan)
 	if err != nil {
-		return "", err
+		return err
 	}
 	label := title
 	if artist != "" {
@@ -682,9 +774,9 @@ func (a *App) enqueueSingleTrackRequest(batchID string, rec *trackRequestRecord,
 		Evidence: []workflow.EvidenceInput{plan.evidence()},
 		NowNS:    a.now().UnixNano(),
 	}); err != nil {
-		return "", err
+		return err
 	}
-	return jobID, nil
+	return nil
 }
 
 // openTrackRequestsMe handles GET /v1/open/track-requests/me.
@@ -892,7 +984,12 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 			p.rejectMsg = "至少需要提供歌手（artist/artists）或有效的来源平台与曲目 ID"
 		default:
 			p.fingerprint = buildTrackFingerprint(artist, title, album, normSource, item.ExactVersion)
-			p.inLibrary = a.isTrackAlreadyInLibrary(r.Context(), artist, album, title, item.DurationMS, item.ExactVersion)
+			var checkErr error
+			p.inLibrary, checkErr = a.isTrackAlreadyInLibrary(r.Context(), artist, album, title, item.DurationMS, item.ExactVersion)
+			if checkErr != nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": "暂时无法核验曲库，请稍后重试"})
+				return
+			}
 		}
 		prepared[idx] = p
 	}
@@ -1040,22 +1137,12 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 				rec.Message = firstNonEmpty(liveMsg, "已复用在途入库任务")
 				summary["in_progress"]++
 			} else {
-				jobID, enqueueErr := a.enqueueSingleTrackRequest(batchID, rec, 0)
-				if enqueueErr != nil {
-					rec.Status = trackStatusFailed
-					rec.ErrorCode = "ENQUEUE_FAILED"
-					rec.Message = "提交入库队列失败，请稍后重试"
-					rec.Retryable = true
-					summary["rejected"]++
-				} else {
-					rec.JobID = jobID
-					rec.Status = trackStatusQueued
-					rec.Reused = false
-					rec.Retryable = false
-					rec.Message = "已加入入库队列"
-					inFlightByFP[rec.Fingerprint] = rec
-					summary["accepted"]++
-				}
+				rec.JobID = trackAttemptID(rec, 0)
+				rec.PendingStart = true
+				rec.Status = trackStatusQueued
+				rec.Message = "已加入入库队列"
+				inFlightByFP[rec.Fingerprint] = rec
+				summary["accepted"]++
 			}
 		}
 
@@ -1078,7 +1165,7 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 	if idemKey != "" {
 		doc.Idempotency[profile.UserID+"\x00"+idemKey] = batchID
 	}
-	if err := store.saveLocked(doc); err != nil {
+	if err := a.saveTrackIntentsLocked(store, doc); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "STORE_UNAVAILABLE", "error": "保存请求记录失败"})
 		return
 	}
@@ -1383,11 +1470,8 @@ func (a *App) openRetryTrackRequest(w http.ResponseWriter, r *http.Request) {
 
 	prevJobID := rec.JobID
 	nextAttempt := rec.RetryCount + 1
-	newJobID, err := a.enqueueSingleTrackRequest(rec.BatchID, rec, nextAttempt)
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "ENQUEUE_FAILED", "error": "重新入队失败，请稍后重试"})
-		return
-	}
+	newJobID := trackAttemptID(rec, nextAttempt)
+	rec.PendingStart = true
 	rec.JobID = newJobID
 	rec.Status = trackStatusQueued
 	rec.Reused = false
@@ -1400,7 +1484,7 @@ func (a *App) openRetryTrackRequest(w http.ResponseWriter, r *http.Request) {
 	if batch := doc.Batches[rec.BatchID]; batch != nil {
 		batch.UpdatedAt = now
 	}
-	if err := store.saveLocked(doc); err != nil {
+	if err := a.saveTrackIntentsLocked(store, doc); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "STORE_UNAVAILABLE"})
 		return
 	}

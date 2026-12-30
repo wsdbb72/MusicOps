@@ -161,11 +161,31 @@ func (a *App) recycleWAV(source, output string) error {
 	if _, err := os.Stat(dest); err == nil {
 		dest = filepath.Join(dir, strings.TrimSuffix(name, filepath.Ext(name))+"-"+strconvHex(a.now().UnixNano())+filepath.Ext(name))
 	}
-	if err := os.Rename(source, dest); err != nil {
+	// Reserve the destination and persist a restore receipt before moving audio.
+	note, err := json.Marshal(map[string]string{"original": source, "output": output, "recycled": dest})
+	if err != nil {
 		return err
 	}
-	note, _ := json.Marshal(map[string]string{"original": source, "output": output, "recycled": dest})
-	return os.WriteFile(dest+".json", note, 0o600)
+	receipt := dest + ".json"
+	f, err := os.OpenFile(receipt, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(note); err == nil {
+		err = f.Sync()
+	}
+	err = errors.Join(err, f.Close())
+	if err == nil {
+		if _, e := os.Lstat(dest); !os.IsNotExist(e) {
+			err = fs.ErrExist
+		} else {
+			err = os.Rename(source, dest)
+		}
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(receipt))
+	}
+	return nil
 }
 
 func strconvHex(v int64) string {

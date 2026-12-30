@@ -433,6 +433,18 @@ func waitRootPublished(t *testing.T, application *App, rootID string) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	family, err := application.flows.Family(rootID)
+	if err != nil {
+		t.Logf("family lookup: %v", err)
+	}
+	for _, job := range family {
+		task, err := application.tasks.Get(job.ActiveTaskID)
+		if err != nil || task == nil {
+			t.Logf("job=%s stage=%s task lookup: %v", job.ID, job.Stage, err)
+			continue
+		}
+		t.Logf("job=%s stage=%s state=%s phase=%s message=%s", job.ID, job.Stage, task.State, task.Phase, task.Message)
+	}
 	t.Fatal("root publish did not complete for", rootID)
 }
 

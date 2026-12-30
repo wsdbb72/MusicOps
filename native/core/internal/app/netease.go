@@ -878,6 +878,10 @@ func (a *App) neteasePreferredCoverBytes(ctx context.Context, song *neteaseSong)
 				return cover, nil
 			}
 		}
+		// Local fixtures must not fall through to public artwork catalogues.
+		if a.neteaseBases != nil {
+			return a.neteaseCoverBytes(ctx, song)
+		}
 		if cover, err := a.appleOriginalCoverBytes(ctx, song); err == nil {
 			return cover, nil
 		}

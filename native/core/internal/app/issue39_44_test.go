@@ -158,6 +158,15 @@ func TestTrackRequestReadOnlyStoreAndReplay(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Run("windows readonly file", func(t *testing.T) {
 			runTrackRequestSaveFailureReplay(t, func(s *trackRequestStore, fail bool) {
+				if fail {
+					// A read-only store can only block replacement once it exists;
+					// seed a valid empty store before applying the read-only bit.
+					if _, err := os.Stat(s.path); os.IsNotExist(err) {
+						if err := os.WriteFile(s.path, []byte("{}\n"), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
 				mode := os.FileMode(0600)
 				if fail {
 					mode = 0400

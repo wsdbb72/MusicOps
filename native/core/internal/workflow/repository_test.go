@@ -822,3 +822,59 @@ func TestReconcileLibrarySatisfiedRootClosesOnlySafeAcquisitionFailures(t *testi
 		t.Fatal("quality upgrade was falsely closed", changed, err)
 	}
 }
+
+func TestEffectivePriorityInfersLegacyChartAndSubscriptionJobs(t *testing.T) {
+	cases := []struct {
+		job  Job
+		want int
+	}{
+		{Job{ID: "sub-applemusic-charts-legacy"}, 2},
+		{Job{ID: "search:sub-applemusic-charts-abc-r-123", BatchID: "sub-applemusic-charts-abc"}, 2},
+		{Job{ID: "sub-netease-590536461-abc"}, 5},
+		{Job{ID: "process:search:sub-netease-590536461-abc", BatchID: "sub-netease-590536461-abc"}, 5},
+		{Job{ID: "search:trjob-abcdef0123456789", BatchID: "batch-1"}, 1},
+		{Job{ID: "sub-backfill-590536461-b000"}, 10},
+		{Job{ID: "ordinary-job"}, 10},
+		{Job{ID: "sub-applemusic-charts-x", Priority: 7}, 7},
+	}
+	for _, tc := range cases {
+		if got := EffectivePriority(tc.job); got != tc.want {
+			t.Fatalf("EffectivePriority(%+v)=%d want %d", tc.job, got, tc.want)
+		}
+	}
+}
+
+func TestLegacyChartJobFollowupsKeepChartPriorityAcrossStages(t *testing.T) {
+	repo, tasks := fixture(t)
+	start := playlist(1000)
+	start.JobID = "sub-applemusic-charts-legacy"
+	start.BatchID = start.JobID
+	start.Priority = 2
+	result, err := repo.Start("start-legacy-chart", start)
+	if err != nil || result.Job == nil {
+		t.Fatal(result, err)
+	}
+	legacy := *result.Job
+	legacy.Priority = 0 // simulate a job persisted before the priority field existed
+	token := begin(t, tasks, start.JobID, "identify")
+	in := handoff(3000)
+	in.JobID = start.JobID
+	followups, _, child, err := planFollowups(legacy, in, nil)
+	if err != nil || len(followups) != 1 || followups[0].Spec.Priority != 2 {
+		t.Fatalf("followups=%+v err=%v", followups, err)
+	}
+	if child == nil || child.Job == nil || child.Job.Priority != 2 {
+		t.Fatalf("child=%+v", child)
+	}
+	if _, err := repo.Complete("complete-legacy-chart", token, in); err != nil {
+		t.Fatal(err)
+	}
+	search, err := tasks.Get("search:" + start.JobID)
+	if err != nil || search == nil || search.Priority != 2 {
+		t.Fatalf("search=%+v err=%v", search, err)
+	}
+	childJob, err := repo.Job("search:" + start.JobID)
+	if err != nil || childJob == nil || childJob.Priority != 2 {
+		t.Fatalf("childJob=%+v err=%v", childJob, err)
+	}
+}

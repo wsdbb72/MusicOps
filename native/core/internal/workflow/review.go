@@ -364,6 +364,7 @@ func (r *Repository) reviewAcceptHeld(requestID string, job Job, in ReviewDecisi
 	}
 	childID := processJobID(job.ID)
 	child := job
+	child.Priority = jobPriority(job)
 	child.ID = childID
 	child.ParentJobID = job.ID
 	child.RootID = job.RootID
@@ -896,6 +897,7 @@ func (r *Repository) reviewAccept(requestID string, job Job, task *taskrepo.Task
 	}
 	childID := processJobID(job.ID)
 	child := job
+	child.Priority = jobPriority(job)
 	child.ID = childID
 	child.ParentJobID = job.ID
 	child.RootID = job.RootID

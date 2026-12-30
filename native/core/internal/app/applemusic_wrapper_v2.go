@@ -180,6 +180,8 @@ func appleMusicWrapperV2HTTPError(status int, raw []byte) error {
 		return errors.New("登录会话已过期，请重新开始登录")
 	case "worker_busy":
 		return errors.New("wrapper 正忙，请稍后重试")
+	case "worker_io_error":
+		return errors.New("wrapper worker I/O 异常（worker_io_error），请稍后重试")
 	case "worker_unavailable", "worker_timeout":
 		return errors.New("wrapper 服务暂时不可用，请稍后重试")
 	case "invalid_params", "invalid_json", "invalid_request":

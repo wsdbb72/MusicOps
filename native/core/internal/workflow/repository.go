@@ -513,6 +513,7 @@ func planFollowups(job Job, in Complete, decision *searchdecision.Decision) ([]t
 	if newJob {
 		owner = id
 		next := job
+		next.Priority = jobPriority(job)
 		next.ID = id
 		next.ParentJobID = job.ID
 		next.RootID = job.RootID

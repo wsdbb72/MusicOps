@@ -372,10 +372,36 @@ func validJob(job Job) bool {
 const DefaultPriority = 10
 
 func jobPriority(job Job) int {
-	if job.Priority <= 0 {
-		return DefaultPriority
+	return EffectivePriority(job)
+}
+
+// EffectivePriority returns the persisted priority or, for legacy jobs created
+// before the priority field existed, infers the intended tier from their
+// immutable subscription/request identifiers. Child jobs inherit the parent's
+// BatchID so prefixed stage IDs (search:, process:, stage:) keep the tier.
+func EffectivePriority(job Job) int {
+	if job.Priority > 0 {
+		return job.Priority
 	}
-	return job.Priority
+	for _, value := range []string{job.BatchID, job.ID} {
+		lower := strings.ToLower(value)
+		if lower == "" {
+			continue
+		}
+		if strings.Contains(lower, "sub-backfill-") {
+			continue
+		}
+		if strings.Contains(lower, "sub-applemusic-charts-") || lower == "applemusic-charts" || strings.HasPrefix(lower, "applechart-") {
+			return 2
+		}
+		if strings.Contains(lower, "trjob-") {
+			return 1
+		}
+		if strings.HasPrefix(lower, "sub-") || strings.Contains(lower, "sub-netease-") || strings.Contains(lower, "sub-applemusic-") {
+			return 5
+		}
+	}
+	return DefaultPriority
 }
 
 func normalizedPriority(priority int) int {

@@ -2155,7 +2155,7 @@ func (a *App) startPlaylistAlbumJobWithStatus(ctx context.Context, client *music
 		return "", false, err
 	}
 	if existing != nil {
-		if !existing.CancelRequested && playlistJobTargetReusable(existing.Stage) {
+		if !existing.CancelRequested && playlistJobTargetReusable(existing.Stage) && workflow.EffectivePriority(*existing) <= priority {
 			return baseJobID, true, nil
 		}
 		var reusedReplacement bool

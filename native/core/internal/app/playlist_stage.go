@@ -63,8 +63,8 @@ func (a *App) identifyPlaylist(ctx context.Context, execution *scheduler.Executi
 			indices[i] = i
 		}
 		priority := workflowPriorityDefault
-		if job, jobErr := a.flows.Job(plan.RootJobID); jobErr == nil && job != nil && job.Priority > 0 {
-			priority = job.Priority
+		if job, jobErr := a.flows.Job(plan.RootJobID); jobErr == nil && job != nil {
+			priority = workflow.EffectivePriority(*job)
 		}
 		report, enqueueErr := a.enqueuePlaylistTracks(ctx, plan.RootJobID, rows, indices, playlistEnqueueOptions{AlbumCompletion: true, Priority: priority})
 		if enqueueErr != nil {

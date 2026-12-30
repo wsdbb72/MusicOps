@@ -1,3 +1,9 @@
+MusicOps 1.1.44
+
+- **修复历史榜单/订阅任务下游优先级丢失（P0）**：旧版未持久化 `priority` 的榜单/订阅任务下游会回退为默认 10。`workflow.EffectivePriority` 现在按不可变 `BatchID/JobID` 识别历史 `sub-applemusic-charts-*`（priority=2）、普通 `sub-*` 订阅（priority=5）与 `trjob-*` 单曲请求（priority=1）；所有阶段子任务（search/process/download/publish）创建时显式继承并持久化父优先级；订阅与榜单入队复用旧任务时若 `Priority<=0` 或高于目标值，自动创建目标优先级替换任务族并取消旧族；播放列表入队复用同样按有效优先级升级。
+- **修复 Apple Music wrapper `worker_io_error` 锁死登录**：`worker_io_error` 返回明确提示；内置 wrapper 登录遇 `worker_io_error/worker_busy/worker_timeout/worker_unavailable` 时自动重启内置 wrapper 并重试一次，避免单个卡死 worker 让后续登录持续 `worker_busy`。
+- **回归测试**：新增历史榜单/订阅/单曲优先级推断与 `identify->search` 下游继承测试；`go vet ./...` 与 `go test -race` 定向包通过。
+
 MusicOps 1.1.43
 
 - **修复恢复流水线时被 15 万历史队列同步核对阻塞（P0）**：`POST /v1/control {"action":"resume"}` 的 `ReconcileQueuedSuperseded` 全量扫描改为 4 秒时间预算的 `ReconcileQueuedSupersededContext` 最佳努力核对（超时忽略并继续恢复），不再让 HTTP 请求和流水线停等数十分钟；调度器 `BeforeExecute/ReconcileClaimedSuperseded` 继续在每次认领前拦截失效 queued 任务。

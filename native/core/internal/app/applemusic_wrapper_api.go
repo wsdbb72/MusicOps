@@ -226,6 +226,21 @@ func normalizeAppleMusicPhoneOptions(options []applemusicwrapper.PhoneOption) []
 	return out
 }
 
+// appleMusicWrapperLoginWorkerFailure reports transient worker I/O/busy
+// failures that a fresh built-in wrapper process can clear safely.
+func appleMusicWrapperLoginWorkerFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	for _, marker := range []string{"worker_io_error", "worker_busy", "worker_timeout", "worker_unavailable", "wrapper 正忙", "服务暂时不可用"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) callAppleMusicWrapperLogin(ctx context.Context, path string, payload any, secrets ...string) (appleMusicWrapperLoginReply, error) {
 	base := strings.TrimRight(strings.TrimSpace(a.appleMusicWrapperURL()), "/")
 	if base == "" {
@@ -259,6 +274,18 @@ func (a *App) callAppleMusicWrapperLogin(ctx context.Context, path string, paylo
 				return appleMusicWrapperLoginReply{}, errors.New("登录请求构造失败")
 			}
 			reply, err := callAppleMusicWrapperV2LoginStart(ctx, base, body.Email, body.Password, body.PreferSMS)
+			if err != nil && appleMusicWrapperLoginWorkerFailure(err) && ctx.Err() == nil && a.appleMusicWrapperExternalURL() == "" {
+				// A crashed or IO-stuck wrapper worker leaves every later login
+				// request answering worker_busy/worker_io_error. Recycle the
+				// embedded wrapper once and retry this login before surfacing the
+				// failure so users do not remain locked out until a restart.
+				if resetErr := a.restartAppleMusicWrapper(); resetErr == nil {
+					if refreshed := strings.TrimRight(strings.TrimSpace(a.appleMusicWrapperURL()), "/"); refreshed != "" {
+						base = refreshed
+						reply, err = callAppleMusicWrapperV2LoginStart(ctx, base, body.Email, body.Password, body.PreferSMS)
+					}
+				}
+			}
 			if err != nil {
 				if errors.Is(err, errAppleMusicWrapperAlreadyAuthenticated) {
 					return reply, errAppleMusicWrapperAlreadyAuthenticated

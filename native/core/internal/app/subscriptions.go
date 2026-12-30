@@ -1014,7 +1014,7 @@ func (a *App) resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey 
 	// An older task created before priority grading keeps its low-priority queue
 	// index forever if reused as-is; replace the family once so incremental
 	// subscription tracks actually preempt the historical backlog.
-	if !existing.CancelRequested && playlistJobTargetReusable(existing.Stage) && existing.Priority <= priority {
+	if !existing.CancelRequested && playlistJobTargetReusable(existing.Stage) && existing.Priority > 0 && existing.Priority <= priority {
 		return baseJobID, true, false, nil
 	}
 	if cache != nil {
@@ -1022,7 +1022,7 @@ func (a *App) resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey 
 			return "", false, false, err
 		}
 		if reusableID, ok := cache.byBase[baseJobID]; ok {
-			if live, jobErr := a.flows.Job(reusableID); jobErr == nil && live != nil && !live.CancelRequested && playlistJobTargetReusable(live.Stage) && live.Priority <= priority {
+			if live, jobErr := a.flows.Job(reusableID); jobErr == nil && live != nil && !live.CancelRequested && playlistJobTargetReusable(live.Stage) && live.Priority > 0 && live.Priority <= priority {
 				if err := a.supersedePlaylistFamilyExcept(baseJobID, reusableID); err != nil {
 					return "", false, false, err
 				}

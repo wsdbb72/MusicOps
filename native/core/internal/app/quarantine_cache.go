@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"io/fs"
 	"log"
 	"os"
@@ -244,10 +245,11 @@ func (a *App) pruneSuccessfulQuarantineLocked(maxAge time.Duration, now time.Tim
 		a.finishQuarantineReclaimCooldown(now, 0, 0)
 		return 0, 0, nil
 	}
-	activeReferences, err := a.activeAudioCacheReferences()
+	activeMatcher, err := a.activeAudioCacheMatcher(context.Background())
 	if err != nil {
 		return 0, 0, err
 	}
+	activeReferences := activeMatcher.all()
 	index, err := a.loadPlaylistLibrary()
 	if err != nil {
 		return 0, 0, err
@@ -355,7 +357,7 @@ reclaimLoop:
 					protectedReason = "path_outside"
 					break
 				}
-				if protectActiveReferences && cachePathReferencedByTasks(path, activeReferences) {
+				if protectActiveReferences && activeMatcher.matches(path) {
 					protectedReason = "active_ref"
 					break
 				}

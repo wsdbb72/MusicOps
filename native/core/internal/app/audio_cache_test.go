@@ -982,7 +982,7 @@ func TestPublishedCachePruneNeverDeletesOfflineSeedingPayload(t *testing.T) {
 	}
 }
 
-func TestActiveAudioCacheReferencesSkipsQueuedBacklogAndHonorsContext(t *testing.T) {
+func TestActiveAudioCacheReferencesProtectsQueuedAndHonorsContext(t *testing.T) {
 	application := newApp(t)
 	if err := application.setPipelinePaused(true); err != nil {
 		t.Fatal(err)
@@ -1011,11 +1011,18 @@ func TestActiveAudioCacheReferencesSkipsQueuedBacklogAndHonorsContext(t *testing
 		t.Fatal(err)
 	}
 	joined := strings.Join(references, ",")
-	if strings.Contains(joined, "queuedbacklog12345678") {
-		t.Fatalf("queued backlog rows must not be scanned: %v", references)
+	if !strings.Contains(joined, "queuedbacklog12345678") {
+		t.Fatalf("queued staged work must stay protected without per-job lookups: %v", references)
 	}
 	if !strings.Contains(joined, "runninggamdl12345678") {
 		t.Fatalf("running execution must stay protected: %v", references)
+	}
+	matcher, err := application.activeAudioCacheMatcher(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !matcher.matches("downloads/process-queued-backlog-12345678/Album/01.flac") {
+		t.Fatal("queued task path was not protected by the cached matcher")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

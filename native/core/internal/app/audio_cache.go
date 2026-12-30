@@ -186,13 +186,11 @@ func (a *App) reserveAudioCacheContext(ctx context.Context, dir string, bytes in
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	references, err := a.activeAudioCacheReferencesContext(ctx)
-	if err != nil {
-		return nil, err
-	}
+	// Protection references are resolved lazily: most reservations never prune
+	// anything, so they must not pay for a queue scan on the hot path.
+	protect, protectErr := a.lazyCacheReferenceProtect(ctx)
 	roots := a.audioCacheRoots(dir)
-	protect := func(path string) bool { return cachePathReferencedByTasks(path, references) }
-	return reserveAudioCacheRootsProtected(roots, dir, bytes, func(need int64, now time.Time) (int64, int, error) {
+	release, err := reserveAudioCacheRootsProtected(roots, dir, bytes, func(need int64, now time.Time) (int64, int, error) {
 		var freed int64
 		files := 0
 		if dlFreed, dlFiles, dlErr := a.pruneExpiredDownloadCacheLocked(roots, audioCacheStaleAfter, now, need, protect); dlErr == nil {
@@ -219,6 +217,14 @@ func (a *App) reserveAudioCacheContext(ctx context.Context, dir string, bytes in
 		quarantineFreed, quarantineFiles, quarantineErr := a.pruneSuccessfulQuarantineLocked(0, now, need-freed)
 		return freed + quarantineFreed, files + quarantineFiles, quarantineErr
 	}, protect)
+	if err != nil {
+		return nil, err
+	}
+	if err := protectErr(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 // reserveAudioCacheRoots serializes bounded audio writes, including concurrent
@@ -363,12 +369,8 @@ func (a *App) reserveAudioCacheDownload(id, dir string, bytes int64) error {
 		a.clearAudioCacheDownload(id)
 		return nil
 	}
-	references, err := a.activeAudioCacheReferences()
-	if err != nil {
-		return err
-	}
+	protect, protectErr := a.lazyCacheReferenceProtect(context.Background())
 	roots := a.audioCacheRoots(dir)
-	protect := func(path string) bool { return cachePathReferencedByTasks(path, references) }
 	release, err := reserveAudioCacheRootsProtectedWithReservation(roots, dir, bytes, id, func() {
 		setAudioCacheReservationLocked(id, dir, bytes)
 	}, func(need int64, now time.Time) (int64, int, error) {
@@ -399,6 +401,10 @@ func (a *App) reserveAudioCacheDownload(id, dir string, bytes int64) error {
 		return freed + quarantineFreed, files + quarantineFiles, quarantineErr
 	}, protect)
 	if err != nil {
+		return err
+	}
+	if err := protectErr(); err != nil {
+		release()
 		return err
 	}
 	release()
@@ -714,7 +720,7 @@ func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, in
 	}
 	defer unlock()
 	roots := a.audioCacheRoots("")
-	activeReferences, err := a.activeAudioCacheReferences()
+	matcher, err := a.activeAudioCacheMatcher(context.Background())
 	if err != nil {
 		return 0, 0, err
 	}
@@ -722,9 +728,7 @@ func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, in
 	// Reproducible NetEase/transcode staging is safe to discard as soon as it
 	// ages out. Reclaim it on every maintenance pass, even below the quota
 	// high-water mark, instead of waiting until downloads are already cramped.
-	staleBytes, staleFiles, err := pruneStaleAudioCacheRootsWithCountProtected(roots, maxInt64, maxAge, now, func(path string) bool {
-		return cachePathReferencedByTasks(path, activeReferences)
-	})
+	staleBytes, staleFiles, err := pruneStaleAudioCacheRootsWithCountProtected(roots, maxInt64, maxAge, now, matcher.matches)
 	if err != nil {
 		return staleBytes, staleFiles, err
 	}
@@ -743,9 +747,7 @@ func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, in
 	}
 	downloadBytes, downloadFiles := int64(0), 0
 	if need > 0 {
-		downloadBytes, downloadFiles, err = a.pruneExpiredDownloadCacheLocked(roots, audioCacheStaleAfter, now, need, func(path string) bool {
-			return cachePathReferencedByTasks(path, activeReferences)
-		})
+		downloadBytes, downloadFiles, err = a.pruneExpiredDownloadCacheLocked(roots, audioCacheStaleAfter, now, need, matcher.matches)
 		if err != nil {
 			return staleBytes + downloadBytes, staleFiles + downloadFiles, err
 		}
@@ -773,7 +775,7 @@ func (a *App) prunePublishedAudioCacheRootsLocked(roots []string, maxAge time.Du
 	if a == nil || a.engine == nil {
 		return 0, 0, nil
 	}
-	activeReferences, err := a.activeAudioCacheReferences()
+	activeMatcher, err := a.activeAudioCacheMatcher(context.Background())
 	if err != nil {
 		return 0, 0, err
 	}
@@ -842,7 +844,7 @@ func (a *App) prunePublishedAudioCacheRootsLocked(roots []string, maxAge time.Du
 				}
 				return statErr
 			}
-			if !info.ModTime().Before(now.Add(-maxAge)) || cachePathReferencedByTasks(path, activeReferences) || cachePathInsideRoots(path, seedRoots) {
+			if !info.ModTime().Before(now.Add(-maxAge)) || activeMatcher.matches(path) || cachePathInsideRoots(path, seedRoots) {
 				return nil
 			}
 			// 先按已发布曲库文件的字节大小预过滤，避免对肯定不匹配的缓存音频做整文件 SHA-256。
@@ -1180,29 +1182,129 @@ func (a *App) activeAudioCacheReferences() ([]string, error) {
 	return a.activeAudioCacheReferencesContext(context.Background())
 }
 
-// activeAudioCacheReferencesContext collects cache references held by tasks
-// that may still read a staged file. It deliberately ignores the queued state:
-// a queued task has not staged audio yet, and a large legacy backlog (150k+
-// rows) made the old all-state scan an unbounded Pebble read storm on every
-// download write, starving every scheduler worker for hours. Running, paused,
-// blocked and recovery_required rows stay protected, and cancelled/requeued
-// tasks simply re-stage if their old cache copy aged out.
+// activeAudioCacheReferencesContext returns all references used to protect a
+// staged cache file: active-state rows plus the cached queued-task index.
 func (a *App) activeAudioCacheReferencesContext(ctx context.Context) ([]string, error) {
-	if a == nil || a.tasks == nil {
-		return nil, nil
+	matcher, err := a.activeAudioCacheMatcher(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	return matcher.all(), nil
+}
+
+// lazyCacheReferenceProtect resolves the reference matcher only when a prune
+// callback actually evaluates a file. Normal cache reservations below the
+// high-water mark never scan tasks at all.
+func (a *App) lazyCacheReferenceProtect(ctx context.Context) (func(string) bool, func() error) {
+	var once sync.Once
+	var matcher cacheReferenceMatcher
+	var err error
+	protect := func(path string) bool {
+		once.Do(func() {
+			matcher, err = a.activeAudioCacheMatcher(ctx)
+		})
+		if err != nil {
+			// Unknown protection state must never authorize deletion.
+			return true
+		}
+		return matcher.matches(path)
 	}
-	seen := map[string]bool{}
-	add := func(value string) {
-		for _, candidate := range []string{value, safeStreamID(value)} {
-			normalized := normalizeCacheReference(candidate)
-			if len(normalized) >= 8 {
-				seen[normalized] = true
+	return protect, func() error { return err }
+}
+
+type cacheReferenceMatcher struct {
+	active       []string
+	queuedRefs   []string
+	queued       map[string]struct{}
+	maxQueuedLen int
+}
+
+func newCacheReferenceMatcher(active, queued []string) cacheReferenceMatcher {
+	matcher := cacheReferenceMatcher{active: active, queuedRefs: queued}
+	if len(queued) > 0 {
+		matcher.queued = make(map[string]struct{}, len(queued))
+		for _, ref := range queued {
+			if len(ref) < 8 {
+				continue
+			}
+			matcher.queued[ref] = struct{}{}
+			if len(ref) > matcher.maxQueuedLen {
+				matcher.maxQueuedLen = len(ref)
 			}
 		}
 	}
+	return matcher
+}
+
+func (m cacheReferenceMatcher) matches(path string) bool {
+	normalized := normalizeCacheReference(path)
+	for _, reference := range m.active {
+		if reference != "" && strings.Contains(normalized, reference) {
+			return true
+		}
+	}
+	if len(m.queued) == 0 {
+		return false
+	}
+	n := len(normalized)
+	for start := 0; start+8 <= n; start++ {
+		maxEnd := start + m.maxQueuedLen
+		if maxEnd > n {
+			maxEnd = n
+		}
+		for end := start + 8; end <= maxEnd; end++ {
+			if _, ok := m.queued[normalized[start:end]]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m cacheReferenceMatcher) all() []string {
+	if len(m.queuedRefs) == 0 {
+		return append([]string(nil), m.active...)
+	}
+	out := make([]string, 0, len(m.active)+len(m.queuedRefs))
+	out = append(out, m.active...)
+	out = append(out, m.queuedRefs...)
+	sort.Strings(out)
+	deduped := out[:0]
+	for _, ref := range out {
+		if len(deduped) == 0 || deduped[len(deduped)-1] != ref {
+			deduped = append(deduped, ref)
+		}
+	}
+	return deduped
+}
+
+func cachePathReferencedByTasks(path string, references []string) bool {
+	return newCacheReferenceMatcher(nil, references).matches(path)
+}
+
+func cacheReferenceAdd(seen map[string]bool, value string) {
+	for _, candidate := range []string{value, safeStreamID(value)} {
+		normalized := normalizeCacheReference(candidate)
+		if len(normalized) >= 8 {
+			seen[normalized] = true
+		}
+	}
+}
+
+func sortedCacheReferences(seen map[string]bool) []string {
+	references := make([]string, 0, len(seen))
+	for value := range seen {
+		references = append(references, value)
+	}
+	sort.Strings(references)
+	return references
+}
+
+// scanActiveAudioCacheReferences reads the small set of rows that can hold a
+// live executor (running/paused/blocked/recovery_required) and resolves their
+// workflow job names. It stays fresh on every call.
+func (a *App) scanActiveAudioCacheReferences(ctx context.Context) ([]string, error) {
+	seen := map[string]bool{}
 	jobIDs := map[string]bool{}
 	for _, lane := range []string{"identify", "publish", "transcode", "aux", "download"} {
 		for _, state := range []string{"running", "paused", "blocked", "recovery_required"} {
@@ -1222,9 +1324,9 @@ func (a *App) activeAudioCacheReferencesContext(ctx context.Context) ([]string, 
 					if err := ctx.Err(); err != nil {
 						return nil, err
 					}
-					add(task.ID)
-					add(task.ParentID)
-					add(task.WorkflowJobID)
+					cacheReferenceAdd(seen, task.ID)
+					cacheReferenceAdd(seen, task.ParentID)
+					cacheReferenceAdd(seen, task.WorkflowJobID)
 					if task.WorkflowJobID == "" || jobIDs[task.WorkflowJobID] || a.flows == nil {
 						continue
 					}
@@ -1234,9 +1336,9 @@ func (a *App) activeAudioCacheReferencesContext(ctx context.Context) ([]string, 
 						return nil, err
 					}
 					if job != nil {
-						add(job.ID)
-						add(job.RootID)
-						add(job.BatchID)
+						cacheReferenceAdd(seen, job.ID)
+						cacheReferenceAdd(seen, job.RootID)
+						cacheReferenceAdd(seen, job.BatchID)
 					}
 				}
 				if len(page.Next) == 0 {
@@ -1246,22 +1348,151 @@ func (a *App) activeAudioCacheReferencesContext(ctx context.Context) ([]string, 
 			}
 		}
 	}
-	references := make([]string, 0, len(seen))
-	for value := range seen {
-		references = append(references, value)
-	}
-	sort.Strings(references)
-	return references, nil
+	return sortedCacheReferences(seen), nil
 }
 
-func cachePathReferencedByTasks(path string, references []string) bool {
-	normalized := normalizeCacheReference(path)
-	for _, reference := range references {
-		if reference != "" && strings.Contains(normalized, reference) {
-			return true
+// scanQueuedAudioCacheReferences reads queued rows sequentially without any
+// per-row workflow point lookup. The old scan also resolved every queued
+// task's workflow job, turning each staged audio write into tens of thousands
+// of random Pebble reads and starving all worker slots for hours.
+func (a *App) scanQueuedAudioCacheReferences(ctx context.Context) ([]string, error) {
+	seen := map[string]bool{}
+	for _, lane := range []string{"identify", "publish", "transcode", "aux", "download"} {
+		var after []byte
+		for {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			page, err := a.tasks.List(lane, "queued", after, 200)
+			if err != nil {
+				return nil, err
+			}
+			for _, task := range page.Tasks {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				cacheReferenceAdd(seen, task.ID)
+				cacheReferenceAdd(seen, task.ParentID)
+				cacheReferenceAdd(seen, task.WorkflowJobID)
+			}
+			if len(page.Next) == 0 {
+				break
+			}
+			after = page.Next
 		}
 	}
-	return false
+	return sortedCacheReferences(seen), nil
+}
+
+const (
+	audioCacheQueuedRefsTTL          = 2 * time.Minute
+	audioCacheQueuedRefsRefreshAfter = 20 * time.Second
+)
+
+// queuedAudioCacheReferences shares one queued backlog index across workers
+// and refreshes it in the background after it ages past RefreshAfter. Active
+// states are always scanned fresh, so a task leaving queued for running is
+// protected immediately.
+func (a *App) queuedAudioCacheReferences(ctx context.Context) ([]string, map[string]struct{}, int, error) {
+	if a == nil || a.tasks == nil {
+		return nil, nil, 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, 0, err
+	}
+	for {
+		a.audioCacheRefsMu.Lock()
+		have := !a.audioCacheQueuedRefsAt.IsZero()
+		age := time.Since(a.audioCacheQueuedRefsAt)
+		if have && age < audioCacheQueuedRefsTTL {
+			refs, set, maxLen := a.audioCacheQueuedRefs, a.audioCacheQueuedSet, a.audioCacheQueuedMaxLen
+			loading := a.audioCacheQueuedLoading
+			a.audioCacheRefsMu.Unlock()
+			if age > audioCacheQueuedRefsRefreshAfter && loading == nil {
+				a.startQueuedAudioCacheRefresh()
+			}
+			return refs, set, maxLen, nil
+		}
+		if done := a.audioCacheQueuedLoading; done != nil {
+			a.audioCacheRefsMu.Unlock()
+			select {
+			case <-done:
+				continue
+			case <-ctx.Done():
+				return nil, nil, 0, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		a.audioCacheQueuedLoading = done
+		a.audioCacheRefsMu.Unlock()
+		refs, err := a.scanQueuedAudioCacheReferences(ctx)
+		a.audioCacheRefsMu.Lock()
+		if err == nil {
+			a.storeQueuedAudioCacheRefsLocked(refs)
+		}
+		a.audioCacheQueuedLoading = nil
+		close(done)
+		set, maxLen := a.audioCacheQueuedSet, a.audioCacheQueuedMaxLen
+		a.audioCacheRefsMu.Unlock()
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		return refs, set, maxLen, nil
+	}
+}
+
+func (a *App) storeQueuedAudioCacheRefsLocked(refs []string) {
+	matcher := newCacheReferenceMatcher(nil, refs)
+	a.audioCacheQueuedRefs = refs
+	a.audioCacheQueuedSet = matcher.queued
+	a.audioCacheQueuedMaxLen = matcher.maxQueuedLen
+	a.audioCacheQueuedRefsAt = time.Now()
+}
+
+func (a *App) startQueuedAudioCacheRefresh() {
+	a.audioCacheRefsMu.Lock()
+	if a.audioCacheQueuedLoading != nil {
+		a.audioCacheRefsMu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	a.audioCacheQueuedLoading = done
+	a.audioCacheRefsMu.Unlock()
+	go func() {
+		refs, err := a.scanQueuedAudioCacheReferences(a.lifecycleContext())
+		a.audioCacheRefsMu.Lock()
+		if err == nil {
+			a.storeQueuedAudioCacheRefsLocked(refs)
+		} else {
+			// Keep the previous snapshot and defer the next refresh instead of
+			// retrying in a tight loop during shutdown or storage pressure.
+			a.audioCacheQueuedRefsAt = time.Now()
+		}
+		a.audioCacheQueuedLoading = nil
+		close(done)
+		a.audioCacheRefsMu.Unlock()
+	}()
+}
+
+func (a *App) activeAudioCacheMatcher(ctx context.Context) (cacheReferenceMatcher, error) {
+	if a == nil || a.tasks == nil {
+		return cacheReferenceMatcher{}, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	active, err := a.scanActiveAudioCacheReferences(ctx)
+	if err != nil {
+		return cacheReferenceMatcher{}, err
+	}
+	queued, set, maxLen, err := a.queuedAudioCacheReferences(ctx)
+	if err != nil {
+		return cacheReferenceMatcher{}, err
+	}
+	return cacheReferenceMatcher{active: active, queuedRefs: queued, queued: set, maxQueuedLen: maxLen}, nil
 }
 
 func normalizeCacheReference(value string) string {

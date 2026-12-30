@@ -75,6 +75,16 @@ type App struct {
 	playlistEntriesAt     time.Time
 	playlistIndexCache    playlistLibraryIndex
 	playlistIndexCached   bool
+	// audioCacheRefsMu shares the queued-task cache-reference scan across
+	// workers. Scanning 150k queued rows with one workflow lookup per task on
+	// every staged write kept every scheduler slot blocked; queued references
+	// are cached with a TTL and active-state references stay fresh.
+	audioCacheRefsMu        sync.Mutex
+	audioCacheQueuedRefs    []string
+	audioCacheQueuedSet     map[string]struct{}
+	audioCacheQueuedMaxLen  int
+	audioCacheQueuedRefsAt  time.Time
+	audioCacheQueuedLoading chan struct{}
 	// neteaseBases replaces the NetEase API origin in tests, the same seam as
 	// playlistBases. Production leaves it nil.
 	neteaseBases map[string]string

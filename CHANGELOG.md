@@ -1,6 +1,6 @@
 MusicOps 1.1.40
 
-- **修复全部 worker 槽位被音频缓存引用扫描永久占满（P0）**：根因是 `activeAudioCacheReferences` 在每次 `reserveAudioCache` 写入暂存音频前同步遍历 `queued` 等全部状态任务（15 万条历史队列）并对每个唯一工作流任务逐条点查，导致 `search_applemusic` / `netease_album` 等 8 个执行线程长时间卡在 Pebble 读放大与块设备等待中，且不响应取消。现在缓存保护仅扫描可能持有暂存文件的活跃状态（`running` / `paused` / `blocked` / `recovery_required`），跳过尚未落盘的 `queued` 大队列，支持 `context.Context` 取消，并将执行器内的缓存预留统一传入任务上下文；消除 55+ 分钟卡死与槽位饥饿。
+- **修复全部 worker 槽位被音频缓存引用扫描永久占满（P0）**：根因是 `activeAudioCacheReferences` 在每次 `reserveAudioCache` 写入暂存音频前同步遍历 `queued` 等全部状态任务（15 万条历史队列）并对每个唯一工作流任务逐条点查，导致 `search_applemusic` / `netease_album` 等 8 个执行线程长时间卡在 Pebble 读放大与块设备等待中，且不响应取消。现在活跃状态（`running` / `paused` / `blocked` / `recovery_required`）保持实时扫描，`queued` 引用改为跨 worker 共享缓存（2 分钟 TTL、后台刷新）且不再逐条点查工作流任务；回收引用解析延迟到真正需要删除文件时才执行，并支持 `context.Context` 取消；执行器内的缓存预留统一传入任务上下文，消除 55+ 分钟卡死与槽位饥饿。
 - **调度器新增无心跳执行看门狗与安全回收**：`scheduler.Config` 增加默认 15 分钟 `TaskIdleTimeout` 与 15 秒巡检的 `WatchdogInterval`；执行期间 `Checkpoint` 心跳刷新最近活动时间，超时取消该任务上下文并释放 worker 槽位；暂停中的任务不会误杀；新增 `WorkflowHooks.Timeout` 安全结算钩子，默认先中断为待核对，应用层对可安全重放的检索/下载/网易云回退任务自动重排并附 2 分钟退避，避免全部槽位再次被永久占满。
 - **Qobuz 请求节流与 403 退避保护**：`internal/qobuz` 增加默认 120ms 请求间隔与 403 失效后 10 分钟、429 后 60 秒的冷却窗口；冷却期间快速返回 `ErrRateLimited` 不再触网，不做任何验证码/Cloudflare 绕过，线上 Qobuz 仍保持禁用。
 - **测试与验证**：新增调度器空闲超时回收与超时钩子测试、缓存引用跳过 `queued` 大队列与上下文取消测试、Qobuz 403 冷却测试；`go vet ./...` 通过，`go test -race ./internal/scheduler ./internal/qobuz ./internal/workflow ./internal/taskrepo` 全绿，`internal/app` 定向 `-race` 与 CI 全量 `-race` 验证。

@@ -720,7 +720,7 @@ func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, in
 	}
 	defer unlock()
 	roots := a.audioCacheRoots("")
-	matcher, err := a.activeAudioCacheMatcher(context.Background())
+	matcher, err := a.activeAudioCacheMatcher(context.Background(), true)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -775,7 +775,7 @@ func (a *App) prunePublishedAudioCacheRootsLocked(roots []string, maxAge time.Du
 	if a == nil || a.engine == nil {
 		return 0, 0, nil
 	}
-	activeMatcher, err := a.activeAudioCacheMatcher(context.Background())
+	activeMatcher, err := a.activeAudioCacheMatcher(context.Background(), true)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -1185,7 +1185,7 @@ func (a *App) activeAudioCacheReferences() ([]string, error) {
 // activeAudioCacheReferencesContext returns all references used to protect a
 // staged cache file: active-state rows plus the cached queued-task index.
 func (a *App) activeAudioCacheReferencesContext(ctx context.Context) ([]string, error) {
-	matcher, err := a.activeAudioCacheMatcher(ctx)
+	matcher, err := a.activeAudioCacheMatcher(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1201,7 +1201,7 @@ func (a *App) lazyCacheReferenceProtect(ctx context.Context) (func(string) bool,
 	var err error
 	protect := func(path string) bool {
 		once.Do(func() {
-			matcher, err = a.activeAudioCacheMatcher(ctx)
+			matcher, err = a.activeAudioCacheMatcher(ctx, false)
 		})
 		if err != nil {
 			// Unknown protection state must never authorize deletion.
@@ -1355,13 +1355,29 @@ func (a *App) scanActiveAudioCacheReferences(ctx context.Context) ([]string, err
 // per-row workflow point lookup. The old scan also resolved every queued
 // task's workflow job, turning each staged audio write into tens of thousands
 // of random Pebble reads and starving all worker slots for hours.
+const (
+	audioCacheQueuedScanMaxRows = 2000
+	audioCacheQueuedScanBudget  = 2 * time.Second
+)
+
+// scanQueuedAudioCacheReferences is bounded: it never walks a 150k-row legacy
+// backlog on the slow media volume. Tests and ordinary queues are scanned
+// fully; a huge backlog stops early because queued rows have not staged audio
+// yet and are not worth blocking maintenance or staging writes for minutes.
 func (a *App) scanQueuedAudioCacheReferences(ctx context.Context) ([]string, error) {
 	seen := map[string]bool{}
-	for _, lane := range []string{"identify", "publish", "transcode", "aux", "download"} {
+	started := time.Now()
+	scanned := 0
+	lanes := []string{"identify", "publish", "transcode", "aux", "download"}
+scanLoop:
+	for _, lane := range lanes {
 		var after []byte
 		for {
 			if err := ctx.Err(); err != nil {
 				return nil, err
+			}
+			if scanned >= audioCacheQueuedScanMaxRows || time.Since(started) >= audioCacheQueuedScanBudget {
+				break scanLoop
 			}
 			page, err := a.tasks.List(lane, "queued", after, 200)
 			if err != nil {
@@ -1374,6 +1390,7 @@ func (a *App) scanQueuedAudioCacheReferences(ctx context.Context) ([]string, err
 				cacheReferenceAdd(seen, task.ID)
 				cacheReferenceAdd(seen, task.ParentID)
 				cacheReferenceAdd(seen, task.WorkflowJobID)
+				scanned++
 			}
 			if len(page.Next) == 0 {
 				break
@@ -1477,18 +1494,24 @@ func (a *App) startQueuedAudioCacheRefresh() {
 	}()
 }
 
-func (a *App) activeAudioCacheMatcher(ctx context.Context) (cacheReferenceMatcher, error) {
+func (a *App) activeAudioCacheMatcher(ctx context.Context, includeQueued bool) (cacheReferenceMatcher, error) {
 	if a == nil || a.tasks == nil {
 		return cacheReferenceMatcher{}, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	// Snapshot queued rows first and active rows second so a task claimed from
-	// queued to running mid-scan is observed by at least one of the two passes.
-	queued, set, maxLen, err := a.queuedAudioCacheReferences(ctx)
-	if err != nil {
-		return cacheReferenceMatcher{}, err
+	var queued []string
+	var set map[string]struct{}
+	var maxLen int
+	if includeQueued {
+		// Snapshot queued rows first and active rows second so a task claimed
+		// from queued to running mid-scan is observed by at least one pass.
+		var err error
+		queued, set, maxLen, err = a.queuedAudioCacheReferences(ctx)
+		if err != nil {
+			return cacheReferenceMatcher{}, err
+		}
 	}
 	active, err := a.scanActiveAudioCacheReferences(ctx)
 	if err != nil {

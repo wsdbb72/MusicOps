@@ -1017,7 +1017,7 @@ func TestActiveAudioCacheReferencesProtectsQueuedAndHonorsContext(t *testing.T) 
 	if !strings.Contains(joined, "runninggamdl12345678") {
 		t.Fatalf("running execution must stay protected: %v", references)
 	}
-	matcher, err := application.activeAudioCacheMatcher(context.Background())
+	matcher, err := application.activeAudioCacheMatcher(context.Background(), true)
 	if err != nil {
 		t.Fatal(err)
 	}

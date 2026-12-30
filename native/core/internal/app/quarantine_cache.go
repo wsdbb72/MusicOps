@@ -245,7 +245,7 @@ func (a *App) pruneSuccessfulQuarantineLocked(maxAge time.Duration, now time.Tim
 		a.finishQuarantineReclaimCooldown(now, 0, 0)
 		return 0, 0, nil
 	}
-	activeMatcher, err := a.activeAudioCacheMatcher(context.Background())
+	activeMatcher, err := a.activeAudioCacheMatcher(context.Background(), true)
 	if err != nil {
 		return 0, 0, err
 	}

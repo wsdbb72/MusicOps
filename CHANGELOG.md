@@ -1,3 +1,9 @@
+MusicOps 1.1.41
+
+- **修复 1.1.40 在 15 万历史队列上的缓存引用扫描阻塞（P0 热修）**：热路径 `reserveAudioCacheContext` / 下载缓存预留改为只解析实时活跃状态引用（`running` / `paused` / `blocked` / `recovery_required`），不再因维护性保护扫描 queued 历史队列；维护清理的 queued 保护扫描限制为最多 2000 行 / 2 秒，并保持先 queued 后活跃的快照顺序消除 queued→running 状态迁移竞态；`queued` 引用继续跨 worker 共享 2 分钟 TTL 缓存与后台刷新。确保 15 万历史队列下 8 个 worker 槽位持续流动，不再出现 55 分钟级卡死。
+- **订阅歌单增量同步加固（包含 1.1.40 修复）**：订阅任务复用校验优先级，历史 priority=10 遗留任务在增量同步时自动生成 priority=5 替换任务族并取消旧任务族，避免新增曲目被 15 万历史队列饿死；Apple Music 榜单 priority=2、单曲点歌 priority=1；保留已见缺失曲目 6 小时冷却语义。
+- **验证**：`go vet ./...` 通过，`go test -race` 修改包与 `internal/app` 定向测试通过，CI race / ubuntu / macOS / Windows / Linux amd64 全部绿灯；1.1.41 生产镜像 `wsdbb72/muiscops:1.1.41` 与桌面 Release 同步发布。
+
 MusicOps 1.1.40
 
 - **修复全部 worker 槽位被音频缓存引用扫描永久占满（P0）**：根因是 `activeAudioCacheReferences` 在每次 `reserveAudioCache` 写入暂存音频前同步遍历 `queued` 等全部状态任务（15 万条历史队列）并对每个唯一工作流任务逐条点查，导致 `search_applemusic` / `netease_album` 等 8 个执行线程长时间卡在 Pebble 读放大与块设备等待中，且不响应取消。现在活跃状态（`running` / `paused` / `blocked` / `recovery_required`）保持实时扫描，`queued` 引用改为跨 worker 共享缓存（2 分钟 TTL、后台刷新）且不再逐条点查工作流任务；回收引用解析延迟到真正需要删除文件时才执行，并支持 `context.Context` 取消；执行器内的缓存预留统一传入任务上下文，消除 55+ 分钟卡死与槽位饥饿。

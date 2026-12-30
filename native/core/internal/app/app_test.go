@@ -306,9 +306,15 @@ func TestOpenReportsStartupStagesAndHealthReadsStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer application.Close()
+	mu.Lock()
+	copied := make(map[string]bool, len(stages))
+	for stage, ok := range stages {
+		copied[stage] = ok
+	}
+	mu.Unlock()
 	for _, stage := range []string{"native_store_open", "native_store_ready", "scheduler_start", "ready"} {
-		if !stages[stage] {
-			t.Fatalf("missing startup stage %s: %v", stage, stages)
+		if !copied[stage] {
+			t.Fatalf("missing startup stage %s: %v", stage, copied)
 		}
 	}
 	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)

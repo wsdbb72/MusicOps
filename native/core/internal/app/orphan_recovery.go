@@ -55,7 +55,7 @@ func (a *App) recoverOrphanedTasks(ctx context.Context, currentOwner string, log
 					action = "cancel"
 					reqPrefix = "orphan-cancel-"
 				}
-				if _, err = a.tasks.Control(boundedReviewRequestID(reqPrefix+task.ID+"-"+strconv.FormatUint(task.Fence, 10)), task.ID, action, a.now().UnixNano()); err == nil {
+				if _, err = a.tasks.Control(boundedReviewRequestID(reqPrefix+task.ID+"-"+strconv.FormatUint(task.Fence, 10)), task.ID, action, a.currentNow().UnixNano()); err == nil {
 					recovered++
 				} else if log != nil {
 					log("task_recovery", action+" "+task.ID+" failed: "+scrub(err.Error()))
@@ -63,7 +63,7 @@ func (a *App) recoverOrphanedTasks(ctx context.Context, currentOwner string, log
 				continue
 			}
 			if task.CancelRequested {
-				if _, err = a.flows.Control(boundedReviewRequestID("orphan-cancel-"+task.ID+"-"+strconv.FormatUint(task.Fence, 10)), task.WorkflowJobID, "cancel", a.now().UnixNano()); err == nil {
+				if _, err = a.flows.Control(boundedReviewRequestID("orphan-cancel-"+task.ID+"-"+strconv.FormatUint(task.Fence, 10)), task.WorkflowJobID, "cancel", a.currentNow().UnixNano()); err == nil {
 					recovered++
 				} else if log != nil {
 					log("task_recovery", "cancel "+task.ID+" failed: "+scrub(err.Error()))
@@ -90,7 +90,7 @@ func (a *App) recoverOrphanedTasks(ctx context.Context, currentOwner string, log
 			continue
 		}
 		token := taskrepo.Token{ID: task.ID, Owner: task.Owner, Fence: task.Fence}
-		now := a.now().UnixNano()
+		now := a.currentNow().UnixNano()
 		if task.Execution == "claimed" {
 			if _, err = a.tasks.ReleaseClaim("orphan-claim-"+task.ID+"-"+task.Owner, token, now); err == nil {
 				recovered++
@@ -118,7 +118,7 @@ func (a *App) recoverOrphanedTasks(ctx context.Context, currentOwner string, log
 				action = "cancel"
 				reqPrefix = "orphan-cancel-"
 			}
-			if _, err = a.tasks.Control(boundedReviewRequestID(reqPrefix+task.ID+"-"+task.Owner), task.ID, action, a.now().UnixNano()); err == nil {
+			if _, err = a.tasks.Control(boundedReviewRequestID(reqPrefix+task.ID+"-"+task.Owner), task.ID, action, a.currentNow().UnixNano()); err == nil {
 				recovered++
 			} else if log != nil {
 				log("task_recovery", action+" "+task.ID+" failed: "+scrub(err.Error()))
@@ -184,8 +184,8 @@ func (a *App) reconcileSupersededQueuedTasks(ctx context.Context, log StartupLog
 	if log != nil {
 		log("task_recovery", "checking queued tasks against current workflow stages")
 	}
-	prefix := "startup-queued-" + strconv.FormatInt(a.now().UnixNano(), 10)
-	count, err := a.flows.ReconcileQueuedSupersededThrottledContext(ctx, prefix, a.now().UnixNano(), startupQueuedReconcilePageDelay)
+	prefix := "startup-queued-" + strconv.FormatInt(a.currentNow().UnixNano(), 10)
+	count, err := a.flows.ReconcileQueuedSupersededThrottledContext(ctx, prefix, a.currentNow().UnixNano(), startupQueuedReconcilePageDelay)
 	if err != nil && !errors.Is(err, context.Canceled) && log != nil {
 		log("task_recovery", "queued reconciliation failed: "+scrub(err.Error()))
 	}
@@ -235,7 +235,7 @@ func (a *App) normalizeLegacyRetrySchedules(ctx context.Context, log StartupLogg
 				continue
 			}
 			due := job.UpdatedNS + int64(job.SearchRetryAfterSec)*int64(time.Second)
-			if _, err = a.tasks.Schedule("legacy-schedule-"+task.ID+"-"+strconv.FormatUint(task.Revision, 10), task.ID, due, a.now().UnixNano()); err == nil {
+			if _, err = a.tasks.Schedule("legacy-schedule-"+task.ID+"-"+strconv.FormatUint(task.Revision, 10), task.ID, due, a.currentNow().UnixNano()); err == nil {
 				updated++
 			}
 		}

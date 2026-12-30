@@ -56,9 +56,12 @@ func TestColdStartBackupReuseAndLiveMigrationCooldown(t *testing.T) {
 	}
 
 	// 立即重启（同损坏旧库）：应命中失败冷却，不新增 pre-migration-* 备份，同时仍暴露失败状态。
+	var stagesMu sync.Mutex
 	var stages []string
 	second, err := OpenWithLogger(stateDir, backupDir, "test-password-16b", func(stage, detail string) {
+		stagesMu.Lock()
 		stages = append(stages, stage+":"+detail)
+		stagesMu.Unlock()
 	})
 	if err != nil {
 		t.Fatalf("second Open failed: %v", err)
@@ -72,7 +75,9 @@ func TestColdStartBackupReuseAndLiveMigrationCooldown(t *testing.T) {
 	if err != nil || len(backups2) != 1 {
 		t.Fatalf("cooldown restart must not duplicate pre-migration backup, got %d", len(backups2))
 	}
+	stagesMu.Lock()
 	joined := strings.Join(stages, "\n")
+	stagesMu.Unlock()
 	if !strings.Contains(joined, "skipping live migration during failure cooldown") {
 		t.Fatalf("expected cooldown stage log, got:\n%s", joined)
 	}

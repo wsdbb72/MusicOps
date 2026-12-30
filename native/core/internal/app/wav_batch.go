@@ -157,15 +157,77 @@ func (a *App) recycleWAV(source, output string) error {
 		return err
 	}
 	name := filepath.Base(source)
+	ext := filepath.Ext(name)
+	base := strings.TrimSuffix(name, ext)
 	dest := filepath.Join(dir, name)
-	if _, err := os.Stat(dest); err == nil {
-		dest = filepath.Join(dir, strings.TrimSuffix(name, filepath.Ext(name))+"-"+strconvHex(a.now().UnixNano())+filepath.Ext(name))
+	for attempt := 0; attempt < 16; attempt++ {
+		if _, err := os.Lstat(dest); err == nil {
+			dest = filepath.Join(dir, base+"-"+strconvHex(a.now().UnixNano())+ext)
+			continue
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		// Reserve the destination and persist a restore receipt before moving audio.
+		note, err := json.Marshal(map[string]string{"original": source, "output": output, "recycled": dest})
+		if err != nil {
+			return err
+		}
+		receipt := dest + ".json"
+		f, err := os.OpenFile(receipt, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			info, lerr := os.Lstat(receipt)
+			if lerr != nil {
+				return lerr
+			}
+			if !info.Mode().IsRegular() {
+				return err
+			}
+			// A crashed previous attempt can leave an orphan receipt whose
+			// target WAV was never moved. Only remove that stale receipt when
+			// its recorded target is missing; otherwise keep it and pick a
+			// timestamped destination instead.
+			raw, rerr := os.ReadFile(receipt)
+			if rerr != nil {
+				return rerr
+			}
+			var prior struct {
+				Recycled string `json:"recycled"`
+			}
+			if jerr := json.Unmarshal(raw, &prior); jerr != nil {
+				prior.Recycled = dest
+			}
+			if prior.Recycled == "" {
+				prior.Recycled = dest
+			}
+			if _, serr := os.Lstat(prior.Recycled); os.IsNotExist(serr) {
+				if rerr := os.Remove(receipt); rerr != nil {
+					return rerr
+				}
+				continue
+			}
+			dest = filepath.Join(dir, base+"-"+strconvHex(a.now().UnixNano())+ext)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if _, err = f.Write(note); err == nil {
+			err = f.Sync()
+		}
+		err = errors.Join(err, f.Close())
+		if err == nil {
+			if _, e := os.Lstat(dest); !os.IsNotExist(e) {
+				err = fs.ErrExist
+			} else {
+				err = os.Rename(source, dest)
+			}
+		}
+		if err != nil {
+			return errors.Join(err, os.Remove(receipt))
+		}
+		return nil
 	}
-	if err := os.Rename(source, dest); err != nil {
-		return err
-	}
-	note, _ := json.Marshal(map[string]string{"original": source, "output": output, "recycled": dest})
-	return os.WriteFile(dest+".json", note, 0o600)
+	return fs.ErrExist
 }
 
 func strconvHex(v int64) string {

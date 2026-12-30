@@ -2392,7 +2392,7 @@ func (a *App) artistFolderRelocate(w http.ResponseWriter, r *http.Request) {
 			results = append(results, map[string]any{"request_id": plan.RequestID, "file": plan.File, "state": "skipped", "reason": reason})
 			continue
 		}
-		results = append(results, map[string]any{"request_id": plan.RequestID, "file": plan.File, "state": "done", "from": plan.From, "to": moved})
+		results = append(results, map[string]any{"request_id": plan.RequestID, "file": plan.File, "state": "done", "from": plan.From, "to": moved, "reason": reason})
 	}
 	a.invalidatePlaylistLibraryCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "results": results, "count": len(results)})
@@ -2452,16 +2452,33 @@ func (a *App) relocateOne(plan artistFolderPlan, index relocationIndex) (string,
 		if _, err := os.Lstat(plan.To); err == nil {
 			return "", "目标已存在，拒绝覆盖"
 		}
+		// Keep the original lyric until the audio and library record have moved.
+		src, err := stageSidecar(plan.From, plan.To)
+		if err != nil {
+			return "", "歌词整理失败，保留原位置：" + err.Error()
+		}
+		undo := func(reason string) (string, string) {
+			if src != "" {
+				if e := os.Remove(lrc.SidecarPath(plan.To)); e != nil {
+					reason += "；歌词副本清理失败：" + e.Error()
+				}
+			}
+			return "", reason
+		}
 		if err := os.Rename(plan.From, plan.To); err != nil {
-			return "", "无法移动文件（" + err.Error() + "），保留原位置"
+			return undo("无法移动文件，保留原位置：" + err.Error())
 		}
 		if err := audiorelease.Relocate(a.engine, plan.RequestID, plan.To); err != nil {
-			// The record update failed: move the file back so the
-			// library and the record never disagree.
-			_ = os.Rename(plan.To, plan.From)
-			return "", "库记录更新失败，已移回原位置"
+			if e := restoreArtistMove(plan); e != nil {
+				return "", e.Error()
+			}
+			return undo("库记录更新失败，已移回原位置")
 		}
-		moveSidecar(plan.From, plan.To)
+		if src != "" {
+			if err := os.Remove(src); err != nil {
+				return plan.To, "已移动，但原歌词副本清理失败：" + err.Error()
+			}
+		}
 		return plan.To, ""
 	}
 	// Move a whole album folder. The target must not exist: a rename
@@ -2490,10 +2507,20 @@ func (a *App) relocateOne(plan artistFolderPlan, index relocationIndex) (string,
 		}
 		newPath := filepath.Join(plan.To, rel)
 		if err := audiorelease.Relocate(a.engine, entry.RequestID, newPath); err != nil {
-			for _, done := range moved {
-				_ = audiorelease.Relocate(a.engine, done.RequestID, a.entryFilePath(done))
+			// Relocate verifies the destination digest, so restore files first.
+			if e := restoreArtistMove(plan); e != nil {
+				return "", e.Error()
 			}
-			_ = os.Rename(plan.To, plan.From)
+			var failures []error
+			for _, done := range moved {
+				path := a.entryFilePath(done)
+				if e := audiorelease.Relocate(a.engine, done.RequestID, path); e != nil {
+					failures = append(failures, fmt.Errorf("%s (%s): %w", path, done.RequestID, e))
+				}
+			}
+			if len(failures) > 0 {
+				return "", "文件已移回，库记录未完全恢复：" + errors.Join(failures...).Error()
+			}
 			return "", "库记录更新失败，已移回原位置"
 		}
 		moved = append(moved, entry)
@@ -2503,15 +2530,55 @@ func (a *App) relocateOne(plan artistFolderPlan, index relocationIndex) (string,
 	return filepath.Join(plan.To, filepath.Base(plan.File)), ""
 }
 
-// moveSidecar moves the lyric sidecar next to a relocated audio file when
-// present. Both spellings are moved; the destination is always the standard
-// "<track>.lrc". A missing sidecar is fine; a failed move is reported by the
-// caller only through the returned error.
-func moveSidecar(from, to string) {
-	for _, sidecarFrom := range sidecarCandidates(from) {
-		if _, err := os.Lstat(sidecarFrom); err != nil {
+func restoreArtistMove(plan artistFolderPlan) error {
+	if _, err := os.Lstat(plan.From); !os.IsNotExist(err) {
+		return fmt.Errorf("库记录更新失败，无法安全恢复 %s，文件仍在 %s", plan.From, plan.To)
+	}
+	if err := os.Rename(plan.To, plan.From); err != nil {
+		return fmt.Errorf("库记录更新失败，未能从 %s 恢复到 %s：%w", plan.To, plan.From, err)
+	}
+	return nil
+}
+
+func stageSidecar(from, to string) (string, error) {
+	var src string
+	for _, path := range sidecarCandidates(from) {
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
 			continue
 		}
-		_ = os.Rename(sidecarFrom, lrc.SidecarPath(to))
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() || src != "" {
+			return "", fmt.Errorf("源歌词冲突或不是普通文件：%s", path)
+		}
+		src = path
 	}
+	if src == "" {
+		return "", nil
+	}
+	for _, path := range sidecarCandidates(to) {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			return "", fmt.Errorf("目标歌词已存在或不可访问：%s", path)
+		}
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	dst := lrc.SidecarPath(to)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, err = io.Copy(out, in)
+	if err == nil {
+		err = out.Sync()
+	}
+	if err = errors.Join(err, out.Close()); err != nil {
+		return "", errors.Join(err, os.Remove(dst))
+	}
+	return src, nil
 }

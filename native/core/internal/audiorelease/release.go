@@ -1192,14 +1192,31 @@ func (e Entry) MetadataSnapshotChanged() bool { return e.metadataChanged }
 // captured by List/ListIndexed. It avoids a second per-track database lookup
 // when checking a large playlist.
 func (e Entry) PresenceUnchanged() bool {
+	ok, _ := e.CheckPresenceUnchanged()
+	return ok
+}
+
+// CheckPresenceUnchanged distinguishes a changed recording from an I/O error.
+// The caller can check the library mount when the file is missing.
+func (e Entry) CheckPresenceUnchanged() (bool, error) {
 	if e.fullPath == "" {
-		return false
+		return false, nil
 	}
 	if e.hasIndexedStat {
 		info, err := os.Lstat(e.fullPath)
-		return err == nil && info.Mode().IsRegular() && info.Size() == e.indexedSize && info.ModTime().UnixNano() == e.indexedModifiedNS
+		if err != nil {
+			return false, err
+		}
+		return info.Mode().IsRegular() && info.Size() == e.indexedSize && info.ModTime().UnixNano() == e.indexedModifiedNS, nil
 	}
-	return e.SHA256 != "" && sameFile(e.fullPath, e.SHA256) == nil
+	if e.SHA256 == "" {
+		return false, nil
+	}
+	err := sameFile(e.fullPath, e.SHA256)
+	if errors.Is(err, ErrConflict) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // RegularFilePresent reports whether the listed path still exists as a regular

@@ -513,6 +513,12 @@ func open(dir, backup, password string, logger StartupLogger) (*App, error) {
 	// MusicOps is a Roon extension: with a stored token it rejoins on its own,
 	// which is also what keeps it visible in Roon's Extensions list.
 	app.startRoonSupervisor()
+	if _, err := os.Stat(filepath.Join(app.Dir, "track-requests.json")); !os.IsNotExist(err) {
+		store := app.trackRequestsStore()
+		store.mu.Lock()
+		app.recoverTrackStartsLocked(store)
+		store.mu.Unlock()
+	}
 	progress("ready", "native store and scheduler are ready")
 	return app, nil
 }

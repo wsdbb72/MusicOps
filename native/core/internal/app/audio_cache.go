@@ -1484,11 +1484,13 @@ func (a *App) activeAudioCacheMatcher(ctx context.Context) (cacheReferenceMatche
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	active, err := a.scanActiveAudioCacheReferences(ctx)
+	// Snapshot queued rows first and active rows second so a task claimed from
+	// queued to running mid-scan is observed by at least one of the two passes.
+	queued, set, maxLen, err := a.queuedAudioCacheReferences(ctx)
 	if err != nil {
 		return cacheReferenceMatcher{}, err
 	}
-	queued, set, maxLen, err := a.queuedAudioCacheReferences(ctx)
+	active, err := a.scanActiveAudioCacheReferences(ctx)
 	if err != nil {
 		return cacheReferenceMatcher{}, err
 	}

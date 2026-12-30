@@ -1,3 +1,8 @@
+MusicOps 1.1.43
+
+- **修复恢复流水线时被 15 万历史队列同步核对阻塞（P0）**：`POST /v1/control {"action":"resume"}` 的 `ReconcileQueuedSuperseded` 全量扫描改为 4 秒时间预算的 `ReconcileQueuedSupersededContext` 最佳努力核对（超时忽略并继续恢复），不再让 HTTP 请求和流水线停等数十分钟；调度器 `BeforeExecute/ReconcileClaimedSuperseded` 继续在每次认领前拦截失效 queued 任务。
+- **包含 1.1.42 / 1.1.41 修复**：启动后台旧重试规范化与 queued 一致性核对分别限 2 秒 / 4 秒预算；音频缓存热路径只解析活跃引用、queued 保护扫描限制 2000 行 / 2 秒；订阅歌单增量同步 priority=5 替换历史低优先级任务族并取消旧任务族；调度器 15 分钟无心跳看门狗与重排退避；Qobuz 请求节流与 403/429 冷却。
+
 MusicOps 1.1.42
 
 - **限制启动后台历史队列核对的时间预算（P0 续修）**：`normalizeLegacyRetrySchedules` 与 `reconcileSupersededQueuedTasks` 在 15 万 queued 队列上逐行点查工作流任务会连续读取数十 GB、拖慢所有下载和订阅检查。现分别限制为 2 秒 / 4 秒时间预算（感知 ctx 取消）后让路，剩余历史行保持原样、不删除任何有效任务；启动后台任务不再持续压垮机械盘 I/O。

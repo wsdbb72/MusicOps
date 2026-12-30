@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -78,12 +79,18 @@ func (a *App) pipelineControl(w http.ResponseWriter, r *http.Request) {
 		a.cancelDuplicateScan()
 	case "resume":
 		if a.flows != nil {
-			var err error
-			reconciled, err = a.flows.ReconcileQueuedSuperseded("resume-queued-"+strconv.FormatInt(a.now().UnixNano(), 10), a.now().UnixNano())
-			if err != nil {
+			// Bound the best-effort superseded-row cleanup so a 150k-row legacy
+			// backlog cannot keep the HTTP resume request (and the paused
+			// pipeline) blocked for many minutes. Workers still guard each
+			// claim through BeforeExecute/ReconcileClaimedSuperseded.
+			reconcileCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			count, err := a.flows.ReconcileQueuedSupersededContext(reconcileCtx, "resume-queued-"+strconv.FormatInt(a.now().UnixNano(), 10), a.now().UnixNano())
+			cancel()
+			if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "CONTROL_UNAVAILABLE"})
 				return
 			}
+			reconciled = count
 		}
 		if err := a.setPipelinePaused(false); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "CONTROL_UNAVAILABLE"})

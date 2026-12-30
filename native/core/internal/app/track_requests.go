@@ -166,6 +166,8 @@ type trackRequestStore struct {
 	mu         sync.Mutex
 	path       string
 	now        func() time.Time
+	// saveFail, when set, lets tests inject persistence failures portably.
+	saveFail func() error
 }
 
 func newTrackRequestStore(path string, now func() time.Time) *trackRequestStore {
@@ -205,6 +207,11 @@ func (s *trackRequestStore) loadLocked() (trackRequestStoreFile, error) {
 }
 
 func (s *trackRequestStore) saveLocked(doc trackRequestStoreFile) error {
+	if s.saveFail != nil {
+		if err := s.saveFail(); err != nil {
+			return err
+		}
+	}
 	now := s.now().UTC()
 	purgeCutoff := now.Add(-time.Duration(trackRequestPurgeGraceDays) * 24 * time.Hour)
 	for key, batchID := range doc.Idempotency {
@@ -613,7 +620,12 @@ func (a *App) dispatchTrackStartsLocked(store *trackRequestStore, doc trackReque
 	changed := false
 	now := store.now().UTC()
 	for _, rec := range doc.Requests {
-		if rec == nil || !rec.PendingStart || now.After(rec.ExpiresAt) {
+		if rec == nil || !rec.PendingStart {
+			continue
+		}
+		if now.After(rec.ExpiresAt) {
+			rec.PendingStart = false
+			changed = true
 			continue
 		}
 		if a.flows == nil {
@@ -645,14 +657,16 @@ func (a *App) recoverTrackStartsLocked(store *trackRequestStore) {
 	}
 	store.recovering = true
 	a.startBackgroundContext("track-request-recovery", func(ctx context.Context) {
+		defer func() {
+			store.mu.Lock()
+			store.recovering = false
+			store.mu.Unlock()
+		}()
 		for ctx.Err() == nil {
 			store.mu.Lock()
 			doc, err := store.loadLocked()
 			if err == nil {
 				err = a.dispatchTrackStartsLocked(store, doc)
-			}
-			if err == nil {
-				store.recovering = false
 			}
 			store.mu.Unlock()
 			if err == nil {

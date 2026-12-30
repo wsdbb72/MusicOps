@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -69,26 +70,19 @@ func TestWAVReceiptFailureKeepsSource(t *testing.T) {
 	}
 }
 
-func TestTrackRequestReadOnlyStoreAndReplay(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows read-only replacement semantics")
-	}
+func runTrackRequestSaveFailureReplay(t *testing.T, setFailure func(store *trackRequestStore, fail bool)) {
+	t.Helper()
 	a := newApp(t)
 	tok := issuePersonalToken(t, a, "u_test", "tester", []string{listening.ScopeTrackRequestsRead, listening.ScopeTrackRequestsWrite})
 	s := a.trackRequestsStore()
 	s.path = filepath.Join(a.Dir, "requests.json")
-	if e := os.WriteFile(s.path, []byte("{}"), 0400); e != nil {
-		t.Fatal(e)
-	}
-	defer os.Chmod(s.path, 0600)
+	setFailure(s, true)
 	submit := func() int {
 		return openTrackCall(t, a, "POST", "/v1/open/track-requests", tok, map[string]string{"Idempotency-Key": "review-one"}, map[string]any{"origin": "playlist_import", "items": []map[string]any{{"client_item_id": "1", "title": "Demo Track", "artist": "Demo Artist"}}}).Code
 	}
 	for _, want := range []int{500, 500, 202, 200} {
 		if want == 202 {
-			if err := os.Chmod(s.path, 0600); err != nil {
-				t.Fatal(err)
-			}
+			setFailure(s, false)
 		}
 		if got := submit(); got != want {
 			t.Fatalf("got %d want %d", got, want)
@@ -114,12 +108,13 @@ func TestTrackRequestReadOnlyStoreAndReplay(t *testing.T) {
 	for _, rec := range doc.Requests {
 		rec.Status = trackStatusFailed
 		rec.Retryable = true
-		if err := s.saveLocked(doc); err != nil {
+		s.mu.Lock()
+		err := s.saveLocked(doc)
+		s.mu.Unlock()
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(s.path, 0400); err != nil {
-			t.Fatal(err)
-		}
+		setFailure(s, true)
 		retry := func() int {
 			return openTrackCall(t, a, "POST", "/v1/open/track-requests/"+rec.RequestID+"/retry", tok, nil, nil).Code
 		}
@@ -130,9 +125,7 @@ func TestTrackRequestReadOnlyStoreAndReplay(t *testing.T) {
 		if job, err := a.flows.Job(id); err != nil || job != nil {
 			t.Fatal(job, err)
 		}
-		if err := os.Chmod(s.path, 0600); err != nil {
-			t.Fatal(err)
-		}
+		setFailure(s, false)
 		if code := retry(); code != 202 {
 			t.Fatal(code)
 		}
@@ -147,6 +140,33 @@ func TestTrackRequestReadOnlyStoreAndReplay(t *testing.T) {
 		if job, err := a.flows.Job(id); err != nil || job == nil {
 			t.Fatal(job, err)
 		}
+	}
+}
+
+func TestTrackRequestReadOnlyStoreAndReplay(t *testing.T) {
+	t.Run("injected save failure", func(t *testing.T) {
+		runTrackRequestSaveFailureReplay(t, func(s *trackRequestStore, fail bool) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if fail {
+				s.saveFail = func() error { return os.ErrPermission }
+			} else {
+				s.saveFail = nil
+			}
+		})
+	})
+	if runtime.GOOS == "windows" {
+		t.Run("windows readonly file", func(t *testing.T) {
+			runTrackRequestSaveFailureReplay(t, func(s *trackRequestStore, fail bool) {
+				mode := os.FileMode(0600)
+				if fail {
+					mode = 0400
+				}
+				if err := os.Chmod(s.path, mode); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+			})
+		})
 	}
 }
 
@@ -182,6 +202,105 @@ func TestTrackStartRecoveryBeforeAndAfterStart(t *testing.T) {
 		if err != nil || job == nil {
 			t.Fatal(job, err)
 		}
+	}
+}
+
+func TestWAVRecycleOrphanReceiptRecovered(t *testing.T) {
+	a := newApp(t)
+	src := filepath.Join(a.Dir, "one.wav")
+	dest := filepath.Join(a.Dir, "recycle", "wav", "one.wav")
+	if err := os.WriteFile(src, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]string{"original": src, "output": "out.flac", "recycled": dest})
+	if err := os.WriteFile(dest+".json", raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result := a.finishWAV(src, "out.flac", "recycle")
+	if result != "recycle" {
+		t.Fatalf("result=%s", result)
+	}
+	if _, err := os.Stat(dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(src); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var receipt map[string]string
+	data, err := os.ReadFile(dest + ".json")
+	if err != nil || json.Unmarshal(data, &receipt) != nil || receipt["recycled"] != dest {
+		t.Fatal(string(data), err)
+	}
+}
+
+func TestWAVRecycleExistingTargetPicksTimestampedName(t *testing.T) {
+	a := newApp(t)
+	src := filepath.Join(a.Dir, "one.wav")
+	dest := filepath.Join(a.Dir, "recycle", "wav", "one.wav")
+	if err := os.WriteFile(src, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest+".json", []byte(`{"recycled":"`+dest+`"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if result := a.finishWAV(src, "out.flac", "recycle"); result != "recycle" {
+		t.Fatalf("result=%s", result)
+	}
+	if data, err := os.ReadFile(dest); err != nil || string(data) != "old" {
+		t.Fatal(string(data), err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(dest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := 0
+	for _, e := range entries {
+		if e.Name() != "one.wav" && strings.HasPrefix(e.Name(), "one-") && strings.HasSuffix(e.Name(), ".wav") {
+			moved++
+		}
+	}
+	if moved != 1 {
+		t.Fatal(moved)
+	}
+}
+
+func TestExpiredPendingStartIsCleared(t *testing.T) {
+	a := newApp(t)
+	store := a.trackRequestsStore()
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	doc, err := store.loadLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &trackRequestRecord{RequestID: "trq_expired", BatchID: "trb_expired", Title: "Demo", Artist: "Artist", Origin: "now_playing", Status: trackStatusQueued, PendingStart: true, ExpiresAt: a.now().Add(-time.Minute)}
+	rec.JobID = trackAttemptID(rec, 1)
+	doc.Requests[rec.RequestID] = rec
+	if err := store.saveLocked(doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.dispatchTrackStartsLocked(store, doc); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.loadLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := loaded.Requests[rec.RequestID]
+	if got == nil || got.PendingStart {
+		t.Fatal(got)
+	}
+	if job, err := a.flows.Job(rec.JobID); err != nil || job != nil {
+		t.Fatal(job, err)
 	}
 }
 

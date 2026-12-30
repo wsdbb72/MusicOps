@@ -92,6 +92,11 @@ func TestTrackRequestsScopeIsolationAndAuth(t *testing.T) {
 func TestTrackRequestsLifecycleIdempotencyOwnershipPagingAndRetry(t *testing.T) {
 	t.Setenv("MUSICOPS_VAULT_KEY_FILE", filepath.Join(t.TempDir(), "vault.key"))
 	application := newApp(t)
+	// Keep the background runner out of the supersede race: a concurrent
+	// search completion can bump the job revision between cancel attempts.
+	if err := application.runner.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	var nowNano atomic.Int64
 	nowNano.Store(time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC).UnixNano())
 	application.setNow(func() time.Time { return time.Unix(0, nowNano.Load()).UTC() })

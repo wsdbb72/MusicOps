@@ -28,6 +28,10 @@ import (
 // 此时严禁清空远端已有歌单，防止服务器尚未扫库完成时误删用户歌单。
 var ErrPlaylistMatchEmpty = errors.New("musicservers: none of the playlist tracks matched on server")
 
+// ErrPlaylistShrink 表示按名匹配结果相对传入曲目大幅退化，且会显著截断远端
+// 已有歌单；此时跳过整体重写，防止远端扫描中/检索抖动把完整歌单截断。
+var ErrPlaylistShrink = errors.New("musicservers: refusing to shrink the existing playlist on degraded matches")
+
 // PlaylistTrack 是同步到音乐服务器的一条歌单曲目身份。
 type PlaylistTrack struct {
 	Artist string `json:"artist"`
@@ -326,6 +330,12 @@ func PlexSyncPlaylist(ctx context.Context, baseURL, token, playlistName string, 
 	}
 	if same {
 		return nil
+	}
+	// 截断保护：匹配结果远小于传入曲目且远端现有内容远多于匹配结果时，
+	// 说明按名匹配严重退化（远端扫库中、检索抖动等），绝不能整体重写。
+	if len(tracks) > 0 && len(desired) < len(tracks)/2 && len(existing) > len(desired)*3/2 {
+		return fmt.Errorf("musicservers: Plex playlist %q sync skipped: matched %d of %d tracks while remote holds %d items: %w",
+			playlistName, len(desired), len(tracks), len(existing), ErrPlaylistShrink)
 	}
 	base := strings.TrimRight(baseURL, "/")
 	for _, item := range existing {
@@ -627,6 +637,12 @@ func NavidromeSyncPlaylist(ctx context.Context, baseURL, username, password, pla
 		}
 		if same {
 			return nil
+		}
+		// 截断保护：匹配结果远小于传入曲目且远端现有内容远多于匹配结果时，
+		// 说明按名匹配严重退化，绝不能整体重写截断远端歌单。
+		if len(tracks) > 0 && len(desired) < len(tracks)/2 && len(entries) > len(desired)*3/2 {
+			return fmt.Errorf("musicservers: Navidrome playlist %q sync skipped: matched %d of %d tracks while remote holds %d items: %w",
+				playlistName, len(desired), len(tracks), len(entries), ErrPlaylistShrink)
 		}
 		params := url.Values{}
 		params.Set("playlistId", existingID)

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"log"
 	"os"
@@ -17,6 +18,10 @@ import (
 )
 
 const quarantinePruneMinimumAge = time.Hour
+
+// quarantinePlaylistScanBudget bounds the optional playlist-reference read so
+// an oversized legacy staging tree cannot block the cache phase.
+const quarantinePlaylistScanBudget = 5 * time.Second
 
 // quarantineReclaimCooldown 是隔离区一次全量扫描无任何回收后的负向退避时间。
 // 测试可覆盖为 0 或短值；生产默认 2 分钟，避免每 10 秒重复扫描数百个
@@ -236,8 +241,18 @@ func (a *App) pruneSuccessfulQuarantineLocked(maxAge time.Duration, now time.Tim
 	if len(roots) == 0 {
 		return 0, 0, nil
 	}
-	rows, err := a.maintenancePlaylistRows()
+	// The staging tree can contain hundreds of thousands of historical
+	// subscription job manifests; scanning every one synchronously stalled
+	// automation's cache phase for hours. Bound the playlist reference scan
+	// and decline the optional quarantine reclaim when it cannot finish so
+	// the maintenance run can continue to scrape/dedupe/upgrade.
+	playlistCtx, cancelPlaylistScan := context.WithTimeout(context.Background(), quarantinePlaylistScanBudget)
+	rows, err := a.maintenancePlaylistRowsContext(playlistCtx)
+	cancelPlaylistScan()
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return 0, 0, nil
+		}
 		return 0, 0, err
 	}
 	if len(rows) == 0 {

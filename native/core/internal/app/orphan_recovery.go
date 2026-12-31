@@ -135,6 +135,21 @@ func (a *App) recoverOrphanedTasks(ctx context.Context, currentOwner string, log
 			continue
 		}
 		if _, err = a.flows.Interrupt("orphan-interrupt-"+task.ID+"-"+task.Owner, token, now, "旧进程已退出，正在自动核对并恢复"); err != nil {
+			if errors.Is(err, workflow.ErrStale) {
+				// The job may already be terminal or moved on to another task
+				// (a crash after Commit but before the old task was finalized).
+				// Such a row can never be interrupted through the workflow, so
+				// settle it directly to release the lane slot it occupies.
+				job, jobErr := a.flows.Job(task.WorkflowJobID)
+				if jobErr == nil && (job == nil || orphanTerminalStage(job.Stage) || job.ActiveTaskID != task.ID) {
+					if _, abandonErr := a.tasks.AbandonOwned("orphan-abandon-"+task.ID+"-"+task.Owner, token, now, "旧进程已退出且工作流已结束，释放占用的执行槽位"); abandonErr == nil {
+						recovered++
+						continue
+					} else if log != nil {
+						log("task_recovery", "abandon "+task.ID+" failed: "+scrub(abandonErr.Error()))
+					}
+				}
+			}
 			if log != nil {
 				log("task_recovery", "interrupt "+task.ID+" failed: "+scrub(err.Error()))
 			}
@@ -504,4 +519,13 @@ func (a *App) restoreDownloadCredentials(jobID string) bool {
 	}
 	_, err := a.rememberQBittorrent(jobID, qbittorrentCredentials{BaseURL: origin, Username: creds.Username, Password: creds.Password})
 	return err == nil
+}
+
+func orphanTerminalStage(stage string) bool {
+	switch stage {
+	case "completed", "failed", "needs_review", "cancelled", "skipped":
+		return true
+	default:
+		return false
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
+	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/taskrepo"
 )
 
@@ -1031,5 +1033,79 @@ func TestActiveAudioCacheReferencesProtectsQueuedAndHonorsContext(t *testing.T) 
 	}
 	if _, err := application.reserveAudioCacheContext(ctx, t.TempDir(), 64); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled reservation must abort: %v", err)
+	}
+}
+
+func TestAutomationCachePruneHonorsHashBudgetAndCancellation(t *testing.T) {
+	application := newApp(t)
+	incoming := application.workPath("incoming")
+	if err := os.MkdirAll(incoming, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	library := t.TempDir()
+	published := filepath.Join(library, "Artist", "Album", "Budget Song.flac")
+	if err := os.MkdirAll(filepath.Dir(published), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("fake-flac-payload-for-cache-prune-0123456789")
+	if err := os.WriteFile(published, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(published)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	record, err := json.Marshal(map[string]any{
+		"request_id": "lib-budget", "root_id": "budget-cache-root", "track": 1,
+		"path": published, "sha256": hex.EncodeToString(sum[:]), "format": "flac",
+		"decode_state": "structural", "origin": "local_import", "source_name": "stream-release",
+		"state": "published", "verified": true, "library_published": true, "library": library,
+		"downloaded":   false,
+		"indexed_stat": map[string]any{"size": info.Size(), "modified_ns": info.ModTime().UnixNano()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := []byte("library/album-audio/budget-cache-root/1")
+	ok, err := application.engine.CompareAndSwap(
+		[]dataengine.Condition{{Key: key, Absent: true}},
+		[]dataengine.Mutation{{Key: key, Value: record}},
+	)
+	if err != nil || !ok {
+		t.Fatalf("seed library record ok=%v err=%v", ok, err)
+	}
+	first := filepath.Join(incoming, "stream-00-budget.flac")
+	if err := os.WriteFile(first, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	old := now.Add(-3 * time.Hour)
+	if err := os.Chtimes(first, old, old); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MUSICOPS_AUDIO_CACHE_BYTES", strconv.Itoa(len(body)))
+	progress := 0
+	freed, removed, err := application.pruneAudioCacheAllContext(context.Background(), time.Hour, now, 1, func(string) { progress++ })
+	if err != nil || freed != 0 || removed != 0 {
+		t.Fatalf("budgeted prune freed=%d removed=%d err=%v", freed, removed, err)
+	}
+	if progress == 0 {
+		t.Fatal("budgeted prune did not report progress")
+	}
+	if _, err := os.Stat(first); err != nil {
+		t.Fatalf("budgeted prune removed the copy without hashing it: %v", err)
+	}
+	freed, removed, err = application.pruneAudioCacheAllContext(context.Background(), time.Hour, now, 0, nil)
+	if err != nil || removed != 1 || freed != int64(len(body)) {
+		t.Fatalf("unbounded prune freed=%d removed=%d err=%v", freed, removed, err)
+	}
+	if _, err := os.Stat(first); !os.IsNotExist(err) {
+		t.Fatalf("published copy survived unbounded prune: %v", err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := application.pruneAudioCacheAllContext(cancelled, time.Hour, now, 0, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled prune err=%v, want context.Canceled", err)
 	}
 }

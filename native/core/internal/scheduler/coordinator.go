@@ -157,6 +157,20 @@ type Coordinator struct {
 	active   map[string]string
 	runs     map[string]*activeRun
 	failures map[string]string
+	// claimFairMu serializes the weighted rotation across all workers of a
+	// lane. With it, a freed aux slot advances the priority cursor instead of
+	// always re-claiming the same highest-priority backlog.
+	claimFairMu sync.Mutex
+	fairCursor  map[string]int
+}
+
+// fairClaimSchedule rotates queued priorities for lanes where strict priority
+// order lets an old high-priority backlog starve chart/subscription work. The
+// weight of a priority is its repetition count (aux: p1,p2,p5 get 2 slots
+// each per 8 claims, p10 and p50 one each). Tiers are interleaved so the first
+// four claims cover p1, p2, p5 and p10 instead of filling every slot with p1.
+var fairClaimSchedule = map[string][]int{
+	"aux": {1, 2, 5, 10, 50, 1, 2, 5},
 }
 
 func nonce() string {
@@ -196,6 +210,7 @@ func New(repo *taskrepo.Repository, handlers map[string]Handler, config Config) 
 	return &Coordinator{
 		repo: repo, handlers: copied, config: config, owner: nonce(), done: make(chan struct{}),
 		active: map[string]string{}, runs: map[string]*activeRun{}, failures: map[string]string{},
+		fairCursor: map[string]int{},
 	}, nil
 }
 
@@ -385,19 +400,27 @@ func (c *Coordinator) worker(ctx context.Context, lane string) {
 			}
 		}
 		changed := c.repo.Changes()
-		requestID := "claim-" + nonce()
 		var result taskrepo.Result
 		var err error
-		// Retry a storage uncertainty using the same intent ID, not another claim.
-		for {
-			result, err = c.repo.Claim(requestID, lane, c.owner, time.Now().UnixNano())
-			if err == nil {
-				c.failure(lane, nil)
-				break
-			}
-			c.failure(lane, err)
-			if !wait(ctx, 100*time.Millisecond) {
+		if _, fair := fairClaimSchedule[lane]; fair {
+			var ok bool
+			result, ok = c.claimFair(ctx, lane)
+			if !ok {
 				return
+			}
+		} else {
+			requestID := "claim-" + nonce()
+			// Retry a storage uncertainty using the same intent ID, not another claim.
+			for {
+				result, err = c.repo.Claim(requestID, lane, c.owner, time.Now().UnixNano())
+				if err == nil {
+					c.failure(lane, nil)
+					break
+				}
+				c.failure(lane, err)
+				if !wait(ctx, 100*time.Millisecond) {
+					return
+				}
 			}
 		}
 		if result.Task == nil {
@@ -430,6 +453,53 @@ func (c *Coordinator) worker(ctx context.Context, lane string) {
 		c.execute(ctx, *result.Task)
 	}
 }
+
+// claimFair rotates claims across the lane's weighted priority schedule.
+// It returns ok=false only when ctx ended. A nil Task with ok=true means no
+// tier had a claimable row and the caller should wait for a change.
+func (c *Coordinator) claimFair(ctx context.Context, lane string) (taskrepo.Result, bool) {
+	schedule := fairClaimSchedule[lane]
+	c.claimFairMu.Lock()
+	defer c.claimFairMu.Unlock()
+	start := c.fairCursor[lane]
+	for offset := 0; offset < len(schedule); offset++ {
+		index := (start + offset) % len(schedule)
+		priority := schedule[index]
+		requestID := "claim-" + nonce()
+		var result taskrepo.Result
+		var err error
+		for {
+			result, err = c.repo.ClaimPriority(requestID, lane, priority, c.owner, time.Now().UnixNano())
+			if err == nil {
+				c.failure(lane, nil)
+				break
+			}
+			c.failure(lane, err)
+			if !wait(ctx, 100*time.Millisecond) {
+				return taskrepo.Result{}, false
+			}
+		}
+		if result.Task != nil {
+			c.fairCursor[lane] = (index + 1) % len(schedule)
+			return result, true
+		}
+	}
+	// Fallback preserves legacy behavior for any priority tier not listed in
+	// the weighted schedule (for example an operator-supplied custom value).
+	requestID := "claim-" + nonce()
+	for {
+		result, err := c.repo.Claim(requestID, lane, c.owner, time.Now().UnixNano())
+		if err == nil {
+			c.failure(lane, nil)
+			return result, true
+		}
+		c.failure(lane, err)
+		if !wait(ctx, 100*time.Millisecond) {
+			return taskrepo.Result{}, false
+		}
+	}
+}
+
 func (c *Coordinator) execute(ctx context.Context, claimed taskrepo.Task) {
 	token := taskrepo.Token{ID: claimed.ID, Owner: claimed.Owner, Fence: claimed.Fence}
 	taskCtx, taskCancel := context.WithCancel(ctx)

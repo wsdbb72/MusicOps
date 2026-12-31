@@ -422,8 +422,16 @@ func audioCacheUsage(dir string) (int64, error) {
 }
 
 func audioCacheUsageRoots(roots []string) (int64, error) {
+	return audioCacheUsageRootsContext(context.Background(), roots, nil)
+}
+
+func audioCacheUsageRootsContext(ctx context.Context, roots []string, progress func(string)) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var used int64
 	seen := map[string]struct{}{}
+	visited := 0
 	for _, root := range normalizeAudioCacheRoots(roots) {
 		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
@@ -431,6 +439,14 @@ func audioCacheUsageRoots(roots []string) (int64, error) {
 					return nil
 				}
 				return err
+			}
+			if visited++; visited%4096 == 0 {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ctxErr
+				}
+				if progress != nil {
+					progress("正在统计流媒体缓存占用")
+				}
 			}
 			if !entry.Type().IsRegular() || !stagedAudioCacheFile(root, path) {
 				return nil
@@ -570,14 +586,22 @@ func pruneStaleAudioCacheRootsWithCount(roots []string, need int64, maxAge time.
 }
 
 func pruneStaleAudioCacheRootsWithCountProtected(roots []string, need int64, maxAge time.Duration, now time.Time, protect func(string) bool) (int64, int, error) {
+	return pruneStaleAudioCacheRootsWithCountProtectedContext(context.Background(), roots, need, maxAge, now, protect, nil)
+}
+
+func pruneStaleAudioCacheRootsWithCountProtectedContext(ctx context.Context, roots []string, need int64, maxAge time.Duration, now time.Time, protect func(string) bool, progress func(string)) (int64, int, error) {
 	if need <= 0 {
 		return 0, 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	roots = normalizeAudioCacheRoots(roots)
 	seen := map[string]struct{}{}
 	touched := map[string]struct{}{}
 	var freed int64
 	removed := 0
+	visited := 0
 	for _, root := range roots {
 		if freed >= need {
 			break
@@ -594,6 +618,14 @@ func pruneStaleAudioCacheRootsWithCountProtected(roots []string, need int64, max
 					return nil
 				}
 				return err
+			}
+			if visited++; visited%4096 == 0 {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ctxErr
+				}
+				if progress != nil {
+					progress("正在清理过期流媒体缓存")
+				}
 			}
 			if !entry.Type().IsRegular() || !prunableAudioCacheFile(root, path) {
 				return nil
@@ -707,8 +739,26 @@ func (a *App) prunePublishedStreamAudioCacheAll(maxAge time.Duration, now time.T
 // all other managed copies are removed only after their exact bytes are present
 // in the indexed library.
 func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, int, error) {
+	return a.pruneAudioCacheAllContext(context.Background(), maxAge, now, 0, nil)
+}
+
+// pruneAudioCacheAllContext is the automation-facing variant. A cancelled
+// context stops the pass promptly, progress receives coarse stage updates so
+// the caller can refresh its stall watchdog, and maxHashBytes>0 bounds the
+// expensive published-copy byte verification so one maintenance run cannot
+// spend hours hashing the whole staging tree before scrape/dedupe/upgrade.
+func (a *App) pruneAudioCacheAllContext(ctx context.Context, maxAge time.Duration, now time.Time, maxHashBytes int64, progress func(string)) (int64, int, error) {
 	if a == nil || a.engine == nil {
 		return 0, 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
+	if progress != nil {
+		progress("正在回收已入库的旧流媒体缓存")
 	}
 	audioCacheMu.Lock()
 	locked := true
@@ -720,7 +770,7 @@ func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, in
 	}
 	defer unlock()
 	roots := a.audioCacheRoots("")
-	matcher, err := a.activeAudioCacheMatcher(context.Background(), true)
+	matcher, err := a.activeAudioCacheMatcher(ctx, true)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -728,11 +778,14 @@ func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, in
 	// Reproducible NetEase/transcode staging is safe to discard as soon as it
 	// ages out. Reclaim it on every maintenance pass, even below the quota
 	// high-water mark, instead of waiting until downloads are already cramped.
-	staleBytes, staleFiles, err := pruneStaleAudioCacheRootsWithCountProtected(roots, maxInt64, maxAge, now, matcher.matches)
+	staleBytes, staleFiles, err := pruneStaleAudioCacheRootsWithCountProtectedContext(ctx, roots, maxInt64, maxAge, now, matcher.matches, progress)
 	if err != nil {
 		return staleBytes, staleFiles, err
 	}
-	used, err := audioCacheUsageRoots(roots)
+	if err := ctx.Err(); err != nil {
+		return staleBytes, staleFiles, err
+	}
+	used, err := audioCacheUsageRootsContext(ctx, roots, progress)
 	if err != nil {
 		return staleBytes, staleFiles, err
 	}
@@ -747,11 +800,14 @@ func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, in
 	}
 	downloadBytes, downloadFiles := int64(0), 0
 	if need > 0 {
+		if err := ctx.Err(); err != nil {
+			return staleBytes + downloadBytes, staleFiles + downloadFiles, err
+		}
 		downloadBytes, downloadFiles, err = a.pruneExpiredDownloadCacheLocked(roots, audioCacheStaleAfter, now, need, matcher.matches)
 		if err != nil {
 			return staleBytes + downloadBytes, staleFiles + downloadFiles, err
 		}
-		used, err = audioCacheUsageRoots(roots)
+		used, err = audioCacheUsageRootsContext(ctx, roots, progress)
 		if err != nil {
 			return staleBytes + downloadBytes, staleFiles + downloadFiles, err
 		}
@@ -759,7 +815,13 @@ func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, in
 	}
 	publishedBytes, publishedFiles := int64(0), 0
 	if need > 0 {
-		publishedBytes, publishedFiles, err = a.prunePublishedAudioCacheRootsLocked(roots, 0, now, need)
+		if err := ctx.Err(); err != nil {
+			return staleBytes + publishedBytes + downloadBytes, staleFiles + publishedFiles + downloadFiles, err
+		}
+		if progress != nil {
+			progress("正在核对已入库的旧流媒体缓存")
+		}
+		publishedBytes, publishedFiles, err = a.prunePublishedAudioCacheRootsLockedContext(ctx, roots, 0, now, need, maxHashBytes, progress)
 		if err != nil {
 			return staleBytes + publishedBytes + downloadBytes, staleFiles + publishedFiles + downloadFiles, err
 		}
@@ -772,10 +834,17 @@ func (a *App) pruneAudioCacheAll(maxAge time.Duration, now time.Time) (int64, in
 }
 
 func (a *App) prunePublishedAudioCacheRootsLocked(roots []string, maxAge time.Duration, now time.Time, need int64) (int64, int, error) {
+	return a.prunePublishedAudioCacheRootsLockedContext(context.Background(), roots, maxAge, now, need, 0, nil)
+}
+
+func (a *App) prunePublishedAudioCacheRootsLockedContext(ctx context.Context, roots []string, maxAge time.Duration, now time.Time, need int64, maxHashBytes int64, progress func(string)) (int64, int, error) {
 	if a == nil || a.engine == nil {
 		return 0, 0, nil
 	}
-	activeMatcher, err := a.activeAudioCacheMatcher(context.Background(), true)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	activeMatcher, err := a.activeAudioCacheMatcher(ctx, true)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -793,12 +862,10 @@ func (a *App) prunePublishedAudioCacheRootsLocked(roots []string, maxAge time.Du
 	for _, entry := range entries {
 		if entry.SHA256 != "" && entry.FilePresent {
 			bySHA[entry.SHA256] = append(bySHA[entry.SHA256], entry)
-			if published, found, pathErr := audiorelease.PathFor(a.engine, entry.RequestID); pathErr == nil && found {
-				if st, stErr := os.Lstat(published); stErr == nil && st.Mode().IsRegular() {
-					bySize[st.Size()] = true
-				} else {
-					hasUnknownSize = true
-				}
+			// The indexed size snapshot avoids reopening every release record
+			// and statting the published library file on the media array.
+			if size, ok := entry.IndexedSize(); ok {
+				bySize[size] = true
 			} else {
 				hasUnknownSize = true
 			}
@@ -811,8 +878,14 @@ func (a *App) prunePublishedAudioCacheRootsLocked(roots []string, maxAge time.Du
 	seen := map[string]struct{}{}
 	touched := map[string]struct{}{}
 	var freed int64
+	var hashedBytes int64
 	removed := 0
+	visited := 0
+	budgetHit := false
 	for _, root := range roots {
+		if budgetHit {
+			break
+		}
 		if need > 0 && freed >= need {
 			break
 		}
@@ -825,7 +898,10 @@ func (a *App) prunePublishedAudioCacheRootsLocked(roots []string, maxAge time.Du
 			continue
 		}
 		walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
-			if need > 0 && freed >= need {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			if budgetHit || need > 0 && freed >= need {
 				return fs.SkipAll
 			}
 			if walkErr != nil {
@@ -833,6 +909,9 @@ func (a *App) prunePublishedAudioCacheRootsLocked(roots []string, maxAge time.Du
 					return nil
 				}
 				return walkErr
+			}
+			if visited++; visited%512 == 0 && progress != nil {
+				progress("正在核对已入库的旧流媒体缓存")
 			}
 			if !entry.Type().IsRegular() || !reclaimablePublishedCacheCopy(root, path) {
 				return nil
@@ -861,8 +940,13 @@ func (a *App) prunePublishedAudioCacheRootsLocked(roots []string, maxAge time.Du
 			if _, ok := seen[key]; ok {
 				return nil
 			}
+			if maxHashBytes > 0 && hashedBytes+info.Size() > maxHashBytes {
+				budgetHit = true
+				return fs.SkipAll
+			}
 			seen[key] = struct{}{}
 			digest, hashErr := hashFile(path)
+			hashedBytes += info.Size()
 			if hashErr != nil {
 				return nil
 			}
@@ -1093,8 +1177,16 @@ func (a *App) libraryAddsDifferentPublishedCopy(entry audiorelease.Entry, cacheP
 	if !entry.PresenceUnchanged() {
 		return false
 	}
-	published, found, err := audiorelease.PathFor(a.engine, entry.RequestID)
-	if err != nil || !found || sameLibraryPath(cachePath, published) {
+	published := entry.LocalPath()
+	if published == "" {
+		var found bool
+		var err error
+		published, found, err = audiorelease.PathFor(a.engine, entry.RequestID)
+		if err != nil || !found {
+			return false
+		}
+	}
+	if sameLibraryPath(cachePath, published) {
 		return false
 	}
 	for _, root := range roots {

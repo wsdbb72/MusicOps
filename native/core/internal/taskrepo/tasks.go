@@ -2,6 +2,7 @@ package taskrepo
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"time"
 
@@ -65,6 +66,28 @@ func (r *Repository) Claim(requestID, lane, owner string, nowNS int64) (Result, 
 		return Result{}, dataengine.ErrInvalidRequest
 	}
 	intent := struct{ Operation, Lane, Owner string }{"claim", lane, owner}
+	return r.claimWithCandidates(requestID, owner, nowNS, intent, func() ([]Task, error) {
+		return r.nextClaimableBatch(lane, nowNS, 8)
+	})
+}
+
+// ClaimPriority claims the next queued task from one priority tier only. The
+// scheduler uses it to rotate fairly between priority tiers so a large
+// high-priority historical backlog cannot starve charts and subscriptions.
+func (r *Repository) ClaimPriority(requestID, lane string, priority int, owner string, nowNS int64) (Result, error) {
+	if requestID == "" || len(requestID) > 128 || !validLane(lane) || owner == "" || len(owner) > 128 || nowNS <= 0 || priority < 0 || priority > 9999 {
+		return Result{}, dataengine.ErrInvalidRequest
+	}
+	intent := struct {
+		Operation, Lane, Owner string
+		Priority               int
+	}{"claim_priority", lane, owner, priority}
+	return r.claimWithCandidates(requestID, owner, nowNS, intent, func() ([]Task, error) {
+		return r.nextClaimablePriorityBatch(lane, priority, nowNS, 8)
+	})
+}
+
+func (r *Repository) claimWithCandidates(requestID, owner string, nowNS int64, intent any, candidatesFor func() ([]Task, error)) (Result, error) {
 	signature, _ := json.Marshal(intent)
 	for retry := 0; retry < 128; retry++ {
 		if retry > 0 {
@@ -83,7 +106,7 @@ func (r *Repository) Claim(requestID, lane, owner string, nowNS int64) (Result, 
 		if receipt != nil {
 			return receipt.Result, receiptError(receipt.Code)
 		}
-		candidates, err := r.nextClaimableBatch(lane, nowNS, 8)
+		candidates, err := candidatesFor()
 		if err != nil {
 			return Result{}, err
 		}
@@ -124,6 +147,42 @@ func (r *Repository) nextClaimableBatch(lane string, nowNS int64, limit int) ([]
 			return nil, err
 		}
 		for _, task := range page.Tasks {
+			if task.NotBeforeNS <= nowNS {
+				out = append(out, task)
+				if len(out) >= limit {
+					return out, nil
+				}
+			}
+		}
+		if len(page.Next) == 0 {
+			return out, nil
+		}
+		after = page.Next
+	}
+}
+
+func (r *Repository) nextClaimablePriorityBatch(lane string, priority int, nowNS int64, limit int) ([]Task, error) {
+	if limit <= 0 {
+		limit = 1
+	}
+	prefix := []byte(fmt.Sprintf("task-index/%s/queued/%04d/", lane, priority))
+	var after []byte
+	out := make([]Task, 0, limit)
+	for {
+		var page dataengine.Page
+		err := r.engine.View(func(v *dataengine.View) error {
+			var scanErr error
+			page, scanErr = v.Scan(prefix, after, 200)
+			return scanErr
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range page.Items {
+			var task Task
+			if json.Unmarshal(item.Value, &task) != nil || !validSpec(task.Spec) {
+				return nil, ErrIntegrity
+			}
 			if task.NotBeforeNS <= nowNS {
 				out = append(out, task)
 				if len(out) >= limit {
@@ -558,6 +617,48 @@ func (r *Repository) Interrupt(requestID string, token Token, nowNS int64, reaso
 		Reason    string
 	}{"interrupt", token, reason}, func(v *dataengine.View, current *Task) (*Task, []dataengine.Mutation, error) {
 		return interruptDecision(v, current, token, nowNS, reason, false)
+	}, nil)
+}
+
+// AbandonOwned settles an orphaned started workflow task whose previous owner
+// is gone and whose workflow job no longer references it (the job is terminal
+// or already advanced to another task). Without this transition such a row
+// stays "running" forever and permanently occupies its lane slot. The caller
+// must verify the job no longer owns the task; this method intentionally does
+// not mutate the workflow document.
+func (r *Repository) AbandonOwned(requestID string, token Token, nowNS int64, reason string) (Result, error) {
+	if !validToken(token) || nowNS <= 0 || len(reason) > 4000 {
+		return Result{}, dataengine.ErrInvalidRequest
+	}
+	return r.apply(requestID, token.ID, struct {
+		Operation string
+		Token     Token
+		Reason    string
+	}{"workflow_abandon", token, reason}, func(v *dataengine.View, current *Task) (*Task, []dataengine.Mutation, error) {
+		if !matches(current, token) || current.Execution != "started" || (current.State != "running" && current.State != "paused") {
+			return nil, nil, ErrStale
+		}
+		if current.Fence == math.MaxUint64 {
+			return nil, nil, ErrIntegrity
+		}
+		next := *current
+		next.State = "cancelled"
+		next.Execution = "finished"
+		next.Owner = ""
+		next.Fence++
+		next.PauseRequested = false
+		next.CancelOutcome = "abandoned_orphan"
+		next.ErrorClass = ""
+		next.Message = reason
+		next.UpdatedNS = effectiveTime(nowNS, current)
+		attempt, err := readAttempt(v, token)
+		if err != nil {
+			return nil, nil, err
+		}
+		attempt.State = "cancelled"
+		attempt.FinishedNS = next.UpdatedNS
+		raw, _ := json.Marshal(attempt)
+		return &next, []dataengine.Mutation{{Key: attemptKey(token), Value: raw}}, nil
 	}, nil)
 }
 

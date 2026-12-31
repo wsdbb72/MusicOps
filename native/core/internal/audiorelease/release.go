@@ -1177,6 +1177,20 @@ type Entry struct {
 // that makes future presence checks O(1) instead of a full-file hash.
 func (e Entry) HasIndexedStat() bool { return e.hasIndexedStat }
 
+// IndexedSize returns the published file size captured when the entry was
+// listed. Cache pruning uses it to skip impossible byte-size matches without
+// reopening the library record or statting every published file.
+func (e Entry) IndexedSize() (int64, bool) {
+	if !e.hasIndexedStat {
+		return 0, false
+	}
+	return e.indexedSize, true
+}
+
+// LocalPath is the resolved filesystem path of the published file, ready for
+// callers that already listed the entry and must not repeat a database lookup.
+func (e Entry) LocalPath() string { return e.fullPath }
+
 // IndexedStatMatches compares a fresh stat result with the snapshot stored
 // when this library record was indexed. It lets incremental reindex validate
 // only the files it visits instead of statting the entire catalogue up front.

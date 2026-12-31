@@ -972,9 +972,18 @@ func (a *App) runLibraryAutomationPass(ctx context.Context, settings libraryAuto
 	}
 	state.setPhase("cache")
 	state.touch("cache", "正在回收已入库的旧流媒体缓存")
-	freedBytes, freedFiles, cacheErr := a.pruneAudioCacheAll(audioCacheStaleAfter, a.now())
-	if cacheErr != nil {
+	// Published-cache verification can require hashing large staged copies.
+	// Bound one maintenance pass so the 45-minute stall watchdog never kills a
+	// run before scrape/dedupe/upgrade, and refresh progress while it works.
+	const automationPublishedHashBudget = int64(512 << 20)
+	freedBytes, freedFiles, cacheErr := a.pruneAudioCacheAllContext(ctx, audioCacheStaleAfter, a.now(), automationPublishedHashBudget, func(message string) {
+		state.touch("cache", message)
+	})
+	if cacheErr != nil && ctx.Err() == nil {
 		state.addError(fmt.Errorf("流媒体缓存回收失败: %w", cacheErr))
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	cacheUsed, cacheLimit, _, cacheUsageErr := a.audioCacheUsageSnapshot()
 	if cacheUsageErr != nil {

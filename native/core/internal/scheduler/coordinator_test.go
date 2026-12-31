@@ -455,3 +455,31 @@ func TestIdleExecutionTimeoutInvokesWorkflowTimeoutHook(t *testing.T) {
 		t.Fatalf("hook transition not used: %q", task.Message)
 	}
 }
+
+func TestAuxFairClaimRotatesPriorities(t *testing.T) {
+	config := DefaultConfig()
+	repo, c := setup(t, map[string]Handler{"noop": func(context.Context, *Execution, []byte) (Outcome, error) {
+		return Outcome{}, nil
+	}}, config)
+	add(t, repo, "a1", "aux", "noop", 1, "{}")
+	add(t, repo, "a2", "aux", "noop", 1, "{}")
+	add(t, repo, "a3", "aux", "noop", 1, "{}")
+	add(t, repo, "b1", "aux", "noop", 2, "{}")
+	add(t, repo, "b2", "aux", "noop", 2, "{}")
+	add(t, repo, "c1", "aux", "noop", 5, "{}")
+	add(t, repo, "d1", "aux", "noop", 10, "{}")
+	var got []int
+	for i := 0; i < 6; i++ {
+		result, ok := c.claimFair(context.Background(), "aux")
+		if !ok || result.Task == nil {
+			t.Fatalf("claim %d got %+v ok=%v", i, result, ok)
+		}
+		got = append(got, result.Task.Priority)
+	}
+	want := []int{1, 2, 5, 10, 1, 2}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("priority rotation = %v, want %v", got, want)
+		}
+	}
+}

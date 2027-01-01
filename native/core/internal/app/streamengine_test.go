@@ -449,6 +449,22 @@ func TestNeteaseTitleDurationRecoveryQueriesEachSourceOnce(t *testing.T) {
 	}
 }
 
+func TestNeteaseSecondaryStreamSourcesPutKugouLast(t *testing.T) {
+	// 流媒体回退层：QQ 音乐、酷我优先，酷狗只在末位兜底（kugou-lossy 错版批次后降权）。
+	want := []string{"qqmusic", "kuwo", "kugou"}
+	if len(neteaseSecondaryStreamSources) != len(want) {
+		t.Fatalf("neteaseSecondaryStreamSources = %v, want %v", neteaseSecondaryStreamSources, want)
+	}
+	for i, name := range want {
+		if neteaseSecondaryStreamSources[i] != name {
+			t.Fatalf("neteaseSecondaryStreamSources[%d] = %s, want %s (full: %v)", i, neteaseSecondaryStreamSources[i], name, neteaseSecondaryStreamSources)
+		}
+	}
+	if neteaseSecondaryStreamSources[len(neteaseSecondaryStreamSources)-1] != "kugou" {
+		t.Fatalf("kugou must stay last, got %v", neteaseSecondaryStreamSources)
+	}
+}
+
 func TestParseStreamEngineSongsAcceptsJSONAndHTML(t *testing.T) {
 	jsonCards := parseStreamEngineSongs([]byte(`{"songs":[{"id":"j","source":"joox","name":"JSON","artist":"Artist","album":"Album","duration":90}]}`))
 	htmlCards := parseStreamEngineSongs([]byte(`<li class="song-card" data-id="h" data-source="joox" data-name="HTML" data-artist="Artist" data-album="Album" data-duration="91"></li>`))

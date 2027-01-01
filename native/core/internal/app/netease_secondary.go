@@ -25,7 +25,7 @@ func (a *App) recoverNeteaseByTitleDuration(ctx context.Context, plan SearchPlan
 		maxSecondaryAttemptsPerSource = 3
 	)
 	attempts := 0
-	for _, source := range []string{"qqmusic", "kugou", "kuwo"} {
+	for _, source := range neteaseSecondaryStreamSources {
 		if ctx.Err() != nil || attempts >= maxSecondaryAttemptsTotal {
 			break
 		}

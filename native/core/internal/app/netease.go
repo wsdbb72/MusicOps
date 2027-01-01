@@ -1532,10 +1532,16 @@ func (a *App) stageNeteaseSongWithEngine(ctx context.Context, plan SearchPlan, s
 
 // recoverNeteaseFromSecondaryStreams is the final source fallback after the
 // exact NetEase recording and its own download engine returned no playable
-// audio. QQ Music, Kugou and Kuwo are different licensed catalogues; a hit is accepted
+// audio. QQ Music, Kuwo and Kugou are different licensed catalogues; a hit is accepted
 // only when title and an overlapping credited artist match, then the file is
 // duration-checked and rewritten with the NetEase row's album, artists and
 // artwork before it can enter the library.
+//
+// neteaseSecondaryStreamSources is the shared secondary-source order for both
+// recovery paths. QQ Music (netease-adjacent catalogue, lossless capable) and
+// Kuwo come first; Kugou stays last as the final backstop because its lossy
+// catalogue produced the kugou-lossy wrong-version batch.
+var neteaseSecondaryStreamSources = []string{"qqmusic", "kuwo", "kugou"}
 func (a *App) recoverNeteaseFromSecondaryStreams(ctx context.Context, plan SearchPlan, anchor *neteaseSong) (string, string, string) {
 	if anchor == nil || strings.TrimSpace(anchor.Name) == "" {
 		return "", "备用流媒体无法恢复：缺少网易云目标曲目", downloadpolicy.ClassNoResult
@@ -1551,7 +1557,7 @@ func (a *App) recoverNeteaseFromSecondaryStreams(ctx context.Context, plan Searc
 		maxSecondaryStreamAttemptsPerSource = 3
 	)
 	attempts := 0
-	for _, source := range []string{"qqmusic", "kugou", "kuwo"} {
+	for _, source := range neteaseSecondaryStreamSources {
 		if ctx.Err() != nil || attempts >= maxSecondaryStreamAttemptsTotal {
 			break
 		}

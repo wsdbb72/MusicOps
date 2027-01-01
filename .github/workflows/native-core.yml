@@ -49,7 +49,17 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y ffmpeg
           elif [[ "$RUNNER_OS" == "macOS" ]]; then
-            brew install ffmpeg
+            # Homebrew no longer publishes Intel bottles (from-source build
+            # exceeds the job timeout); use pinned static darwin-x64 binaries
+            # verified by SHA-256, matching the macOS release workflow.
+            mkdir -p /usr/local/bin
+            curl -fsSL -o /usr/local/bin/ffmpeg https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-x64
+            curl -fsSL -o /usr/local/bin/ffprobe https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-x64
+            printf '%s  %s\n%s  %s\n' \
+              'ebdddc936f61e14049a2d4b549a412b8a40deeff6540e58a9f2a2da9e6b18894' '/usr/local/bin/ffmpeg' \
+              'fa3add0ce901f7241abe0dfc0155d958fc834aca3f8ce61f87cc712ae669c1e0' '/usr/local/bin/ffprobe' \
+              | shasum -a 256 -c -
+            chmod +x /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
           else
             choco install ffmpeg -y
           fi

@@ -1,3 +1,8 @@
+MusicOps 1.1.48
+
+- **流媒体回退层酷狗降权至末位**：两条网易云备用流媒体恢复路径（`recoverNeteaseFromSecondaryStreams` 与 `recoverNeteaseByTitleDuration`）统一源顺序为 `qqmusic -> kuwo -> kugou`（新增共享顺序表 `neteaseSecondaryStreamSources`），QQ 音乐/酷我优先，酷狗仅在末位兜底——针对 kugou-lossy 错版批次降低再次引入错版的风险。无损主源优先级不变：Qobuz（启用时）/ Apple Music ALAC 优先，`downloadpolicy` 主回退链（qobuz → applemusic → tidal → qqmusic → netease → …）本就不含酷狗。新增顺序断言回归测试。
+- 包含 1.1.47 全部修复：自动维护缓存阶段防卡死、发布槽位孤儿任务释放与 aux 加权轮转调度；歌单同步截断保护（`musicservers` 匹配退化时拒绝重写截断远端完整歌单）。
+
 MusicOps 1.1.47
 
 - **修复曲库自动维护 `phase=cache` 长时间卡死**：自动回收已发布缓存时不再逐条回查库记录/逐文件 stat，改索引大小快照预过滤；为已入库缓存校验增加 512 MiB 哈希预算、上下文取消与进度心跳；隔离区回收读取历史订阅清单加 5 秒预算，超时安全跳过可选的隔离区清理，不再阻塞后续刮削、去重与升级。生产缓存额度提升至 512 GiB，缓存阶段通过后继续进入 scrape。

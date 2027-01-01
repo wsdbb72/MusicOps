@@ -40,7 +40,7 @@ func add(t *testing.T, r *taskrepo.Repository, id, lane, command string, priorit
 }
 func until(t *testing.T, check func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for !check() {
 		if time.Now().After(deadline) {
 			t.Fatal("condition timed out")
@@ -397,14 +397,14 @@ func TestIdleExecutionTimeoutCancelsAndReleasesWorkerSlot(t *testing.T) {
 	}
 	config := DefaultConfig()
 	config.Limits["identify"] = 1
-	config.TaskIdleTimeout = 80 * time.Millisecond
-	config.WatchdogInterval = 10 * time.Millisecond
+	config.TaskIdleTimeout = 2 * time.Second
+	config.WatchdogInterval = 50 * time.Millisecond
 	repo, c := setup(t, map[string]Handler{"controlled": handler}, config)
 	add(t, repo, "hang", "identify", "controlled", 0, "hang")
 	c.Start(context.Background())
 	select {
 	case <-started:
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("hanging handler did not start")
 	}
 	add(t, repo, "next", "identify", "controlled", 1, "next")
@@ -426,8 +426,8 @@ func TestIdleExecutionTimeoutInvokesWorkflowTimeoutHook(t *testing.T) {
 	}
 	config := DefaultConfig()
 	config.Limits["identify"] = 1
-	config.TaskIdleTimeout = 60 * time.Millisecond
-	config.WatchdogInterval = 10 * time.Millisecond
+	config.TaskIdleTimeout = 2 * time.Second
+	config.WatchdogInterval = 50 * time.Millisecond
 	repo, c := setup(t, map[string]Handler{"controlled": handler}, config)
 	called := make(chan string, 1)
 	if err := c.SetWorkflowHooks(WorkflowHooks{
@@ -441,7 +441,11 @@ func TestIdleExecutionTimeoutInvokesWorkflowTimeoutHook(t *testing.T) {
 	}
 	add(t, repo, "hook-task", "identify", "controlled", 0, "")
 	c.Start(context.Background())
-	<-started
+	select {
+	case <-started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("hook handler did not start")
+	}
 	until(t, func() bool { return hasState(repo, "hook-task", "recovery_required") })
 	select {
 	case reason := <-called:

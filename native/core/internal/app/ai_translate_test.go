@@ -88,6 +88,11 @@ func TestAITranslateRequiresConfiguredAI(t *testing.T) {
 
 func newAITranslateTestApp(t *testing.T, handler http.Handler) *App {
 	t.Helper()
+	// The translation cache is process-global; clear it so an ephemeral test
+	// server reusing an earlier port cannot turn the next request into a cache hit.
+	aiTranslateCache.Lock()
+	aiTranslateCache.entries = map[string]aiTranslateCacheEntry{}
+	aiTranslateCache.Unlock()
 	application := newApp(t)
 	if os.Getenv("MUSICOPS_VAULT_KEY_FILE") == "" {
 		t.Setenv("MUSICOPS_VAULT_KEY_FILE", filepath.Join(t.TempDir(), "vault.key"))

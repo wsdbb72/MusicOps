@@ -986,6 +986,11 @@ func TestPublishedCachePruneNeverDeletesOfflineSeedingPayload(t *testing.T) {
 
 func TestActiveAudioCacheReferencesProtectsQueuedAndHonorsContext(t *testing.T) {
 	application := newApp(t)
+	// Stop the background scheduler before seeding rows so it cannot claim the
+	// running task between pause and the explicit Claim below.
+	if err := application.runner.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if err := application.setPipelinePaused(true); err != nil {
 		t.Fatal(err)
 	}

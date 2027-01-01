@@ -22,15 +22,15 @@ const (
 )
 
 type jobCountCache struct {
-	mu           sync.Mutex
-	refreshMu    sync.Mutex
-	values       map[string]int
-	computedAt   time.Time
-	minInterval  time.Duration
-	dirty        bool
-	epoch        uint64
-	refreshDone  chan struct{}
-	lastErr      error
+	mu          sync.Mutex
+	refreshMu   sync.Mutex
+	values      map[string]int
+	computedAt  time.Time
+	minInterval time.Duration
+	dirty       bool
+	epoch       uint64
+	refreshDone chan struct{}
+	lastErr     error
 }
 
 func (c *jobCountCache) invalidate() {
@@ -182,6 +182,7 @@ func (a *App) observeNativeChanges(conditions []dataengine.Condition, mutations 
 		a.jobCountRollup.invalidate()
 	}
 	a.observeSubscriptionReusableChanges(mutations)
+	a.observePlaylistLibraryChanges(mutations)
 }
 
 func workflowCountsChanged(conditions []dataengine.Condition, mutations []dataengine.Mutation) bool {

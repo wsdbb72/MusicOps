@@ -958,33 +958,46 @@ func (a *App) liveWorkflowJobs(limit int) ([]workflow.Job, error) {
 	jobs := make([]workflow.Job, 0, limit)
 	lanes := []string{"identify", "publish", "transcode", "aux", "download"}
 	// Scan by state priority instead of lane-first so running/recovery work is
-	// always collected completely, while huge queued/paused backlogs (e.g.
-	// thousands of fallback tasks in aux) are strictly bounded instead of doing
-	// tens of thousands of Pebble point lookups on every Web UI load.
+	// always collected first, while a hard scan budget keeps the hot live view
+	// from walking a 180k queued backlog or hundreds of stale recovery rows.
 	stateOrder := []string{"running", "recovery_required", "queued", "paused"}
+	const maxScannedTasks = 600
+	scannedTotal := 0
 	for _, state := range stateOrder {
-		bounded := state == "queued" || state == "paused"
-		if bounded && len(jobs) >= limit {
+		if len(jobs) >= limit || scannedTotal >= maxScannedTasks {
 			break
 		}
 		perLaneLimit := limit
 		if perLaneLimit < 20 {
 			perLaneLimit = 20
 		}
+		if perLaneLimit > 100 {
+			perLaneLimit = 100
+		}
 		for _, lane := range lanes {
+			if len(jobs) >= limit || scannedTotal >= maxScannedTasks {
+				break
+			}
 			var after []byte
 			laneAdded := 0
 			laneScanned := 0
-			pageSize := 200
-			if bounded && pageSize > perLaneLimit*2 {
-				pageSize = perLaneLimit * 2
+			pageSize := perLaneLimit * 2
+			if pageSize > 200 {
+				pageSize = 200
+			}
+			if pageSize < 20 {
+				pageSize = 20
 			}
 			for {
+				if len(jobs) >= limit || scannedTotal >= maxScannedTasks {
+					break
+				}
 				page, err := a.tasks.List(lane, state, after, pageSize)
 				if err != nil {
 					return nil, err
 				}
 				for _, task := range page.Tasks {
+					scannedTotal++
 					laneScanned++
 					if task.WorkflowJobID == "" || seen[task.WorkflowJobID] {
 						continue
@@ -1000,14 +1013,11 @@ func (a *App) liveWorkflowJobs(limit int) ([]workflow.Job, error) {
 					states[job.ID] = state
 					jobs = append(jobs, *job)
 					laneAdded++
-					if bounded && laneAdded >= perLaneLimit {
+					if laneAdded >= perLaneLimit || len(jobs) >= limit || scannedTotal >= maxScannedTasks {
 						break
 					}
 				}
-				if len(page.Next) == 0 {
-					break
-				}
-				if bounded && (laneAdded >= perLaneLimit || laneScanned >= perLaneLimit*3) {
+				if len(page.Next) == 0 || laneAdded >= perLaneLimit || laneScanned >= perLaneLimit*2 {
 					break
 				}
 				after = page.Next

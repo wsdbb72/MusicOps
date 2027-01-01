@@ -1,3 +1,9 @@
+MusicOps 1.1.49
+
+- **修复 Apple 榜单补单超时与热点接口阻塞**：`/v1/subscriptions/applemusic-charts/run` 不再因复用替换任务而全量扫描 22 万条工作流根索引，改为维护增量替换索引并在未命中时按 `(base, revision, attempt)` 有界点查候选；歌单/榜单曲库索引在发布后不再重新全量读取 10.5 万条库记录与巨型扫描缓存，改为监听已提交的 `library/album-audio/` 变更做增量合并、删除/别名等场景才回退全量重建，并将扫描元数据缓存于内存；`/v1/jobs?live=1` 对 running/recovery/queued/paused 统一施加 600 条任务扫描预算与总量上限，避免大队列下 30 秒级超时。
+- **解除榜单 p2 任务在所有执行通道的饿死**：调度器加权轮转认领从 aux 扩展到 identify / publish / transcode / aux / download 全部通道，p2 榜单任务不再被历史 p1 大积压长期压住，同时保留未列优先级回退。
+- **回归测试**：新增增量歌单缓存（关闭数据库后仍能合并新发布记录）与全通道 p2 抢占总测试；`go vet ./...`、`internal/audiorelease`、`internal/scheduler`、`internal/taskrepo`、`internal/workflow`、`internal/app` 全量测试通过。
+
 MusicOps 1.1.48
 
 - **流媒体回退层酷狗降权至末位**：两条网易云备用流媒体恢复路径（`recoverNeteaseFromSecondaryStreams` 与 `recoverNeteaseByTitleDuration`）统一源顺序为 `qqmusic -> kuwo -> kugou`（新增共享顺序表 `neteaseSecondaryStreamSources`），QQ 音乐/酷我优先，酷狗仅在末位兜底——针对 kugou-lossy 错版批次降低再次引入错版的风险。无损主源优先级不变：Qobuz（启用时）/ Apple Music ALAC 优先，`downloadpolicy` 主回退链（qobuz → applemusic → tidal → qqmusic → netease → …）本就不含酷狗。新增顺序断言回归测试。

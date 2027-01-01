@@ -1334,6 +1334,47 @@ func list(engine *dataengine.Engine, checkPresence bool) ([]Entry, error) {
 	return entries, nil
 }
 
+// IndexedEntryFromRecord decodes one committed library/album-audio record
+// without touching the engine or the filesystem. It lets in-memory playlist
+// indexes merge a single published track instead of rescanning the whole
+// 100k-record library after every publish. Alias chains need extra lookups and
+// return ok=false so the caller falls back to a full scan.
+func IndexedEntryFromRecord(key string, raw []byte) (Entry, bool, error) {
+	if !strings.HasPrefix(key, "library/album-audio/") {
+		return Entry{}, false, nil
+	}
+	var rec record
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return Entry{}, false, err
+	}
+	if rec.State != "published" || !rec.Verified || !rec.LibraryPublished || rec.AliasOfRequestID != "" || rec.RequestID == "" {
+		return Entry{}, false, nil
+	}
+	id := strings.TrimPrefix(key, "library/album-audio/")
+	root, track := id, 0
+	if i := strings.LastIndex(id, "/"); i >= 0 {
+		root = id[:i]
+		number, _, _ := strings.Cut(id[i+1:], ":")
+		track, _ = strconv.Atoi(number)
+	}
+	if root != rec.RootID {
+		return Entry{}, false, nil
+	}
+	entry := Entry{
+		RequestID: rec.RequestID, RootID: rec.RootID, Track: track,
+		File: libraryFileFor(rec.Path, rec.Library), Format: rec.Format, DecodeState: rec.DecodeState,
+		SHA256: rec.SHA256, Origin: rec.Origin, SourceName: rec.SourceName, TorrentManaged: rec.TorrentManaged,
+		AliasOfRequestID: rec.AliasOfRequestID,
+		FilePresent:      true, LibraryDir: rec.Library, fullPath: rec.Path,
+	}
+	if rec.IndexedStat != nil {
+		entry.indexedSize = rec.IndexedStat.Size
+		entry.indexedModifiedNS = rec.IndexedStat.ModifiedNS
+		entry.hasIndexedStat = true
+	}
+	return entry, true, nil
+}
+
 // libraryFileFor returns the library-relative path of a stored file: the
 // part under the library root the record was published under. When the
 // root is unknown (records written before it was stored) it falls back

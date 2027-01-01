@@ -231,3 +231,46 @@ func TestPlaylistAuditSummaryDoesNotInlineTracks(t *testing.T) {
 		t.Fatal(summary)
 	}
 }
+
+func TestPlaylistLibraryMergesPublisherMutationWithoutFullRescan(t *testing.T) {
+	engine, err := dataengine.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	libraryDir := filepath.Join(t.TempDir(), "music")
+	now := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	application := &App{engine: engine, now: func() time.Time { return now }}
+	engine.SetChangeObserver(application.observeNativeChanges)
+	addTrack := func(relative, artist, album, title string) string {
+		path := filepath.Join(libraryDir, filepath.FromSlash(relative))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("flac"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		added, err := audiorelease.IndexExisting(engine, audiorelease.Existing{
+			RequestID: "merge-" + title, RootID: "merge-root-" + title, Track: 1,
+			Path: path, Library: libraryDir, Format: "flac", SourceName: "publish", MetadataOnly: true,
+		})
+		if err != nil || !added {
+			t.Fatal(added, err)
+		}
+		return path
+	}
+	addTrack("Artist/Album/01 One.flac", "Artist", "Album", "One")
+	if !application.playlistLibrary().hasAlbum("Artist", "Album") {
+		t.Fatal("initial playlist cache did not see first track")
+	}
+	// The engine observer records the published mutation; the next lookup must
+	// merge it without reading the 100k-record catalogue again (closing the DB
+	// proves no full ListIndexed occurs).
+	addTrack("Artist/Album/02 Two.flac", "Artist", "Album", "Two")
+	if err := engine.Close(); err != nil {
+		t.Fatal(err)
+	}
+	library := application.playlistLibrary()
+	if !library.hasTrack("Artist", "Album", "Two") {
+		t.Fatal("incremental playlist cache missed published track after engine closed")
+	}
+}

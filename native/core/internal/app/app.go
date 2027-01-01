@@ -75,6 +75,16 @@ type App struct {
 	playlistEntriesAt     time.Time
 	playlistIndexCache    playlistLibraryIndex
 	playlistIndexCached   bool
+	// Incremental library updates avoid a full 100k-record Pebble read on every
+	// publish: the engine observer records changed album-audio records here and
+	// the next playlist/Apple-chart lookup merges them into the cached listing.
+	playlistPendingMu      sync.Mutex
+	playlistPendingEntries map[string]audiorelease.Entry
+	playlistPendingReload  bool
+	playlistScanDirty      bool
+	playlistScanMetaRoot   string
+	playlistScanMetaFiles  map[string]cachedLibraryScan
+	playlistScanMetaReady  bool
 	// audioCacheRefsMu shares the queued-task cache-reference scan across
 	// workers. Scanning 150k queued rows with one workflow lookup per task on
 	// every staged write kept every scheduler slot blocked; queued references

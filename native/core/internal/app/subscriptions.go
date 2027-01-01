@@ -847,23 +847,16 @@ func (a *App) writeSubscriptionLocalTracks(row playlistSubscription, name string
 // observeSubscriptionReusableChanges 在 Pebble 写入 workflow-job/ 时增量维护
 // 内存中的 -r- 可复用任务索引，避免每次订阅检查都全表扫描 workflow-root/。
 func (a *App) observeSubscriptionReusableChanges(mutations []dataengine.Mutation) {
-	a.subReusableMu.Lock()
-	loaded := a.subReusableLoaded
-	a.subReusableMu.Unlock()
-	if !loaded {
-		return
-	}
 	for _, mutation := range mutations {
 		key := string(mutation.Key)
 		if !strings.HasPrefix(key, "workflow-job/") {
 			continue
 		}
 		if mutation.Delete {
-			a.subReusableMu.Lock()
-			a.subReusableLoaded = false
-			a.subReusableByBase = nil
-			a.subReusableMu.Unlock()
-			return
+			// Delete mutations carry only the hashed workflow-job key; entries
+			// are validated against the live job on read, so no full rescan is
+			// needed here.
+			continue
 		}
 		if !bytes.Contains(mutation.Value, []byte("-r-")) {
 			continue
@@ -871,6 +864,7 @@ func (a *App) observeSubscriptionReusableChanges(mutations []dataengine.Mutation
 		var job struct {
 			ID              string `json:"job_id"`
 			Stage           string `json:"stage"`
+			Priority        int    `json:"priority"`
 			CancelRequested bool   `json:"cancel_requested"`
 		}
 		if json.Unmarshal(mutation.Value, &job) != nil {
@@ -881,20 +875,29 @@ func (a *App) observeSubscriptionReusableChanges(mutations []dataengine.Mutation
 			continue
 		}
 		base := job.ID[:idx]
-		a.subReusableMu.Lock()
-		if a.subReusableLoaded {
-			if a.subReusableByBase == nil {
-				a.subReusableByBase = map[string]string{}
-			}
-			if !job.CancelRequested && playlistJobTargetReusable(job.Stage) {
-				a.subReusableByBase[base] = job.ID
-			} else if a.subReusableByBase[base] == job.ID {
-				// 当前缓存指向的替换任务刚进入终态，标记脏以便按需刷新（可能还有其它在途替换任务）。
-				a.subReusableLoaded = false
-				a.subReusableByBase = nil
-			}
+		a.rememberSubscriptionReusable(base, job.ID, job.Stage, job.Priority, job.CancelRequested)
+	}
+}
+
+func (a *App) rememberSubscriptionReusable(base, jobID, stage string, priority int, cancelRequested bool) {
+	if base == "" || jobID == "" {
+		return
+	}
+	a.subReusableMu.Lock()
+	defer a.subReusableMu.Unlock()
+	if a.subReusableByBase == nil {
+		a.subReusableByBase = map[string]string{}
+	}
+	if !cancelRequested && playlistJobTargetReusable(stage) {
+		if priority <= 0 || a.subReusableByBase[base] == "" {
+			a.subReusableByBase[base] = jobID
+			return
 		}
-		a.subReusableMu.Unlock()
+		a.subReusableByBase[base] = jobID
+		return
+	}
+	if a.subReusableByBase[base] == jobID {
+		delete(a.subReusableByBase, base)
 	}
 }
 
@@ -903,48 +906,11 @@ func (a *App) loadSubscriptionReusableIndex(cache *subscriptionReusableCache) er
 		return nil
 	}
 	a.subReusableMu.Lock()
-	if a.subReusableLoaded {
-		copied := make(map[string]string, len(a.subReusableByBase))
-		for k, v := range a.subReusableByBase {
-			copied[k] = v
-		}
-		a.subReusableMu.Unlock()
-		cache.byBase = copied
-		cache.loaded = true
-		return nil
-	}
-	a.subReusableMu.Unlock()
-
-	byBase := map[string]string{}
-	var cursor []byte
-	for {
-		page, listErr := a.flows.List(cursor, 200)
-		if listErr != nil {
-			return listErr
-		}
-		for _, candidate := range page.Jobs {
-			if candidate.CancelRequested || !playlistJobTargetReusable(candidate.Stage) {
-				continue
-			}
-			if idx := strings.Index(candidate.ID, "-r-"); idx > 0 {
-				base := candidate.ID[:idx]
-				if _, exists := byBase[base]; !exists {
-					byBase[base] = candidate.ID
-				}
-			}
-		}
-		if len(page.Next) == 0 {
-			break
-		}
-		cursor = page.Next
-	}
-	a.subReusableMu.Lock()
-	a.subReusableByBase = byBase
-	a.subReusableLoaded = true
-	copied := make(map[string]string, len(byBase))
-	for k, v := range byBase {
+	copied := make(map[string]string, len(a.subReusableByBase))
+	for k, v := range a.subReusableByBase {
 		copied[k] = v
 	}
+	a.subReusableLoaded = true
 	a.subReusableMu.Unlock()
 	cache.byBase = copied
 	cache.loaded = true
@@ -1023,6 +989,7 @@ func (a *App) resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey 
 		}
 		if reusableID, ok := cache.byBase[baseJobID]; ok {
 			if live, jobErr := a.flows.Job(reusableID); jobErr == nil && live != nil && !live.CancelRequested && playlistJobTargetReusable(live.Stage) && live.Priority > 0 && live.Priority <= priority {
+				a.rememberSubscriptionReusable(baseJobID, reusableID, live.Stage, live.Priority, live.CancelRequested)
 				if err := a.supersedePlaylistFamilyExcept(baseJobID, reusableID); err != nil {
 					return "", false, false, err
 				}
@@ -1030,6 +997,20 @@ func (a *App) resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey 
 			}
 			delete(cache.byBase, baseJobID)
 		}
+	}
+	reusableID, err := a.findReusableReplacementJob(baseJobID, existing.Revision, priority)
+	if err != nil {
+		return "", false, false, err
+	}
+	if reusableID != "" {
+		if cache != nil {
+			cache.byBase[baseJobID] = reusableID
+		}
+		a.rememberSubscriptionReusable(baseJobID, reusableID, "", priority, false)
+		if err := a.supersedePlaylistFamilyExcept(baseJobID, reusableID); err != nil {
+			return "", false, false, err
+		}
+		return reusableID, true, false, nil
 	}
 	jobID, reused, err := a.replacementPlaylistJobID(baseJobID, existing.Revision)
 	if err != nil {

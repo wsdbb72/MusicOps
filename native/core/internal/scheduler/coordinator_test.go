@@ -6,6 +6,7 @@ import (
 	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/taskrepo"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -480,6 +481,37 @@ func TestAuxFairClaimRotatesPriorities(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("priority rotation = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestAllLanesFairClaimLetsChartPriorityPreemptHistoricalBacklog(t *testing.T) {
+	for _, lane := range []string{"identify", "publish", "transcode", "aux", "download"} {
+		config := DefaultConfig()
+		repo, c := setup(t, map[string]Handler{"noop": func(context.Context, *Execution, []byte) (Outcome, error) {
+			return Outcome{}, nil
+		}}, config)
+		// Simulate a historical p1 backlog (the 187k-row queue) beside p2 chart work.
+		for i := 0; i < 20; i++ {
+			add(t, repo, lane+"-old-p1-"+strconv.Itoa(i), lane, "noop", 1, "{}")
+		}
+		add(t, repo, lane+"-chart-p2", lane, "noop", 2, "{}")
+		var got []int
+		for i := 0; i < 3; i++ {
+			result, ok := c.claimFair(context.Background(), lane)
+			if !ok || result.Task == nil {
+				t.Fatalf("%s claim %d got %+v ok=%v", lane, i, result, ok)
+			}
+			got = append(got, result.Task.Priority)
+		}
+		foundP2 := false
+		for _, p := range got {
+			if p == 2 {
+				foundP2 = true
+			}
+		}
+		if !foundP2 {
+			t.Fatalf("%s p2 chart task was starved by p1 backlog: claims=%v", lane, got)
 		}
 	}
 }

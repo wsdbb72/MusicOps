@@ -13,6 +13,7 @@ package app
 //   - album grouping: 12 rows from one album become one job, not twelve.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -646,7 +647,7 @@ func playlistCompactTitleKey(key string) string {
 }
 
 const (
-	playlistLibraryCacheTTL = 10 * time.Minute
+	playlistLibraryCacheTTL = 60 * time.Minute
 	// Presence checks may need to inspect thousands of files on a slow library
 	// disk. Immutable catalogue maps and the single-flight file verification
 	// cache are shared; only each worker's tag memo remains independent.
@@ -657,28 +658,132 @@ const (
 	playlistSnapshotRepairTimeout = 3 * time.Second
 )
 
+const playlistPendingEntryLimit = 2048
+
+// observePlaylistLibraryChanges records committed library mutations so the hot
+// playlist/Apple-chart path can merge one published track instead of reading
+// all ~100k album records from Pebble again. Deletes, aliases and malformed
+// records mark a full reload; the rare full scan remains correct, while the
+// normal publish path stays incremental.
+func (a *App) observePlaylistLibraryChanges(mutations []dataengine.Mutation) {
+	if a == nil || len(mutations) == 0 {
+		return
+	}
+	a.playlistPendingMu.Lock()
+	defer a.playlistPendingMu.Unlock()
+	albumPrefix := []byte("library/album-audio/")
+	for _, mutation := range mutations {
+		if bytes.Equal(mutation.Key, libraryAutomationScanKey) {
+			a.playlistScanDirty = true
+			continue
+		}
+		if !bytes.HasPrefix(mutation.Key, albumPrefix) {
+			continue
+		}
+		if mutation.Delete || a.playlistPendingReload {
+			a.playlistPendingReload = true
+			continue
+		}
+		entry, ok, err := audiorelease.IndexedEntryFromRecord(string(mutation.Key), mutation.Value)
+		if err != nil || !ok {
+			a.playlistPendingReload = true
+			continue
+		}
+		if a.playlistPendingEntries == nil {
+			a.playlistPendingEntries = map[string]audiorelease.Entry{}
+		}
+		a.playlistPendingEntries[entry.RequestID] = entry
+		if len(a.playlistPendingEntries) >= playlistPendingEntryLimit {
+			a.playlistPendingEntries = nil
+			a.playlistPendingReload = true
+		}
+	}
+}
+
+type playlistPendingChanges struct {
+	entries   map[string]audiorelease.Entry
+	reload    bool
+	scanDirty bool
+}
+
+func (a *App) takePlaylistPendingChanges() playlistPendingChanges {
+	if a == nil {
+		return playlistPendingChanges{}
+	}
+	a.playlistPendingMu.Lock()
+	defer a.playlistPendingMu.Unlock()
+	out := playlistPendingChanges{entries: a.playlistPendingEntries, reload: a.playlistPendingReload, scanDirty: a.playlistScanDirty}
+	a.playlistPendingEntries = nil
+	a.playlistPendingReload = false
+	a.playlistScanDirty = false
+	return out
+}
+
+func mergePlaylistEntries(existing []audiorelease.Entry, pending map[string]audiorelease.Entry) []audiorelease.Entry {
+	if len(pending) == 0 {
+		return existing
+	}
+	out := make([]audiorelease.Entry, 0, len(existing)+len(pending))
+	for _, entry := range existing {
+		if _, replaced := pending[entry.RequestID]; replaced {
+			continue
+		}
+		out = append(out, entry)
+	}
+	for _, entry := range pending {
+		out = append(out, entry)
+	}
+	return out
+}
+
+func (a *App) loadPlaylistScanMetadata(root string) (string, map[string]cachedLibraryScan) {
+	if a == nil || a.engine == nil {
+		return "", nil
+	}
+	if a.playlistScanMetaReady && a.playlistScanMetaRoot == root {
+		return a.playlistScanMetaRoot, a.playlistScanMetaFiles
+	}
+	scan := a.loadLibraryAutomationScanCache(root)
+	a.playlistScanMetaRoot = scan.Root
+	a.playlistScanMetaFiles = scan.Files
+	a.playlistScanMetaReady = true
+	return scan.Root, scan.Files
+}
+
 func (a *App) loadPlaylistLibrary() (playlistLibraryIndex, error) {
 	// One immutable listing and its name index are reused by the preview and
 	// its immediate enqueue. Each file's state is still verified on first use.
 	a.playlistEntriesMu.Lock()
 	defer a.playlistEntriesMu.Unlock()
+	now := a.now()
+	pending := a.takePlaylistPendingChanges()
 	fresh := false
-	if !a.playlistEntriesCached || a.now().Sub(a.playlistEntriesAt) >= playlistLibraryCacheTTL {
+	if pending.scanDirty {
+		a.playlistScanMetaReady = false
+	}
+	if !a.playlistEntriesCached || pending.reload || now.Sub(a.playlistEntriesAt) >= playlistLibraryCacheTTL {
 		entries, err := audiorelease.ListIndexed(a.engine)
 		if err != nil {
 			return playlistLibraryIndex{}, err
 		}
 		a.playlistEntriesCache = entries
 		a.playlistEntriesCached = true
-		a.playlistEntriesAt = a.now()
+		fresh = true
+	} else if len(pending.entries) > 0 {
+		a.playlistEntriesCache = mergePlaylistEntries(a.playlistEntriesCache, pending.entries)
 		fresh = true
 	}
+	if fresh || pending.reload {
+		a.playlistEntriesAt = now
+		a.playlistIndexCached = false
+	}
 	if fresh || !a.playlistIndexCached {
-		var scan libraryAutomationScanDocument
+		var scanRoot string
+		var scanFiles map[string]cachedLibraryScan
 		if a.engine != nil {
-			scan = a.loadLibraryAutomationScanCache(a.libraryDir())
+			scanRoot, scanFiles = a.loadPlaylistScanMetadata(a.libraryDir())
 		}
-		a.playlistIndexCache = indexPlaylistLibraryWithMetadata(a.engine, a.playlistEntriesCache, scan.Root, scan.Files)
+		a.playlistIndexCache = indexPlaylistLibraryWithMetadata(a.engine, a.playlistEntriesCache, scanRoot, scanFiles)
 		a.playlistIndexCached = true
 	}
 	return a.playlistIndexCache, nil
@@ -909,9 +1014,10 @@ func (a *App) invalidatePlaylistLibraryCache() {
 		return
 	}
 	a.playlistEntriesMu.Lock()
-	a.playlistEntriesCache = nil
-	a.playlistEntriesCached = false
-	a.playlistEntriesAt = time.Time{}
+	// The engine observer already captured committed library changes in the
+	// pending merge map (or marked a full reload for deletes/aliases). Keep the
+	// cached listing so a publish no longer forces a ~20s 100k-record rescan;
+	// only the in-memory name index is rebuilt from the merged entries.
 	a.playlistIndexCache = playlistLibraryIndex{}
 	a.playlistIndexCached = false
 	a.playlistEntriesMu.Unlock()
@@ -2093,11 +2199,15 @@ func (a *App) supersedePlaylistFamilyExcept(root, keep string) error {
 	return nil
 }
 
+func replacementPlaylistCandidateID(base string, revision uint64, attempt int64) string {
+	seed := fmt.Sprintf("%s/%d/%d", base, revision, attempt)
+	sum := sha256.Sum256([]byte(seed))
+	return base + "-r-" + hex.EncodeToString(sum[:6])
+}
+
 func (a *App) replacementPlaylistJobID(base string, revision uint64) (string, bool, error) {
 	for attempt := int64(0); attempt < 64; attempt++ {
-		seed := fmt.Sprintf("%s/%d/%d", base, revision, attempt)
-		sum := sha256.Sum256([]byte(seed))
-		candidate := base + "-r-" + hex.EncodeToString(sum[:6])
+		candidate := replacementPlaylistCandidateID(base, revision, attempt)
 		existing, err := a.flows.Job(candidate)
 		if err != nil {
 			return "", false, err
@@ -2110,6 +2220,53 @@ func (a *App) replacementPlaylistJobID(base string, revision uint64) (string, bo
 		}
 	}
 	return "", false, fmt.Errorf("could not allocate a replacement playlist job id")
+}
+
+// findReusableReplacementJob finds a live replacement family for base without
+// scanning the whole workflow root index. Replacement IDs are deterministic
+// hashes of (base, prior revision, attempt), so checking the bounded candidate
+// grid is enough to recover replacements created before this process started
+// or before the in-memory observation cache was populated.
+func (a *App) findReusableReplacementJob(base string, revision uint64, priority int) (string, error) {
+	if revision == 0 {
+		revision = 1
+	}
+	const revWindow = 64
+	const maxAttempts = 64
+	const maxProbes = 2048
+	probes := 0
+	minRevision := uint64(1)
+	if revision > revWindow {
+		minRevision = revision - revWindow + 1
+	}
+	for rev := revision; rev >= minRevision; rev-- {
+		for attempt := int64(0); attempt < maxAttempts; attempt++ {
+			probes++
+			if probes > maxProbes {
+				return "", nil
+			}
+			candidate := replacementPlaylistCandidateID(base, rev, attempt)
+			job, err := a.flows.Job(candidate)
+			if err != nil {
+				return "", err
+			}
+			if job == nil {
+				// A missing attempt for this revision ends the deterministic
+				// attempt chain; later attempts were never allocated.
+				if attempt == 0 {
+					break
+				}
+				continue
+			}
+			if !job.CancelRequested && playlistJobTargetReusable(job.Stage) && job.Priority > 0 && job.Priority <= priority {
+				return job.ID, nil
+			}
+		}
+		if rev == 1 || rev == 0 {
+			break
+		}
+	}
+	return "", nil
 }
 
 // startPlaylistAlbumJob creates one expand job. The album is the unit the

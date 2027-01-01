@@ -164,13 +164,18 @@ type Coordinator struct {
 	fairCursor  map[string]int
 }
 
-// fairClaimSchedule rotates queued priorities for lanes where strict priority
-// order lets an old high-priority backlog starve chart/subscription work. The
-// weight of a priority is its repetition count (aux: p1,p2,p5 get 2 slots
-// each per 8 claims, p10 and p50 one each). Tiers are interleaved so the first
-// four claims cover p1, p2, p5 and p10 instead of filling every slot with p1.
+// fairClaimSchedule rotates queued priorities for every execution lane where
+// strict priority order lets an old high-priority backlog starve chart (p2)
+// or subscription work. The weight of a priority is its repetition count
+// (p1,p2,p5 get 2 slots each per 8 claims, p10 and p50 one each). Tiers are
+// interleaved so the chart tier is reached within the first few claims instead
+// of filling every slot with a 187k-row p1 backlog.
 var fairClaimSchedule = map[string][]int{
-	"aux": {1, 2, 5, 10, 50, 1, 2, 5},
+	"identify":  {1, 2, 5, 10, 50, 1, 2, 5},
+	"publish":   {1, 2, 5, 10, 50, 1, 2, 5},
+	"transcode": {1, 2, 5, 10, 50, 1, 2, 5},
+	"aux":       {1, 2, 5, 10, 50, 1, 2, 5},
+	"download":  {1, 2, 5, 10, 50, 1, 2, 5},
 }
 
 func nonce() string {

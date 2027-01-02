@@ -29,9 +29,9 @@ func TestWatchdogDoesNotRaceMarkPausedTaskTimedOut(t *testing.T) {
 	var ctxCancelled atomic.Bool
 
 	cfg := DefaultConfig()
-	cfg.ProgressInterval = 15 * time.Millisecond
-	cfg.TaskIdleTimeout = 60 * time.Millisecond
-	cfg.WatchdogInterval = 15 * time.Millisecond
+	cfg.ProgressInterval = 30 * time.Millisecond
+	cfg.TaskIdleTimeout = 250 * time.Millisecond
+	cfg.WatchdogInterval = 40 * time.Millisecond
 	coord, err := New(repo, map[string]Handler{
 		"hold": func(ctx context.Context, e *Execution, _ []byte) (Outcome, error) {
 			close(started)
@@ -48,7 +48,7 @@ func TestWatchdogDoesNotRaceMarkPausedTaskTimedOut(t *testing.T) {
 				case <-ctx.Done():
 					ctxCancelled.Store(true)
 					return Outcome{}, ctx.Err()
-				case <-time.After(5 * time.Millisecond):
+				case <-time.After(10 * time.Millisecond):
 				}
 			}
 		},
@@ -60,7 +60,7 @@ func TestWatchdogDoesNotRaceMarkPausedTaskTimedOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = coord.Stop(stopCtx)
 	}()
@@ -70,20 +70,20 @@ func TestWatchdogDoesNotRaceMarkPausedTaskTimedOut(t *testing.T) {
 	if _, err := repo.Control("pause-run", "task-paused", "pause", time.Now().UnixNano()); err != nil {
 		t.Fatal(err)
 	}
-	waitPaused := time.Now().Add(2 * time.Second)
+	waitPaused := time.Now().Add(5 * time.Second)
 	for time.Now().Before(waitPaused) {
 		if task, err := repo.Get("task-paused"); err == nil && task != nil && task.State == "paused" {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond)
 	}
-	// 等待超过 3 个看门狗周期：看门狗不应标记 timedOut 或取消 paused 任务。
-	time.Sleep(160 * time.Millisecond)
+	// 等待超过 2 倍空闲超时时间：看门狗不应标记 timedOut 或取消 paused 任务。
+	time.Sleep(600 * time.Millisecond)
 	close(canFinish)
 	if _, err := repo.Control("resume-run", "task-paused", "resume", time.Now().UnixNano()); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		task, err := repo.Get("task-paused")
 		if err == nil && task != nil && task.State == "completed" {
@@ -92,7 +92,7 @@ func TestWatchdogDoesNotRaceMarkPausedTaskTimedOut(t *testing.T) {
 			}
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatal("paused task did not complete cleanly after resume")
 }

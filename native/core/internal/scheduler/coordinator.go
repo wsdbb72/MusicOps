@@ -298,7 +298,7 @@ func (c *Coordinator) watchdog(ctx context.Context) {
 			// A paused execution is intentionally waiting for an operator, not
 			// stuck. Check repo state BEFORE marking timedOut so execute() can
 			// never observe a false timeout while a paused run is being checked.
-			if task, err := c.repo.Get(run.token.ID); err == nil && task != nil && matchesTaskToken(task, run.token) && task.State == "paused" {
+			if task, err := c.repo.Get(run.token.ID); err == nil && task != nil && matchesTaskToken(task, run.token) && (task.State == "paused" || task.PauseRequested) {
 				c.mu.Lock()
 				if c.runs[run.token.ID] == run && !run.timedOut {
 					run.lastActivity = time.Now()

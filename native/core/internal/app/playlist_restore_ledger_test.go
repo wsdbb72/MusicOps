@@ -422,6 +422,9 @@ func TestShouldSkipMusicServerPlaylistSync(t *testing.T) {
 }
 
 func TestSyncPlaylistToMusicServersSkipsInternalBatchesAndSyncsUserPlaylists(t *testing.T) {
+	if os.Getenv("MUSICOPS_VAULT_KEY_FILE") == "" {
+		t.Setenv("MUSICOPS_VAULT_KEY_FILE", filepath.Join(t.TempDir(), "vault.key"))
+	}
 	application := newApp(t)
 	var navCalls, navCreated, plexCalls, plexCreated atomic.Int32
 

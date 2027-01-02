@@ -1,3 +1,8 @@
+MusicOps 1.1.51
+
+- **修复调度器暂停/恢复看门狗边界竞态与跨平台测试稳定性**：`Execution.Checkpoint` 在暂停唤醒与返回前刷新活动心跳，看门狗同步识别 `PauseRequested` 状态，防止 Windows 等高抖动环境下刚恢复的任务在极短窗口内被误判空闲超时；为 Linux 歌单同步测试补齐 `MUSICOPS_VAULT_KEY_FILE` 临时密钥路径。
+- 包含 1.1.50 全部改动：Plex 歌单同步 HTTP 400 修复、阻止内部榜单/补单误建歌单、个人点歌与开放封面修复、`/tmp` 写满封堵与曲库/WebUI 加固。
+
 MusicOps 1.1.50
 
 - **修复 Plex 歌单同步必报 HTTP 400 (`access blocked`)**：`PlexSyncPlaylist` 调整为先搜索匹配曲目再创建歌单，`POST /playlists` 必带首曲 `uri=server://<machineIdentifier>/com.plexapp.plugins.library/library/metadata/<ratingKey>`（支持 `/identity` 回退并统一编码），避免空 `uri` 触发 Plex 400 与大歌单 URL 超长，剩余曲目按序追加且不重复首曲。

@@ -64,12 +64,18 @@ func (e *Execution) Checkpoint(ctx context.Context, phase string, percent float6
 			current = &reply.Task
 		}
 		if !current.PauseRequested {
+			if e.touch != nil {
+				e.touch()
+			}
 			return nil
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-changed:
+			if e.touch != nil {
+				e.touch()
+			}
 		}
 	}
 }

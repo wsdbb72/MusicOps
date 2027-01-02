@@ -128,12 +128,8 @@ func TestLyricsBackfillFailureCapAndContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var a App
-	lyricsBackfill.mu.Lock()
-	lyricsBackfill.report = lyricsBackfillReport{}
-	lyricsBackfill.mu.Unlock()
-
 	a.backfillLyricsSidecars(ctx, dir, true)
-	_, snap := lyricsBackfill.snapshot()
+	_, snap := a.lyricsBackfillState().snapshot()
 	if snap.Error == "" {
 		t.Fatal("expected cancelled context to be recorded in report.Error")
 	}

@@ -212,15 +212,33 @@ func plexSearchTrack(ctx context.Context, baseURL, token string, track PlaylistT
 }
 
 func plexMachineIdentifier(ctx context.Context, baseURL, token string) string {
-	body, _, status, err := plexPlaylistRequest(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/", token, plexMaxResponseBytes)
-	if err != nil || plexPlaylistStatus(status, "identity read") != nil {
-		return ""
+	base := strings.TrimRight(baseURL, "/")
+	for _, path := range []string{"/", "/identity"} {
+		body, _, status, err := plexPlaylistRequest(ctx, http.MethodGet, base+path, token, plexMaxResponseBytes)
+		if err != nil || plexPlaylistStatus(status, "identity read") != nil {
+			continue
+		}
+		var root plexRootContainer
+		if err := decodePlexRoot(body, &root); err != nil {
+			continue
+		}
+		if id := strings.TrimSpace(root.MachineIdentifier); id != "" {
+			return id
+		}
 	}
-	var root plexRootContainer
-	if err := decodePlexRoot(body, &root); err != nil {
-		return ""
+	return ""
+}
+
+func plexMetadataURI(machineID string, keys ...string) string {
+	joined := strings.Join(keys, ",")
+	if machineID != "" {
+		return "server://" + machineID + "/com.plexapp.plugins.library/library/metadata/" + joined
 	}
-	return strings.TrimSpace(root.MachineIdentifier)
+	return "library://metadata/" + joined
+}
+
+func plexEncodeQuery(params url.Values) string {
+	return strings.ReplaceAll(params.Encode(), "+", "%20")
 }
 
 func plexPlaylistItems(ctx context.Context, baseURL, token, playlistID string) ([]plexTrackEntry, error) {
@@ -239,10 +257,10 @@ func plexPlaylistItems(ctx context.Context, baseURL, token, playlistID string) (
 	return root.Tracks, nil
 }
 
-// PlexSyncPlaylist 把歌单按给定顺序同步到 Plex：按名称查找歌单，不存在时创建；
-// 通过 /library/search 解析曲目 ratingKey 后，用 DELETE /playlists/{id}/items/{item}
-// 清空旧项，再用 PUT /playlists/{id}/items?uri=... 按顺序写入。曲目已一致时不写。
-// 调用前需由调用方确认 Plex 已启用且凭据可用。
+// PlexSyncPlaylist 把歌单按给定顺序同步到 Plex：先解析曲目 ratingKey，再按名称查找歌单；
+// 不存在时携带首个匹配曲目的 uri 通过 POST /playlists 创建（Plex 要求 smart=0 建单必须带
+// 非空 uri，否则返回 400），再将剩余曲目按顺序 PUT 写入；已存在时比较顺序，不一致才通过
+// DELETE + PUT 重写。曲目已一致时不写。调用前需由调用方确认 Plex 已启用且凭据可用。
 func PlexSyncPlaylist(ctx context.Context, baseURL, token, playlistName string, tracks []PlaylistTrack) error {
 	if err := ValidatePlexURL(baseURL); err != nil {
 		return err
@@ -265,8 +283,33 @@ func PlexSyncPlaylist(ctx context.Context, baseURL, token, playlistName string, 
 			break
 		}
 	}
+	desired := make([]string, 0, len(tracks))
+	for _, track := range tracks {
+		key, found, err := plexSearchTrack(ctx, baseURL, token, track)
+		if err != nil {
+			return err
+		}
+		if found {
+			desired = append(desired, key)
+		}
+	}
+	if len(tracks) > 0 && len(desired) == 0 {
+		// 远端尚未扫出任何曲目时绝不能清空已有歌单，也不能向 Plex 发起空 uri 建单（必报 400）。
+		return fmt.Errorf("musicservers: Plex playlist %q sync skipped to protect existing items: %w", playlistName, ErrPlaylistMatchEmpty)
+	}
+	base := strings.TrimRight(baseURL, "/")
 	if playlistID == "" {
-		createEndpoint := strings.TrimRight(baseURL, "/") + "/playlists?type=audio&title=" + url.QueryEscape(playlistName) + "&smart=0"
+		if len(desired) == 0 {
+			// Plex 不支持创建不含曲目的普通歌单（smart=0 必须提供 uri）；传入空列表时直接跳过。
+			return nil
+		}
+		machineID := plexMachineIdentifier(ctx, baseURL, token)
+		createParams := url.Values{}
+		createParams.Set("type", "audio")
+		createParams.Set("title", playlistName)
+		createParams.Set("smart", "0")
+		createParams.Set("uri", plexMetadataURI(machineID, desired[0]))
+		createEndpoint := base + "/playlists?" + plexEncodeQuery(createParams)
 		body, _, status, err := plexPlaylistRequest(ctx, http.MethodPost, createEndpoint, token, plexMaxResponseBytes)
 		if err != nil {
 			return err
@@ -300,24 +343,25 @@ func PlexSyncPlaylist(ctx context.Context, baseURL, token, playlistName string, 
 		if playlistID == "" {
 			return fmt.Errorf("musicservers: Plex did not return the created playlist: %w", ErrInvalidPayload)
 		}
-	}
-	desired := make([]string, 0, len(tracks))
-	for _, track := range tracks {
-		key, found, err := plexSearchTrack(ctx, baseURL, token, track)
-		if err != nil {
-			return err
+		// 建单请求已将 desired[0] 写入新歌单，这里只需按顺序追加其余曲目，避免重复写入首曲，
+		// 同时保证建单 URL 长度恒定受控、不会因长 query string 触发 400/414。
+		for _, key := range desired[1:] {
+			addParams := url.Values{}
+			addParams.Set("uri", plexMetadataURI(machineID, key))
+			endpoint := base + "/playlists/" + url.PathEscape(playlistID) + "/items?" + plexEncodeQuery(addParams)
+			_, _, status, err := plexPlaylistRequest(ctx, http.MethodPut, endpoint, token, 1<<20)
+			if err != nil {
+				return err
+			}
+			if err := plexPlaylistStatus(status, "playlist item add"); err != nil {
+				return err
+			}
 		}
-		if found {
-			desired = append(desired, key)
-		}
+		return nil
 	}
 	existing, err := plexPlaylistItems(ctx, baseURL, token, playlistID)
 	if err != nil {
 		return err
-	}
-	if len(tracks) > 0 && len(desired) == 0 {
-		// 远端尚未扫出任何曲目时绝不能清空已有歌单。
-		return fmt.Errorf("musicservers: Plex playlist %q sync skipped to protect existing items: %w", playlistName, ErrPlaylistMatchEmpty)
 	}
 	same := len(existing) == len(desired)
 	if same {
@@ -337,7 +381,6 @@ func PlexSyncPlaylist(ctx context.Context, baseURL, token, playlistName string, 
 		return fmt.Errorf("musicservers: Plex playlist %q sync skipped: matched %d of %d tracks while remote holds %d items: %w",
 			playlistName, len(desired), len(tracks), len(existing), ErrPlaylistShrink)
 	}
-	base := strings.TrimRight(baseURL, "/")
 	for _, item := range existing {
 		itemID := strings.TrimSpace(item.PlaylistItemID)
 		if itemID == "" {
@@ -360,11 +403,9 @@ func PlexSyncPlaylist(ctx context.Context, baseURL, token, playlistName string, 
 	}
 	machineID := plexMachineIdentifier(ctx, baseURL, token)
 	for _, key := range desired {
-		uri := "library://metadata/" + key
-		if machineID != "" {
-			uri = "server://" + machineID + "/com.plexapp.plugins.library/library/metadata/" + key
-		}
-		endpoint := base + "/playlists/" + url.PathEscape(playlistID) + "/items?uri=" + url.QueryEscape(uri)
+		addParams := url.Values{}
+		addParams.Set("uri", plexMetadataURI(machineID, key))
+		endpoint := base + "/playlists/" + url.PathEscape(playlistID) + "/items?" + plexEncodeQuery(addParams)
 		_, _, status, err := plexPlaylistRequest(ctx, http.MethodPut, endpoint, token, 1<<20)
 		if err != nil {
 			return err

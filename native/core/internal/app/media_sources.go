@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wsdbb72/MusicOps/native/core/internal/listening"
 	"github.com/wsdbb72/MusicOps/native/core/internal/lrc"
 	"github.com/wsdbb72/MusicOps/native/core/internal/media/catalog/artwork"
 	"github.com/wsdbb72/MusicOps/native/core/internal/media/library/parser"
@@ -542,6 +543,21 @@ func (a *App) mediaArtworkGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := strings.TrimSpace(r.PathValue("key"))
+	if profile := listening.ProfileFrom(r); profile.UserID != "" {
+		if !profile.HasScope(listening.ScopeListeningRead) {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"ok":    false,
+				"code":  "FORBIDDEN_SCOPE",
+				"field": "scopes",
+				"error": "当前个人令牌缺少 listening:read 权限",
+			})
+			return
+		}
+		if !personalArtworkKeyPattern.MatchString(key) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "invalid artwork key"})
+			return
+		}
+	}
 	store := artwork.NewStore(a.Dir)
 	resource, err := store.Lookup(key)
 	if err != nil {

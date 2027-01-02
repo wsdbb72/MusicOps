@@ -75,20 +75,24 @@ func (a *App) cancelLifecycle() {
 }
 
 func (a *App) startBackgroundContext(name string, fn func(context.Context)) {
+	_ = a.tryStartBackgroundContext(name, fn)
+}
+
+func (a *App) tryStartBackgroundContext(name string, fn func(context.Context)) bool {
 	if a == nil || fn == nil {
-		return
+		return false
 	}
 	a.lifeMu.Lock()
 	if a.lifeClosed {
 		a.lifeMu.Unlock()
-		return
+		return false
 	}
 	if a.lifeCtx == nil {
 		a.lifeCtx, a.lifeCancel = context.WithCancel(context.Background())
 	}
 	if a.lifeCtx.Err() != nil {
 		a.lifeMu.Unlock()
-		return
+		return false
 	}
 	ctx := a.lifeCtx
 	a.backgroundMu.Lock()
@@ -111,4 +115,5 @@ func (a *App) startBackgroundContext(name string, fn func(context.Context)) {
 		}()
 		fn(ctx)
 	}()
+	return true
 }

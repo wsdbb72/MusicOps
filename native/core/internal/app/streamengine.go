@@ -303,7 +303,7 @@ func (a *App) stageConfiguredStreamSong(ctx context.Context, base, source string
 	// 内置网易云引擎同样可能返回升频/AI 扩频的“Hi-Res”，与内置 API 路径共用同一套
 	// 频谱校验，避免绕过质量门槛。
 	if strings.EqualFold(source, "netease") && isFLACBytes(body) {
-		if fake, reason, _, _ := classifyNeteaseFLACQuality(ctx, body); fake {
+		if fake, reason, _, _ := classifyNeteaseFLACQuality(withManagedTempDir(ctx, a.managedTempDir()), body); fake {
 			return "", source + " 音质校验未通过：" + reason + "（候选 " + song.ID + "）", downloadpolicy.ClassNoResult
 		}
 	}
@@ -323,7 +323,7 @@ func (a *App) stageConfiguredStreamSong(ctx context.Context, base, source string
 	if expectedSeconds <= 0 {
 		expectedSeconds = song.Duration
 	}
-	if err := validStreamAudio(body, "", "", expectedSeconds); err != nil {
+	if err := validStreamAudioContext(ctx, body, "", "", expectedSeconds); err != nil {
 		return "", source + " 返回的内容没有通过音频校验（候选 " + song.ID + "）", downloadpolicy.ClassNoResult
 	}
 	// The same album job acquires several recordings. Account for both
@@ -1514,6 +1514,10 @@ func resolveStreamFFmpegPath() (string, error) {
 }
 
 func validStreamAudio(data []byte, artist, title string, wantSeconds int) error {
+	return validStreamAudioContext(context.Background(), data, artist, title, wantSeconds)
+}
+
+func validStreamAudioContext(ctx context.Context, data []byte, artist, title string, wantSeconds int) error {
 	if len(data) < 1024 || !isFLACBytes(data) {
 		return errors.New("不是可校验的 FLAC")
 	}
@@ -1531,7 +1535,7 @@ func validStreamAudio(data []byte, artist, title string, wantSeconds int) error 
 		if err := streamAudioDecoder(data); err != nil {
 			return fmt.Errorf("FLAC 音频帧解码校验失败: %w", err)
 		}
-	} else if err := verifyFLACFramesWithFFmpeg(data); err != nil {
+	} else if err := verifyFLACFramesWithFFmpeg(ctx, data); err != nil {
 		return fmt.Errorf("FLAC 音频帧解码校验失败: %w", err)
 	}
 	if artist != "" && !strings.EqualFold(strings.TrimSpace(tags.Artist), artist) {
@@ -1579,27 +1583,19 @@ func verifyFLACAudioFramesPresent(data []byte) error {
 	return nil
 }
 
-func verifyFLACFramesWithFFmpeg(data []byte) error {
+func verifyFLACFramesWithFFmpeg(parent context.Context, data []byte) error {
 	ffmpegPath, err := resolveStreamFFmpegPath()
 	if err != nil {
 		return errors.New("找不到 ffmpeg，无法执行 FLAC 全帧解码校验，拒绝在未校验的情况下入库")
 	}
-	tmp, err := os.CreateTemp("", "musicops-stream-verify-*.flac")
-	if err != nil {
-		return err
+	if parent == nil {
+		parent = context.Background()
 	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, ffmpegPath, "-nostdin", "-v", "error", "-xerror", "-err_detect", "explode", "-threads", "1", "-i", tmpPath, "-map", "0:a:0", "-f", "null", "-")
+	// 通过 stdin 管道直传 FLAC 字节流，不写系统 /tmp，避免大文件并发校验打满容器临时分区。
+	cmd := exec.CommandContext(ctx, ffmpegPath, "-v", "error", "-xerror", "-err_detect", "explode", "-threads", "1", "-f", "flac", "-i", "pipe:0", "-map", "0:a:0", "-f", "null", "-")
+	cmd.Stdin = bytes.NewReader(data)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))

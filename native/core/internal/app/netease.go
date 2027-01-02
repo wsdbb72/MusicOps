@@ -1144,7 +1144,7 @@ func (a *App) fetchNeteaseBestAudio(ctx context.Context, song *neteaseSong) ([]b
 			}
 			continue
 		}
-		fake, reason, sampleRate, bits := classifyNeteaseFLACQuality(ctx, body)
+		fake, reason, sampleRate, bits := classifyNeteaseFLACQuality(withManagedTempDir(ctx, a.managedTempDir()), body)
 		if fake {
 			if ctx.Err() != nil {
 				return nil, "", &neteaseFetchFailure{note: "netease 音源核验已取消", class: downloadpolicy.ClassNetwork}

@@ -144,6 +144,11 @@ type activeRun struct {
 	reason       string
 }
 
+type laneClaimState struct {
+	mu     sync.Mutex
+	cursor int
+}
+
 type Coordinator struct {
 	repo     *taskrepo.Repository
 	config   Config
@@ -157,11 +162,9 @@ type Coordinator struct {
 	active   map[string]string
 	runs     map[string]*activeRun
 	failures map[string]string
-	// claimFairMu serializes the weighted rotation across all workers of a
-	// lane. With it, a freed aux slot advances the priority cursor instead of
-	// always re-claiming the same highest-priority backlog.
-	claimFairMu sync.Mutex
-	fairCursor  map[string]int
+	// laneClaims is populated once in New and read-only thereafter; each lane
+	// holds its own mutex and rotation cursor so lanes never contend or race.
+	laneClaims map[string]*laneClaimState
 }
 
 // fairClaimSchedule rotates queued priorities for every execution lane where
@@ -212,10 +215,14 @@ func New(repo *taskrepo.Repository, handlers map[string]Handler, config Config) 
 			config.WatchdogInterval = config.TaskIdleTimeout
 		}
 	}
+	laneClaims := make(map[string]*laneClaimState, len(schedulerLanes))
+	for _, lane := range schedulerLanes {
+		laneClaims[lane] = &laneClaimState{}
+	}
 	return &Coordinator{
 		repo: repo, handlers: copied, config: config, owner: nonce(), done: make(chan struct{}),
 		active: map[string]string{}, runs: map[string]*activeRun{}, failures: map[string]string{},
-		fairCursor: map[string]int{},
+		laneClaims: laneClaims,
 	}, nil
 }
 
@@ -275,7 +282,7 @@ func (c *Coordinator) watchdog(ctx context.Context) {
 		case <-ticker.C:
 		}
 		now := time.Now()
-		var expired []*activeRun
+		var candidates []*activeRun
 		c.mu.Lock()
 		for _, run := range c.runs {
 			if run.timedOut {
@@ -284,23 +291,32 @@ func (c *Coordinator) watchdog(ctx context.Context) {
 			if now.Sub(run.lastActivity) < c.config.TaskIdleTimeout {
 				continue
 			}
-			run.timedOut = true
-			run.reason = fmt.Sprintf("执行超过 %s 无心跳，已安全取消并回收执行线程", c.config.TaskIdleTimeout)
-			expired = append(expired, run)
+			candidates = append(candidates, run)
 		}
 		c.mu.Unlock()
-		for _, run := range expired {
+		for _, run := range candidates {
 			// A paused execution is intentionally waiting for an operator, not
-			// stuck. Refresh its heartbeat so it is re-checked later without
-			// cancelling the user's pause.
+			// stuck. Check repo state BEFORE marking timedOut so execute() can
+			// never observe a false timeout while a paused run is being checked.
 			if task, err := c.repo.Get(run.token.ID); err == nil && task != nil && matchesTaskToken(task, run.token) && task.State == "paused" {
 				c.mu.Lock()
-				run.timedOut = false
-				run.lastActivity = time.Now()
+				if c.runs[run.token.ID] == run && !run.timedOut {
+					run.lastActivity = time.Now()
+				}
 				c.mu.Unlock()
 				continue
 			}
-			run.cancel()
+			shouldCancel := false
+			c.mu.Lock()
+			if c.runs[run.token.ID] == run && !run.timedOut && time.Since(run.lastActivity) >= c.config.TaskIdleTimeout {
+				run.timedOut = true
+				run.reason = fmt.Sprintf("执行超过 %s 无心跳，已安全取消并回收执行线程", c.config.TaskIdleTimeout)
+				shouldCancel = true
+			}
+			c.mu.Unlock()
+			if shouldCancel {
+				run.cancel()
+			}
 		}
 	}
 }
@@ -464,12 +480,25 @@ func (c *Coordinator) worker(ctx context.Context, lane string) {
 // tier had a claimable row and the caller should wait for a change.
 func (c *Coordinator) claimFair(ctx context.Context, lane string) (taskrepo.Result, bool) {
 	schedule := fairClaimSchedule[lane]
-	c.claimFairMu.Lock()
-	defer c.claimFairMu.Unlock()
-	start := c.fairCursor[lane]
+	state := c.laneClaims[lane]
+	if state == nil {
+		state = &laneClaimState{}
+	}
+	state.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			state.mu.Unlock()
+		}
+	}()
+	start := state.cursor
+	triedEmpty := make(map[int]bool, len(schedule))
 	for offset := 0; offset < len(schedule); offset++ {
 		index := (start + offset) % len(schedule)
 		priority := schedule[index]
+		if triedEmpty[priority] {
+			continue
+		}
 		requestID := "claim-" + nonce()
 		var result taskrepo.Result
 		var err error
@@ -480,15 +509,24 @@ func (c *Coordinator) claimFair(ctx context.Context, lane string) (taskrepo.Resu
 				break
 			}
 			c.failure(lane, err)
+			// Never hold the lane lock while backing off.
+			state.mu.Unlock()
+			locked = false
 			if !wait(ctx, 100*time.Millisecond) {
 				return taskrepo.Result{}, false
 			}
+			state.mu.Lock()
+			locked = true
 		}
 		if result.Task != nil {
-			c.fairCursor[lane] = (index + 1) % len(schedule)
+			state.cursor = (index + 1) % len(schedule)
 			return result, true
 		}
+		triedEmpty[priority] = true
 	}
+	// Release lane lock before fallback claim so retries never block other workers.
+	state.mu.Unlock()
+	locked = false
 	// Fallback preserves legacy behavior for any priority tier not listed in
 	// the weighted schedule (for example an operator-supplied custom value).
 	requestID := "claim-" + nonce()
@@ -651,12 +689,12 @@ func (c *Coordinator) execute(ctx context.Context, claimed taskrepo.Task) {
 		if hooks.Timeout != nil {
 			var hookErr error
 			handled, hookErr = hooks.Timeout("timeout-recover-"+nonce(), token, time.Now().UnixNano(), reason)
-			if hookErr != nil {
+			if hookErr != nil && !errors.Is(hookErr, taskrepo.ErrStale) {
 				c.failure(claimed.Lane, hookErr)
 			}
 		}
 		if !handled {
-			if persist := c.interrupt(hooks, token, reason); persist != nil {
+			if persist := c.interrupt(hooks, token, reason); persist != nil && !errors.Is(persist, taskrepo.ErrStale) {
 				c.failure(claimed.Lane, persist)
 			}
 		}
@@ -680,7 +718,7 @@ func (c *Coordinator) execute(ctx context.Context, claimed taskrepo.Task) {
 			}
 			c.failure(claimed.Lane, err)
 		}
-		if persist := c.interrupt(hooks, token, reason); persist != nil {
+		if persist := c.interrupt(hooks, token, reason); persist != nil && !errors.Is(persist, taskrepo.ErrStale) {
 			c.failure(claimed.Lane, persist)
 		}
 		return

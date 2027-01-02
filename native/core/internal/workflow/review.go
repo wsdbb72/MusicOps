@@ -482,23 +482,32 @@ func (r *Repository) reviewSkipHeld(requestID string, job Job, nowNS int64) (Res
 }
 
 // RecoverInterrupted requeues a task interrupted because its previous process
-// disappeared. It is intentionally limited to stable, idempotent commands:
+// disappeared. An optional notBeforeNS sets the task's durable earliest claim
+// time atomically in the same Pebble CAS transaction (used for watchdog backoff).
+// It is intentionally limited to stable, idempotent commands:
 // searches are read-only, downloads Query qBittorrent before resuming, and
 // local identify/snapshot/publish work can be verified and replayed. Tracker
 // acquire tasks stay in needs_review because a replay could spend another
 // token. The one safe process exception is a NetEase playlist fallback: it
 // spends no FL token, skips tracks already verified in the library, and can
 // resume after a cancelled NetEase request.
-func (r *Repository) RecoverInterrupted(requestID, jobID string, nowNS int64) (Result, error) {
-	return r.recoverInterrupted(requestID, jobID, nowNS, false)
+func (r *Repository) RecoverInterrupted(requestID, jobID string, nowNS int64, notBeforeNS ...int64) (Result, error) {
+	var notBefore int64
+	if len(notBeforeNS) > 1 {
+		return Result{}, dataengine.ErrInvalidRequest
+	}
+	if len(notBeforeNS) == 1 {
+		notBefore = notBeforeNS[0]
+	}
+	return r.recoverInterrupted(requestID, jobID, nowNS, notBefore, false)
 }
 
 func (r *Repository) recoverInterruptedExplicit(requestID, jobID string, nowNS int64) (Result, error) {
-	return r.recoverInterrupted(requestID, jobID, nowNS, true)
+	return r.recoverInterrupted(requestID, jobID, nowNS, 0, true)
 }
 
-func (r *Repository) recoverInterrupted(requestID, jobID string, nowNS int64, explicit bool) (Result, error) {
-	if !validID(jobID) || requestID == "" || len(requestID) > 128 || nowNS <= 0 {
+func (r *Repository) recoverInterrupted(requestID, jobID string, nowNS, notBeforeNS int64, explicit bool) (Result, error) {
+	if !validID(jobID) || requestID == "" || len(requestID) > 128 || nowNS <= 0 || notBeforeNS < 0 {
 		return Result{}, dataengine.ErrInvalidRequest
 	}
 	for attempt := 0; attempt < 8; attempt++ {
@@ -533,7 +542,7 @@ func (r *Repository) recoverInterrupted(requestID, jobID string, nowNS int64, ex
 			return Result{}, ErrStale
 		}
 		extra, _ := json.Marshal(struct{ JobID, Action string }{job.ID, "recover"})
-		result, err := r.tasks.ControlOwned(requestID, task.ID, "recover", nowNS, extra, func(v *dataengine.View, _, after *taskrepo.Task, _ []taskrepo.Task) ([]dataengine.Condition, []dataengine.Mutation, json.RawMessage, error) {
+		domain := func(v *dataengine.View, _, after *taskrepo.Task, _ []taskrepo.Task) ([]dataengine.Condition, []dataengine.Mutation, json.RawMessage, error) {
 			live, raw, err := readJob(v, job.ID)
 			if err != nil || live == nil {
 				if err != nil {
@@ -572,7 +581,13 @@ func (r *Repository) recoverInterrupted(requestID, jobID string, nowNS int64, ex
 			}
 			attached, err := json.Marshal(Result{Job: &updated})
 			return []dataengine.Condition{condition}, writes, attached, err
-		})
+		}
+		var result taskrepo.Result
+		if notBeforeNS > nowNS {
+			result, err = r.tasks.ControlOwnedScheduled(requestID, task.ID, "recover", notBeforeNS, nowNS, extra, domain)
+		} else {
+			result, err = r.tasks.ControlOwned(requestID, task.ID, "recover", nowNS, extra, domain)
+		}
 		if errors.Is(err, errRetry) {
 			continue
 		}

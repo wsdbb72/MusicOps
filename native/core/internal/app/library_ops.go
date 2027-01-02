@@ -468,7 +468,7 @@ func (a *App) libraryWorkflow(w http.ResponseWriter, r *http.Request) {
 		priority = value
 	}
 	_, err = a.flows.Start(id, workflow.Start{
-		JobID: id, BatchID: id, Scene: body.Scene, Stage: "snapshotting", Label: label, Priority: priority, Payload: raw, NowNS: a.now().UnixNano(),
+		JobID: id, BatchID: id, Scene: body.Scene, Stage: "snapshotting", Label: truncateUTF8Bytes(label, 500), Priority: priority, Payload: raw, NowNS: a.now().UnixNano(),
 	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST", "error": "没有创建任务，也没有下载"})

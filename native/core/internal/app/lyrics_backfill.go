@@ -65,7 +65,17 @@ type lyricsBackfillRun struct {
 	started time.Time
 }
 
-var lyricsBackfill = &lyricsBackfillRun{}
+func (a *App) lyricsBackfillState() *lyricsBackfillRun {
+	if a == nil {
+		return &lyricsBackfillRun{}
+	}
+	a.lyricsBackfillMu.Lock()
+	defer a.lyricsBackfillMu.Unlock()
+	if a.lyricsBackfill == nil {
+		a.lyricsBackfill = &lyricsBackfillRun{}
+	}
+	return a.lyricsBackfill
+}
 
 func (run *lyricsBackfillRun) snapshot() (bool, lyricsBackfillReport) {
 	run.mu.Lock()
@@ -91,21 +101,28 @@ func (a *App) backfillLyricsSidecars(ctx context.Context, root string, dryRun bo
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	run := a.lyricsBackfillState()
 	counted := 0
 	truncated := false
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
-		lyricsBackfill.mu.Lock()
-		lyricsBackfill.report.Error = "音乐库目录不可用"
-		lyricsBackfill.report.Finished = time.Now().Format(time.RFC3339)
-		lyricsBackfill.mu.Unlock()
+		run.mu.Lock()
+		run.report.Error = "音乐库目录不可用"
+		run.report.Finished = time.Now().Format(time.RFC3339)
+		run.mu.Unlock()
 		return
 	}
 	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		if walkErr != nil || entry.IsDir() {
+		if walkErr != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			if shouldSkipLibraryDir(root, path, entry.Name()) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
@@ -130,9 +147,9 @@ func (a *App) backfillLyricsSidecars(ctx context.Context, root string, dryRun bo
 					renamed = true
 				} else if renameErr := renameFileWithRetry(legacy, standard); renameErr != nil {
 					skipped = true
-					lyricsBackfill.mu.Lock()
-					lyricsBackfill.report.recordFailure(legacy + ": " + renameErr.Error())
-					lyricsBackfill.mu.Unlock()
+					run.mu.Lock()
+					run.report.recordFailure(legacy + ": " + renameErr.Error())
+					run.mu.Unlock()
 				} else {
 					renamed = true
 				}
@@ -151,47 +168,47 @@ func (a *App) backfillLyricsSidecars(ctx context.Context, root string, dryRun bo
 				default:
 					if writeErr := writeLyricsSidecarNoOverwrite(path, text); writeErr != nil {
 						skipped = true
-						lyricsBackfill.mu.Lock()
-						lyricsBackfill.report.recordFailure(path + ": " + writeErr.Error())
-						lyricsBackfill.mu.Unlock()
+						run.mu.Lock()
+						run.report.recordFailure(path + ": " + writeErr.Error())
+						run.mu.Unlock()
 					} else {
 						written = true
 					}
 				}
 			}
 		}
-		lyricsBackfill.mu.Lock()
-		lyricsBackfill.report.Scanned++
+		run.mu.Lock()
+		run.report.Scanned++
 		if kept {
-			lyricsBackfill.report.Kept++
+			run.report.Kept++
 		}
 		if renamed {
-			lyricsBackfill.report.Renamed++
-			lyricsBackfill.report.remember(legacy + " -> " + standard)
+			run.report.Renamed++
+			run.report.remember(legacy + " -> " + standard)
 		}
 		if written {
-			lyricsBackfill.report.Written++
-			lyricsBackfill.report.remember(standard + "（按标签补写）")
+			run.report.Written++
+			run.report.remember(standard + "（按标签补写）")
 		}
 		if missing {
-			lyricsBackfill.report.Missing++
+			run.report.Missing++
 		}
 		if skipped {
-			lyricsBackfill.report.Skipped++
+			run.report.Skipped++
 		}
-		lyricsBackfill.mu.Unlock()
+		run.mu.Unlock()
 		return nil
 	})
-	lyricsBackfill.mu.Lock()
-	lyricsBackfill.report.Finished = time.Now().Format(time.RFC3339)
+	run.mu.Lock()
+	run.report.Finished = time.Now().Format(time.RFC3339)
 	if truncated {
-		lyricsBackfill.report.Truncated = true
-		lyricsBackfill.report.Limit = lyricsBackfillMaxFiles
+		run.report.Truncated = true
+		run.report.Limit = lyricsBackfillMaxFiles
 	}
 	if walkErr != nil && !errors.Is(walkErr, fs.SkipAll) {
-		lyricsBackfill.report.Error = walkErr.Error()
+		run.report.Error = walkErr.Error()
 	}
-	lyricsBackfill.mu.Unlock()
+	run.mu.Unlock()
 }
 
 // lyricsTagOf reads the LYRICS tag without loading audio or embedded artwork.
@@ -233,32 +250,33 @@ func (a *App) startLyricsBackfill(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 		return
 	}
-	lyricsBackfill.mu.Lock()
-	if lyricsBackfill.running {
-		report := lyricsBackfill.report
-		if len(lyricsBackfill.report.Failed) > 0 {
-			report.Failed = append([]string(nil), lyricsBackfill.report.Failed...)
+	run := a.lyricsBackfillState()
+	run.mu.Lock()
+	if run.running {
+		report := run.report
+		if len(run.report.Failed) > 0 {
+			report.Failed = append([]string(nil), run.report.Failed...)
 		}
-		if len(lyricsBackfill.report.Changed) > 0 {
-			report.Changed = append([]string(nil), lyricsBackfill.report.Changed...)
+		if len(run.report.Changed) > 0 {
+			report.Changed = append([]string(nil), run.report.Changed...)
 		}
-		lyricsBackfill.mu.Unlock()
+		run.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "running": true, "report": report, "note": "已经有一轮在跑"})
 		return
 	}
-	lyricsBackfill.running = true
-	lyricsBackfill.started = time.Now()
-	lyricsBackfill.report = lyricsBackfillReport{DryRun: body.DryRun}
-	lyricsBackfill.mu.Unlock()
+	run.running = true
+	run.started = time.Now()
+	run.report = lyricsBackfillReport{DryRun: body.DryRun}
+	run.mu.Unlock()
 
 	root := a.libraryDir()
 	a.startBackgroundContext("lyrics_backfill", func(base context.Context) {
 		ctx, cancel := context.WithTimeout(base, lyricsBackfillTimeout)
 		defer cancel()
 		defer func() {
-			lyricsBackfill.mu.Lock()
-			lyricsBackfill.running = false
-			lyricsBackfill.mu.Unlock()
+			run.mu.Lock()
+			run.running = false
+			run.mu.Unlock()
 		}()
 		a.backfillLyricsSidecars(ctx, root, body.DryRun)
 	})
@@ -267,6 +285,6 @@ func (a *App) startLyricsBackfill(w http.ResponseWriter, r *http.Request) {
 
 // lyricsBackfillStatus is GET /v1/library/lyrics/backfill.
 func (a *App) lyricsBackfillStatus(w http.ResponseWriter, r *http.Request) {
-	running, report := lyricsBackfill.snapshot()
+	running, report := a.lyricsBackfillState().snapshot()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "running": running, "report": report})
 }

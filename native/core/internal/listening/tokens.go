@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,9 +24,17 @@ const (
 	TokenPrefix  = "mops_"
 	TokenEntropy = 32
 
-	ScopeListeningRead     = "listening:read"
-	ScopeTrackRequestsRead = "track_requests:read"
+	ScopeListeningRead      = "listening:read"
+	ScopeTrackRequestsRead  = "track_requests:read"
 	ScopeTrackRequestsWrite = "track_requests:write"
+)
+
+var (
+	// ErrTokenExists is returned when issuing a token for a user/slot that
+	// already has an active token and rotate=false.
+	ErrTokenExists = errors.New("token already exists")
+	// ErrInvalidTokenRequest is returned when token issuance inputs are invalid.
+	ErrInvalidTokenRequest = errors.New("invalid token request")
 )
 
 // ValidScope reports whether scope is a supported personal-token scope.
@@ -249,7 +258,7 @@ func (s *TokenStore) save(doc tokenFile) error {
 func (s *TokenStore) Issue(userID, username, displayName string, rotate bool, profile Profile) (string, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" || len(userID) > 128 {
-		return "", errors.New("invalid user_id")
+		return "", fmt.Errorf("%w: invalid user_id", ErrInvalidTokenRequest)
 	}
 	if profile.UserID == "" {
 		profile.UserID = userID
@@ -262,7 +271,7 @@ func (s *TokenStore) Issue(userID, username, displayName string, rotate bool, pr
 	}
 	scopes, err := NormalizeScopes(profile.Scopes)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %v", ErrInvalidTokenRequest, err)
 	}
 	slot := tokenSlot(scopes)
 	var entropy [TokenEntropy]byte
@@ -294,7 +303,7 @@ func (s *TokenStore) Issue(userID, username, displayName string, rotate bool, pr
 	for i := range doc.Tokens {
 		if doc.Tokens[i].UserID == userID && tokenSlot(doc.Tokens[i].Scopes) == slot {
 			if !rotate {
-				return "", errors.New("token already exists")
+				return "", ErrTokenExists
 			}
 			doc.Tokens[i] = rec
 			replaced = true

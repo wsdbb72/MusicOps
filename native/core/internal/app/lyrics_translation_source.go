@@ -443,7 +443,7 @@ func assignTranslationIndices(translations []translatedLyricLine, remoteOriginal
 			if len(remoteOriginal) > 0 {
 				bestDiff := int64(1500)
 				for j, orig := range remoteOriginal {
-					if tr.MS > 0 {
+					if tr.MS >= 0 && orig.MS >= 0 {
 						diff := absoluteMS(tr.MS - orig.MS)
 						if diff <= bestDiff {
 							bestDiff = diff
@@ -475,11 +475,15 @@ func matchLocalToRemoteIndex(local lyricTimedEntry, remote []lyricTimedEntry, us
 		if sim < 0.8 {
 			continue
 		}
-		if local.MS > 0 && remoteLine.MS > 0 && absoluteMS(local.MS-remoteLine.MS) > 3000 {
+		if local.MS >= 0 && remoteLine.MS >= 0 && absoluteMS(local.MS-remoteLine.MS) > 3000 {
 			continue
 		}
 		// 精确文本优先于近似文本，再按时间接近程度排序。
-		score := sim*1000 - float64(absoluteMS(local.MS-remoteLine.MS))/1000
+		deltaPenalty := 0.0
+		if local.MS >= 0 && remoteLine.MS >= 0 {
+			deltaPenalty = float64(absoluteMS(local.MS-remoteLine.MS)) / 1000
+		}
+		score := sim*1000 - deltaPenalty
 		if score > bestSim {
 			bestSim = score
 			bestIdx = j
@@ -555,7 +559,7 @@ func mergeLyricsWithTranslations(localLyrics, remoteOriginal string, translation
 	indexed := make([]translatedLyricLine, 0, len(translations))
 	remoteEntries := make([]lyricTimedEntry, len(remotePlain))
 	for i, line := range remotePlain {
-		remoteEntries[i] = lyricTimedEntry{Text: line}
+		remoteEntries[i] = lyricTimedEntry{MS: -1, Text: line}
 	}
 	indexed = assignTranslationIndices(translations, remoteEntries)
 	byRemote := map[int]string{}
@@ -581,7 +585,7 @@ func mergeLyricsWithTranslations(localLyrics, remoteOriginal string, translation
 		if match := lyricTimestampLine.FindStringSubmatch(trimmed); match != nil {
 			trimmed = strings.TrimSpace(match[2])
 		}
-		idx := matchLocalToRemoteIndex(lyricTimedEntry{Text: trimmed}, remoteEntries, used)
+		idx := matchLocalToRemoteIndex(lyricTimedEntry{MS: -1, Text: trimmed}, remoteEntries, used)
 		if idx < 0 {
 			continue
 		}
@@ -804,7 +808,7 @@ func (a *App) lookupNeteaseTranslatedLyrics(ctx context.Context, localLyrics, ar
 			rawTranslationLines := parsePlainLyricLines(tlyricText)
 			for i, line := range rawTranslationLines {
 				if lyricLineLooksChineseTranslation(line) {
-					translations = append(translations, translatedLyricLine{Text: line, OrigIndex: i})
+					translations = append(translations, translatedLyricLine{MS: -1, Text: line, OrigIndex: i})
 				}
 			}
 		}

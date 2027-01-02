@@ -300,6 +300,28 @@ func (r *Repository) ControlOwned(requestID, id, action string, nowNS int64, ext
 	}, domain)
 }
 
+// ControlOwnedScheduled atomically applies a workflow-owned control transition
+// together with a durable earliest claim time (notBeforeNS) in the same Pebble
+// CAS transaction, eliminating TOCTOU windows between requeue and backoff.
+func (r *Repository) ControlOwnedScheduled(requestID, id, action string, notBeforeNS, nowNS int64, extra []byte, domain Domain) (Result, error) {
+	if !validID(id) || nowNS <= 0 || notBeforeNS < 0 || domain == nil {
+		return Result{}, dataengine.ErrInvalidRequest
+	}
+	switch action {
+	case "pause", "resume", "cancel", "retry", "recover":
+	default:
+		return Result{}, dataengine.ErrInvalidRequest
+	}
+	intent := struct {
+		Operation, ID, Action string
+		NotBeforeNS           int64
+		Extra                 []byte
+	}{"workflow_control", id, action, notBeforeNS, extra}
+	return r.apply(requestID, id, intent, func(v *dataengine.View, current *Task) (*Task, []dataengine.Mutation, error) {
+		return controlDecision(v, current, id, action, nowNS, true, notBeforeNS)
+	}, domain)
+}
+
 // InterruptOwned marks a started workflow task as requiring reconciliation.
 func (r *Repository) InterruptOwned(requestID string, token Token, nowNS int64, reason string, extra []byte, domain Domain) (Result, error) {
 	if !validToken(token) || nowNS <= 0 || len(reason) > 4000 || domain == nil {

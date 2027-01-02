@@ -784,7 +784,7 @@ func (a *App) tryQobuzStream(ctx context.Context, plan SearchPlan) (path string,
 		if expectedSeconds <= 0 {
 			expectedSeconds = track.Duration
 		}
-		if err := validStreamAudio(body, "", "", expectedSeconds); err != nil {
+		if err := validStreamAudioContext(ctx, body, "", "", expectedSeconds); err != nil {
 			notes = append(notes, fmt.Sprintf("候选 %s 未通过音频校验", track.ID))
 			continue
 		}

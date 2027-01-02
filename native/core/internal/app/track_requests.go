@@ -23,6 +23,7 @@ import (
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/artistnorm"
 	"github.com/wsdbb72/MusicOps/native/core/internal/audiorelease"
+	"github.com/wsdbb72/MusicOps/native/core/internal/dataengine"
 	"github.com/wsdbb72/MusicOps/native/core/internal/listening"
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
 )
@@ -493,6 +494,8 @@ func (a *App) buildTrackRequestItemView(rec *trackRequestRecord, includeDetails 
 		ClientItemID: rec.ClientItemID,
 		RequestID:    rec.RequestID,
 		JobID:        rec.JobID,
+		Title:        rec.Title,
+		Artist:       rec.Artist,
 		Status:       status,
 		Final:        final,
 		Reused:       rec.Reused,
@@ -502,8 +505,6 @@ func (a *App) buildTrackRequestItemView(rec *trackRequestRecord, includeDetails 
 	}
 	if includeDetails {
 		view.BatchID = rec.BatchID
-		view.Title = rec.Title
-		view.Artist = rec.Artist
 		view.Album = rec.Album
 		view.Source = rec.Source
 		view.RetryCount = rec.RetryCount
@@ -520,78 +521,144 @@ func (a *App) buildTrackRequestItemView(rec *trackRequestRecord, includeDetails 
 	return view
 }
 
-// isTrackAlreadyInLibrary checks local library records and archive entries while
-// respecting version qualifiers (Live/Remix/Acoustic/etc.) to prevent studio vs
-// live mismatches.
-func (a *App) isTrackAlreadyInLibrary(ctx context.Context, artist, album, title string, durationMS int64, exactVersion bool) (bool, error) {
-	if a == nil || a.engine == nil || strings.TrimSpace(title) == "" {
-		return false, nil
-	}
-	wantVer := extractVersionTokens(title, album)
-	// Fast direct check against durable archive entries first (works even without
-	// a library scan snapshot and guarantees version-token parity).
-	var unavailable error
-	entries, err := audiorelease.ListIndexed(a.engine)
-	if err != nil {
-		return false, err
-	}
-	if len(entries) > 0 {
-		wantTitle := normalizeKey(title)
-		wantArtist := artistnorm.Key(artist)
-		for _, e := range entries {
-			eArtist, eAlbum, eTitle := trackPathOf(e.File)
-			if eArtist == "." {
-				eArtist = ""
-			}
-			if eAlbum == "." {
-				eAlbum = ""
-			}
-			if normalizeKey(eTitle) != wantTitle {
-				continue
-			}
-			if wantArtist != "" && artistnorm.Key(eArtist) != "" && artistnorm.Key(eArtist) != wantArtist {
-				continue
-			}
-			entryVer := extractVersionTokens(eTitle, eAlbum)
-			if wantVer != entryVer {
-				continue
-			}
-			if exactVersion && strings.TrimSpace(album) != "" && strings.TrimSpace(eAlbum) != "" {
-				if normalizeKey(normalizePlaylistAlbumTitle(eAlbum)) != normalizeKey(normalizePlaylistAlbumTitle(album)) {
-					continue
-				}
-			}
-			if !e.FilePresent {
-				continue
-			}
-			unchanged, statErr := e.CheckPresenceUnchanged()
-			if statErr != nil {
-				if !os.IsNotExist(statErr) {
-					unavailable = statErr
-				} else if e.LibraryDir != "" {
-					if _, rootErr := os.Stat(e.LibraryDir); rootErr != nil {
-						unavailable = rootErr
-					}
-				}
-				continue
-			}
-			if unchanged {
-				return true, nil
-			}
+// safeTrackRequestSubjectID produces a workflow.ValidID-compliant evidence
+// subject ID. Clean ASCII IDs preserve "<platform>:track:<id>"; IDs containing
+// unsupported characters or exceeding the ID limit are deterministically
+// normalized via a short SHA-256 hash so workflow.Start never rejects them.
+func safeTrackRequestSubjectID(platform, rawID, fallback string) string {
+	platform = strings.TrimSpace(platform)
+	rawID = strings.TrimSpace(rawID)
+	if platform != "" && rawID != "" {
+		candidate := platform + ":track:" + rawID
+		if workflow.ValidID(candidate) {
+			return candidate
+		}
+		sum := sha256.Sum256([]byte(rawID))
+		hashed := platform + ":track:h-" + hex.EncodeToString(sum[:12])
+		if workflow.ValidID(hashed) {
+			return hashed
 		}
 	}
-	// Fallback to the full playlist library index (only when version tokens are
-	// empty and exactVersion is not forcing strict album parity, to avoid
-	// studio tracks masking a requested Live/Remix edition).
+	if workflow.ValidID(fallback) {
+		return fallback
+	}
+	sum := sha256.Sum256([]byte(platform + "\x00" + rawID + "\x00" + fallback))
+	return "trsub-" + hex.EncodeToString(sum[:12])
+}
+
+func isPermanentTrackStartError(err error) bool {
+	return errors.Is(err, dataengine.ErrInvalidRequest)
+}
+
+type indexedTrackEntry struct {
+	entry     audiorelease.Entry
+	artistKey string
+	album     string
+	version   string
+}
+
+// trackRequestLibrarySnapshot caches one in-memory view of the local library
+// index for an entire track-request batch (up to 50 tracks), avoiding 50 full
+// Pebble scans per HTTP request while still verifying file presence per match.
+type trackRequestLibrarySnapshot struct {
+	app            *App
+	loadedEntries  bool
+	entriesByTitle map[string][]indexedTrackEntry
+	loadedPlaylist bool
+	playlistIndex  playlistLibraryIndex
+}
+
+func (a *App) newTrackRequestLibrarySnapshot() *trackRequestLibrarySnapshot {
+	return &trackRequestLibrarySnapshot{app: a}
+}
+
+func (s *trackRequestLibrarySnapshot) ensureEntries() error {
+	if s.loadedEntries {
+		return nil
+	}
+	entries, err := audiorelease.ListIndexed(s.app.engine)
+	if err != nil {
+		return err
+	}
+	byTitle := make(map[string][]indexedTrackEntry, len(entries))
+	for _, e := range entries {
+		eArtist, eAlbum, eTitle := trackPathOf(e.File)
+		if eArtist == "." {
+			eArtist = ""
+		}
+		if eAlbum == "." {
+			eAlbum = ""
+		}
+		titleKey := normalizeKey(eTitle)
+		if titleKey == "" {
+			continue
+		}
+		byTitle[titleKey] = append(byTitle[titleKey], indexedTrackEntry{
+			entry:     e,
+			artistKey: artistnorm.Key(eArtist),
+			album:     eAlbum,
+			version:   extractVersionTokens(eTitle, eAlbum),
+		})
+	}
+	s.entriesByTitle = byTitle
+	s.loadedEntries = true
+	return nil
+}
+
+func (s *trackRequestLibrarySnapshot) contains(ctx context.Context, artist, album, title string, durationMS int64, exactVersion bool) (bool, error) {
+	if s == nil || s.app == nil || s.app.engine == nil || strings.TrimSpace(title) == "" {
+		return false, nil
+	}
+	if err := s.ensureEntries(); err != nil {
+		return false, err
+	}
+	wantVer := extractVersionTokens(title, album)
+	wantTitle := normalizeKey(title)
+	wantArtist := artistnorm.Key(artist)
+	var unavailable error
+	for _, item := range s.entriesByTitle[wantTitle] {
+		if wantArtist != "" && item.artistKey != "" && item.artistKey != wantArtist {
+			continue
+		}
+		if wantVer != item.version {
+			continue
+		}
+		if exactVersion && strings.TrimSpace(album) != "" && strings.TrimSpace(item.album) != "" {
+			if normalizeKey(normalizePlaylistAlbumTitle(item.album)) != normalizeKey(normalizePlaylistAlbumTitle(album)) {
+				continue
+			}
+		}
+		if !item.entry.FilePresent {
+			continue
+		}
+		unchanged, statErr := item.entry.CheckPresenceUnchanged()
+		if statErr != nil {
+			if !os.IsNotExist(statErr) {
+				unavailable = statErr
+			} else if item.entry.LibraryDir != "" {
+				if _, rootErr := os.Stat(item.entry.LibraryDir); rootErr != nil {
+					unavailable = rootErr
+				}
+			}
+			continue
+		}
+		if unchanged {
+			return true, nil
+		}
+	}
 	if unavailable != nil {
 		return false, unavailable
 	}
 	if wantVer != "" || exactVersion {
 		return false, nil
 	}
-	library, err := a.loadPlaylistLibrary()
-	if err != nil {
-		return false, err
+	if !s.loadedPlaylist {
+		library, err := s.app.loadPlaylistLibrary()
+		if err != nil {
+			return false, err
+		}
+		s.playlistIndex = freshPlaylistVerificationIndex(library)
+		s.loadedPlaylist = true
 	}
 	row := playlistTrack{
 		Artist: artist,
@@ -601,9 +668,17 @@ func (a *App) isTrackAlreadyInLibrary(ctx context.Context, artist, album, title 
 	if durationMS > 0 {
 		row.Duration = strconv.FormatFloat(float64(durationMS)/1000.0, 'f', 3, 64)
 	}
-	library.ctx = ctx
-	present, err := playlistPresenceForIndexContext(ctx, freshPlaylistVerificationIndex(library), []playlistTrack{row})
+	idx := s.playlistIndex
+	idx.ctx = ctx
+	present, err := playlistPresenceForIndexContext(ctx, idx, []playlistTrack{row})
 	return len(present) == 1 && present[0], err
+}
+
+// isTrackAlreadyInLibrary checks local library records and archive entries while
+// respecting version qualifiers (Live/Remix/Acoustic/etc.) to prevent studio vs
+// live mismatches.
+func (a *App) isTrackAlreadyInLibrary(ctx context.Context, artist, album, title string, durationMS int64, exactVersion bool) (bool, error) {
+	return a.newTrackRequestLibrarySnapshot().contains(ctx, artist, album, title, durationMS, exactVersion)
 }
 
 // One durable request attempt always maps to the same workflow, including
@@ -636,6 +711,16 @@ func (a *App) dispatchTrackStartsLocked(store *trackRequestStore, doc trackReque
 			err = a.enqueueSingleTrackRequest(rec)
 		}
 		if err != nil {
+			if isPermanentTrackStartError(err) {
+				rec.PendingStart = false
+				rec.Status = trackStatusFailed
+				rec.Retryable = false
+				rec.ErrorCode = "START_REJECTED"
+				rec.Message = "入库任务参数校验失败，无法入队"
+				rec.UpdatedAt = now
+				changed = true
+				continue
+			}
 			failures = append(failures, err)
 			continue
 		}
@@ -737,13 +822,12 @@ func (a *App) enqueueSingleTrackRequest(rec *trackRequestRecord) error {
 	})
 	evSum := sha256.Sum256(append([]byte(jobID+"/"), evPayload...))
 	sourceName := "player"
-	subjectID := rec.RequestID
+	rawSourceID := ""
 	if rec.Source != nil && rec.Source.Platform != "" {
 		sourceName = rec.Source.Platform
-		if rec.Source.ID != "" {
-			subjectID = rec.Source.Platform + ":track:" + strings.TrimSpace(rec.Source.ID)
-		}
+		rawSourceID = rec.Source.ID
 	}
+	subjectID := safeTrackRequestSubjectID(sourceName, rawSourceID, rec.RequestID)
 	identity := Identity{
 		ID:                "trid" + hex.EncodeToString(evSum[:10]),
 		Kind:              "api",
@@ -777,6 +861,7 @@ func (a *App) enqueueSingleTrackRequest(rec *trackRequestRecord) error {
 	if artist != "" {
 		label = artist + " - " + title
 	}
+	label = truncateUTF8Bytes(label, 500)
 	if _, err := a.flows.Start(boundedReviewRequestID("start-"+jobID), workflow.Start{
 		JobID:    jobID,
 		BatchID:  batchID,
@@ -927,6 +1012,7 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 		inLibrary    bool
 	}
 	prepared := make([]preparedTrackItem, len(body.Items))
+	librarySnapshot := a.newTrackRequestLibrarySnapshot()
 	for idx, item := range body.Items {
 		title := strings.TrimSpace(item.Title)
 		artist := strings.TrimSpace(item.Artist)
@@ -993,13 +1079,16 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 		case !platformValid:
 			p.rejectCode = "UNSUPPORTED_PLATFORM"
 			p.rejectMsg = "不支持的来源平台"
+		case normSource != nil && (utf8.RuneCountInString(normSource.ID) > trackRequestMaxTextLen || strings.ContainsAny(normSource.ID, "\x00\r\n")):
+			p.rejectCode = "INVALID_SOURCE_ID"
+			p.rejectMsg = fmt.Sprintf("source.id 格式无效或超过 %d 字符上限", trackRequestMaxTextLen)
 		case artist == "" && !hasSourceID:
 			p.rejectCode = "MISSING_ARTIST_OR_SOURCE"
 			p.rejectMsg = "至少需要提供歌手（artist/artists）或有效的来源平台与曲目 ID"
 		default:
 			p.fingerprint = buildTrackFingerprint(artist, title, album, normSource, item.ExactVersion)
 			var checkErr error
-			p.inLibrary, checkErr = a.isTrackAlreadyInLibrary(r.Context(), artist, album, title, item.DurationMS, item.ExactVersion)
+			p.inLibrary, checkErr = librarySnapshot.contains(r.Context(), artist, album, title, item.DurationMS, item.ExactVersion)
 			if checkErr != nil {
 				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": "暂时无法核验曲库，请稍后重试"})
 				return
@@ -1166,6 +1255,8 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 			ClientItemID: rec.ClientItemID,
 			RequestID:    rec.RequestID,
 			JobID:        rec.JobID,
+			Title:        rec.Title,
+			Artist:       rec.Artist,
 			Status:       rec.Status,
 			Final:        trackStatusIsFinal(rec.Status),
 			Reused:       rec.Reused,
@@ -1182,6 +1273,15 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 	if err := a.saveTrackIntentsLocked(store, doc); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "STORE_UNAVAILABLE", "error": "保存请求记录失败"})
 		return
+	}
+	for i, reqID := range batch.RequestIDs {
+		if rec := doc.Requests[reqID]; rec != nil && i < len(respItems) {
+			respItems[i].Status = rec.Status
+			respItems[i].Final = trackStatusIsFinal(rec.Status)
+			respItems[i].Retryable = rec.Retryable
+			respItems[i].ErrorCode = rec.ErrorCode
+			respItems[i].Message = rec.Message
+		}
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
@@ -1216,7 +1316,7 @@ func (a *App) buildCreateResponseForBatch(doc trackRequestStoreFile, batch *trac
 		switch {
 		case rec.Status == trackStatusAlreadyInLibrary:
 			summary["already_in_library"]++
-		case rec.Status == trackStatusRejected, rec.Status == trackStatusFailed:
+		case rec.Status == trackStatusRejected || (rec.Status == trackStatusFailed && strings.TrimSpace(rec.JobID) == ""):
 			summary["rejected"]++
 		case rec.Reused:
 			summary["in_progress"]++

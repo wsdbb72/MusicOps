@@ -194,21 +194,16 @@ func (a *App) recoverTimedOutTask(requestID string, token taskrepo.Token, nowNS 
 	if task.Command == workflow.CommandDownload && !a.restoreDownloadCredentials(task.WorkflowJobID) {
 		return true, nil
 	}
-	result, err := a.flows.RecoverInterrupted(boundedReviewRequestID("timeout-recover-"+requestID), task.WorkflowJobID, time.Now().UnixNano())
-	if err != nil {
+	recoverNow := time.Now().UnixNano()
+	if _, err := a.flows.RecoverInterrupted(
+		boundedReviewRequestID("timeout-recover-"+requestID),
+		task.WorkflowJobID,
+		recoverNow,
+		recoverNow+int64(timedOutRetryBackoff),
+	); err != nil {
 		// The interruption is persisted; leave the job in recovery_required
 		// review (for example token-spending tracker acquisitions).
 		return true, nil
-	}
-	recoveredID := task.ID
-	if result.Task != nil && result.Task.ID != "" {
-		recoveredID = result.Task.ID
-	} else if len(result.Followups) > 0 {
-		recoveredID = result.Followups[0].ID
-	}
-	if recoveredID != "" {
-		now := time.Now().UnixNano()
-		_, _ = a.tasks.Schedule(boundedReviewRequestID("timeout-backoff-"+requestID), recoveredID, now+int64(timedOutRetryBackoff), now)
 	}
 	return true, nil
 }

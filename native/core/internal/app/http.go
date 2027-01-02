@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -1058,8 +1059,12 @@ func prioritizeLiveWorkflowJobs(jobs []workflow.Job, states map[string]string, l
 
 func (a *App) jobs(w http.ResponseWriter, r *http.Request) {
 	var after []byte
-	if raw := r.URL.Query().Get("after"); raw != "" {
-		decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	rawAfter := strings.TrimSpace(r.URL.Query().Get("after"))
+	if rawAfter == "" {
+		rawAfter = strings.TrimSpace(r.URL.Query().Get("cursor"))
+	}
+	if rawAfter != "" {
+		decoded, err := base64.RawURLEncoding.DecodeString(rawAfter)
 		if err != nil || len(decoded) > 4096 || !strings.HasPrefix(string(decoded), "workflow-root/") {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_REQUEST"})
 			return
@@ -1127,8 +1132,9 @@ func (a *App) jobs(w http.ResponseWriter, r *http.Request) {
 		collected = append(collected, live...)
 	} else {
 		// A filtered scan can advance across many pages before finding a match.
-		// Avoid returning an empty page with a continuation cursor.
-		for scanned := 0; scanned < 2000 || len(collected) == 0; {
+		// Cap total scanned rows so an empty match never triggers a full-table scan.
+		const maxJobScanRows = 10000
+		for scanned := 0; scanned < maxJobScanRows && (scanned < 2000 || len(collected) == 0); {
 			if r.Context().Err() != nil {
 				return
 			}
@@ -1224,20 +1230,27 @@ func (a *App) jobs(w http.ResponseWriter, r *http.Request) {
 			rootView := rootViews[rootID]
 			if rootView.ID != rootID || rootView.ParentID != "" {
 				rootJob, rootErr := a.flows.Job(rootID)
-				if rootErr != nil || rootJob == nil {
+				if rootErr != nil {
 					writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "JOBS_UNAVAILABLE"})
 					return
 				}
-				rootView = a.workflowJobView(*rootJob)
+				if rootJob == nil {
+					log.Printf("jobs roots=1: missing root job %s for orphan descendant %s; falling back to descendant view", rootID, rootView.ID)
+				} else {
+					rootView = a.workflowJobView(*rootJob)
+				}
 			}
 			family, familyErr := a.flows.Family(rootID)
 			if familyErr != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "code": "JOBS_UNAVAILABLE"})
 				return
 			}
-			familyViews := make([]jobView, 0, len(family))
+			familyViews := make([]jobView, 0, len(family)+1)
 			for _, job := range family {
 				familyViews = append(familyViews, a.workflowJobView(job))
+			}
+			if len(familyViews) == 0 {
+				familyViews = append(familyViews, rootView)
 			}
 			familyViews = presentJobs(familyViews)
 			familyViews = markReleased(familyViews, map[string]bool{rootID: albums[rootID]})

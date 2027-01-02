@@ -723,7 +723,7 @@ func (a *App) fingerprintGroupWithCache(ctx context.Context, rows []audiorelease
 
 func (a *App) fingerprintDuplicateFile(ctx context.Context, entry audiorelease.Entry, full string, decoder audiorelease.Decoder, cached cachedLibraryScan, cacheable bool) (duplicateFile, cachedDuplicateFingerprint) {
 	info, statErr := os.Stat(full)
-	if statErr == nil && cached.Duplicate != nil && cached.Duplicate.Valid && cached.Size == info.Size() && cached.ModNS == info.ModTime().UnixNano() && cached.Duplicate.DecoderAvailable == (decoder != nil) && (entry.SHA256 == "" || cached.Duplicate.FileSHA256 == entry.SHA256) {
+	if statErr == nil && info != nil && cached.Duplicate != nil && cached.Duplicate.Valid && cached.Size == info.Size() && cached.ModNS == info.ModTime().UnixNano() && cached.Duplicate.DecoderAvailable == (decoder != nil) && (entry.SHA256 == "" || cached.Duplicate.FileSHA256 == entry.SHA256) {
 		fingerprint := *cached.Duplicate
 		return duplicateFileFromFingerprint(entry, fingerprint), fingerprint
 	}
@@ -748,7 +748,11 @@ func (a *App) fingerprintDuplicateFile(ctx context.Context, entry audiorelease.E
 		}
 	}
 	if decoder != nil && hashErr == nil && probeErr == nil {
-		file.PCMSHA256, hashErr = pcmHashWithFormatAtReadRate(ctx, full, []string{"-f", "s32le"}, duplicatePCMReadRate(info.Size(), audioInfo.Duration))
+		var fileSize int64
+		if statErr == nil && info != nil {
+			fileSize = info.Size()
+		}
+		file.PCMSHA256, hashErr = pcmHashWithFormatAtReadRate(ctx, full, []string{"-f", "s32le"}, duplicatePCMReadRate(fileSize, audioInfo.Duration))
 		if hashErr != nil {
 			probeErr = fmt.Errorf("音频解码校验失败: %w", hashErr)
 		}
@@ -766,7 +770,7 @@ func (a *App) fingerprintDuplicateFile(ctx context.Context, entry audiorelease.E
 		BitRate: file.BitRate, Duration: file.Duration, Lossless: file.Lossless, Valid: file.Valid,
 		DecoderAvailable: decoder != nil, ProbeError: file.ProbeError,
 	}
-	if cacheable && statErr == nil && file.Valid {
+	if cacheable && statErr == nil && info != nil && file.Valid {
 		fingerprint.FileSize = info.Size()
 		fingerprint.FileModNS = info.ModTime().UnixNano()
 		cached.Size = info.Size()

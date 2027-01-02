@@ -889,10 +889,6 @@ func (a *App) rememberSubscriptionReusable(base, jobID, stage string, priority i
 		a.subReusableByBase = map[string]string{}
 	}
 	if !cancelRequested && playlistJobTargetReusable(stage) {
-		if priority <= 0 || a.subReusableByBase[base] == "" {
-			a.subReusableByBase[base] = jobID
-			return
-		}
 		a.subReusableByBase[base] = jobID
 		return
 	}
@@ -998,7 +994,7 @@ func (a *App) resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey 
 			delete(cache.byBase, baseJobID)
 		}
 	}
-	reusableID, err := a.findReusableReplacementJob(baseJobID, existing.Revision, priority)
+	reusableID, reusableStage, err := a.findReusableReplacementJob(baseJobID, existing.Revision, priority)
 	if err != nil {
 		return "", false, false, err
 	}
@@ -1006,7 +1002,7 @@ func (a *App) resolveSubscriptionAlbumJobIDWithCacheLocked(playlistID, groupKey 
 		if cache != nil {
 			cache.byBase[baseJobID] = reusableID
 		}
-		a.rememberSubscriptionReusable(baseJobID, reusableID, "", priority, false)
+		a.rememberSubscriptionReusable(baseJobID, reusableID, reusableStage, priority, false)
 		if err := a.supersedePlaylistFamilyExcept(baseJobID, reusableID); err != nil {
 			return "", false, false, err
 		}
@@ -1200,10 +1196,7 @@ func (a *App) queueSubscriptionAlbumWithPriority(jobID, playlistID, album string
 	for i := range tracks {
 		ids[i] = fmt.Sprintf("t%d", i+1)
 	}
-	label := album
-	if len(label) > 500 {
-		label = label[:500]
-	}
+	label := truncateUTF8Bytes(album, 500)
 	if priority <= 0 {
 		priority = workflowPriorityDefault
 	}

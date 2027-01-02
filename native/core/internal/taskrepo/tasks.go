@@ -582,7 +582,7 @@ func controlDecision(v *dataengine.View, current *Task, id, action string, nowNS
 		next.State = "queued"
 		next.QueuedAtNS = effectiveTime(nowNS, current)
 		next.NotBeforeNS = 0
-		if action == "retry" && retryNotBeforeNS > nowNS {
+		if (action == "retry" || action == "recover") && retryNotBeforeNS > nowNS {
 			next.NotBeforeNS = retryNotBeforeNS
 		}
 		next.Owner = ""

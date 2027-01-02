@@ -263,7 +263,7 @@ MUSICOPS_APP_PASSWORD='your-strong-password-16+' \
 - **原子发布与回滚**：媒体/音频发布按名称加锁、原子链接或临时文件提交并校验摘要；失败回滚保留旧版本并在必要时清理孤儿文件，避免索引与文件不一致。 路径组件在全部平台统一拒绝反斜杠与 ASCII 控制字符，兼容 Windows/SMB 导出；歌词服务鉴权按 `host:port` 绑定，修改地址或同主机换端口需重新填写鉴权值。
 - **三端发布门禁**：每次正式发布均由 [desktop-release.yml](.github/workflows/desktop-release.yml) 自动完成 Windows 安装器与便携包、macOS Apple Silicon arm64 原生三件套（PKG/DMG/ZIP）、源码 ZIP 与 Linux amd64 Docker 镜像的完整构建与冒烟验收，全部通过并校验 SHA-256 后才公开 Release 与推进 Docker `latest`。
 
-当前版本：**1.1.35** · 版本号采用三段式 `X.Y.Z`，修订号逢 100 进位（如 `1.0.99` → `1.1.0`），由 [packaging/bump_version.py](packaging/bump_version.py) 维护；详细变更记录见 [发布说明](docs/发布说明.md)。
+当前版本：**1.1.50** · 版本号采用三段式 `X.Y.Z`，修订号逢 100 进位（如 `1.0.99` → `1.1.0`），由 [packaging/bump_version.py](packaging/bump_version.py) 维护；详细变更记录见 [发布说明](docs/发布说明.md)。
 
 
 ## 三件套协同关系
@@ -272,12 +272,12 @@ MusicOps 生态由三个独立仓库协同组成，各司其职又共享同一�
 
 | 项目 | 定位 | 与其他两件的协同 |
 | --- | --- | --- |
-| **[wsdbb72/MusicOps](https://github.com/wsdbb72/MusicOps)**（本项目） | 核心入库引擎：无损 / Hi-Res 优先下载、最佳音质去重、元数据 / 封面 / 歌词刮削与双语翻译、歌单与歌手订阅队列、`/v1/*` 开放接口与任务事件源 | 向 Bot 提供订阅、入库任务与告警事件；向门户后端提供只读曲库任务 / 订阅状态与个人令牌能力 |
+| **[wsdbb72/MusicOps](https://github.com/wsdbb72/MusicOps)**（本项目） | 核心入库引擎：无损 / Hi-Res 优先下载、最佳音质去重、元数据 / 封面 / 歌词刮削与双语翻译、歌单与歌手订阅队列、`/v1/*` 开放接口与任务事件源 | 向 Bot 提供订阅、入库任务与告警事件；向门户后端提供曲库任务 / 订阅读写协作、个人点歌与个人令牌能力 |
 | **[wsdbb72/musicops-tgbot](https://github.com/wsdbb72/musicops-tgbot)** | Telegram Bot 与账号服务：全平台歌单 / 专辑 / 单曲链接解析、`/sub` 权限隔离订阅管理、`/token` 个人令牌签发、Navidrome / Plex 账号绑定与听歌事件采集（`activity.sqlite`） | 调用 MusicOps 订阅与入库接口；为门户后端提供只读账号 / 令牌库与听歌活动数据，并同步个人每日推荐与导入歌单到 Navidrome |
-| **[wsdbb72/musicops-backend](https://github.com/wsdbb72/musicops-backend)** | 独立门户后端 + 前端（单 Go 二进制内嵌 React/Vite）：统一登录态的音乐广场、歌单（官方排行榜 / 每日推荐 / 导入歌单）、订阅管理、听歌排行、日 / 周 / 月 / 季 / 年多周期报告中心、入库动态与全站公告 | 只读消费 MusicOps、tgbot、Navidrome 与 Plex 数据，沿用 tgbot 签发的 `mops_` 个人令牌与账号绑定，提供 `https://musicops.example.com/user` 门户入口，同时保持 `/` 与 `/v1/*` 由 MusicOps 原样处理 |
+| **[wsdbb72/musicops-backend](https://github.com/wsdbb72/musicops-backend)** | 独立门户后端 + 前端（单 Go 二进制内嵌 React/Vite）：统一登录态的音乐广场、歌单（官方排行榜 / 每日推荐 / 导入歌单）、订阅管理、听歌排行、日 / 周 / 月 / 季 / 年多周期报告中心、入库动态与全站公告 | 与 MusicOps 读写协同管理订阅、歌单导入与个人点歌请求，读取 tgbot、Navidrome 与 Plex 数据，沿用 tgbot 签发的 `mops_` 个人令牌与账号绑定，提供 `https://musicops.example.com/user` 门户入口，同时保持 `/` 与 `/v1/*` 由 MusicOps 原样处理 |
 
 - **[wsdbb72/musicops-tgbot](https://github.com/wsdbb72/musicops-tgbot)**：MusicOps 官方配套 Telegram Bot，支持在聊天窗口内直接发送全平台歌单 / 专辑 / 单曲链接、按歌手名搜索 MusicBrainz 正规专辑/EP 订阅、三源专辑模糊搜索确认，以及按 Telegram UID 权限隔离的嵌套式 `/sub` 订阅管理。
-- **[wsdbb72/musicops-backend](https://github.com/wsdbb72/musicops-backend)**：MusicOps 官方配套独立门户后端，提供 `musicops.example.com/user` 统一用户中心与只读数据聚合，所有权限校验（RBAC、越权防护与隐私脱敏）均在 Go 后端强制执行。
+- **[wsdbb72/musicops-backend](https://github.com/wsdbb72/musicops-backend)**：MusicOps 官方配套独立门户后端，提供 `musicops.example.com/user` 统一用户中心、数据聚合与订阅/歌单读写协作，所有权限校验（RBAC、越权防护与隐私脱敏）均在 Go 后端强制执行。
 
 ## 更新日志
 

@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,43 @@ type neteaseSpectrumReport struct {
 	Above22kDB    float64
 	FakeHiRes     bool
 	Reason        string
+}
+
+type managedTempDirContextKey struct{}
+
+func withManagedTempDir(ctx context.Context, dir string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, managedTempDirContextKey{}, dir)
+}
+
+func (a *App) managedTempDir() string {
+	if a == nil {
+		return ""
+	}
+	if a.engine != nil {
+		return a.workPath("incoming")
+	}
+	if strings.TrimSpace(a.Dir) != "" {
+		return filepath.Join(a.Dir, "incoming")
+	}
+	return ""
+}
+
+func managedTempDirFromContext(ctx context.Context) string {
+	if ctx != nil {
+		if dir, ok := ctx.Value(managedTempDirContextKey{}).(string); ok && strings.TrimSpace(dir) != "" {
+			if err := os.MkdirAll(dir, 0o700); err == nil {
+				return dir
+			}
+		}
+	}
+	return ""
 }
 
 // neteaseSpectrumAnalyzer 允许单元测试注入频谱判定结果。
@@ -73,7 +111,8 @@ func analyzeNeteaseFLACSpectrum(ctx context.Context, data []byte) (neteaseSpectr
 	if err != nil {
 		return report, errors.New("没有可用的 ffmpeg 进行频谱分析")
 	}
-	tmp, err := os.CreateTemp("", "musicops-spectrum-*.flac")
+	tmpDir := managedTempDirFromContext(ctx)
+	tmp, err := os.CreateTemp(tmpDir, "musicops-spectrum-*.flac")
 	if err != nil {
 		return report, err
 	}

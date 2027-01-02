@@ -572,7 +572,7 @@ func (a *App) scrapeLibrary(w http.ResponseWriter, r *http.Request) {
 							sidecarCoverPath := strings.TrimSuffix(entry.full, filepath.Ext(entry.full)) + ".jpg"
 							hasEmbeddedCover := false
 							if !body.Overwrite {
-								if rawAudio, readErr := os.ReadFile(entry.full); readErr == nil && imageBytes(flactags.FrontCover(rawAudio)) {
+								if embeddedCover, readErr := flactags.ReadFrontCover(entry.full); readErr == nil && imageBytes(embeddedCover) {
 									hasEmbeddedCover = true
 								}
 							}

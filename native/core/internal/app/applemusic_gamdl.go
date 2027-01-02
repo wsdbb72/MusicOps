@@ -387,7 +387,7 @@ func (a *App) stageGamdlAudio(ctx context.Context, plan SearchPlan, candidate ap
 	if err != nil {
 		return "", err
 	}
-	if err := validStreamAudio(body, "", "", plan.ExpectedDuration); err != nil {
+	if err := validStreamAudioContext(ctx, body, "", "", plan.ExpectedDuration); err != nil {
 		return "", err
 	}
 	tags, err := flactags.ReadBytes(body)

@@ -74,7 +74,7 @@ func (a *App) lookupSources(w http.ResponseWriter, r *http.Request) {
 		if startErr != nil {
 			notes = append(notes, "内置引擎不可用："+startErr.Error())
 		} else {
-			for _, service := range []string{"qq", "kugou", "kuwo"} {
+			for _, service := range []string{"qq", "kugou", "kuwo", "migu"} {
 				if !want(service) {
 					continue
 				}

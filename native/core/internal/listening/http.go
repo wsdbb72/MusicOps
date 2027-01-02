@@ -256,7 +256,14 @@ func (s *Service) IssueToken(w http.ResponseWriter, r *http.Request) {
 	body.Profile.Scopes = scopes
 	token, err := s.Tokens.Issue(body.UserID, body.Username, body.DisplayName, body.Rotate, body.Profile)
 	if err != nil {
-		writeError(w, http.StatusConflict, "TOKEN_ALREADY_EXISTS", "rotate", "该用户已有同类型令牌，请设置 rotate=true 轮换")
+		switch {
+		case errors.Is(err, ErrTokenExists):
+			writeError(w, http.StatusConflict, "TOKEN_ALREADY_EXISTS", "rotate", "该用户已有同类型令牌，请设置 rotate=true 轮换")
+		case errors.Is(err, ErrInvalidTokenRequest):
+			writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "user_id", "令牌签发参数无效")
+		default:
+			writeError(w, http.StatusInternalServerError, "TOKEN_STORE_ERROR", "", "令牌存储写入失败")
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

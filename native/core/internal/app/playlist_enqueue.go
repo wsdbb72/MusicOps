@@ -2227,7 +2227,7 @@ func (a *App) replacementPlaylistJobID(base string, revision uint64) (string, bo
 // hashes of (base, prior revision, attempt), so checking the bounded candidate
 // grid is enough to recover replacements created before this process started
 // or before the in-memory observation cache was populated.
-func (a *App) findReusableReplacementJob(base string, revision uint64, priority int) (string, error) {
+func (a *App) findReusableReplacementJob(base string, revision uint64, priority int) (string, string, error) {
 	if revision == 0 {
 		revision = 1
 	}
@@ -2243,12 +2243,12 @@ func (a *App) findReusableReplacementJob(base string, revision uint64, priority 
 		for attempt := int64(0); attempt < maxAttempts; attempt++ {
 			probes++
 			if probes > maxProbes {
-				return "", nil
+				return "", "", nil
 			}
 			candidate := replacementPlaylistCandidateID(base, rev, attempt)
 			job, err := a.flows.Job(candidate)
 			if err != nil {
-				return "", err
+				return "", "", err
 			}
 			if job == nil {
 				// A missing attempt for this revision ends the deterministic
@@ -2259,14 +2259,14 @@ func (a *App) findReusableReplacementJob(base string, revision uint64, priority 
 				continue
 			}
 			if !job.CancelRequested && playlistJobTargetReusable(job.Stage) && job.Priority > 0 && job.Priority <= priority {
-				return job.ID, nil
+				return job.ID, job.Stage, nil
 			}
 		}
 		if rev == 1 || rev == 0 {
 			break
 		}
 	}
-	return "", nil
+	return "", "", nil
 }
 
 // startPlaylistAlbumJob creates one expand job. The album is the unit the

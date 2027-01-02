@@ -22,8 +22,11 @@ fi
 PROFILE=/config/profile
 STATE_DIR="$PROFILE/state/native"
 BACKUP_DIR="$PROFILE/state/native-backup"
+TMP_DIR="$PROFILE/tmp"
 
-mkdir -p "$STATE_DIR" "$BACKUP_DIR" /config/keys /config/home
+mkdir -p "$STATE_DIR" "$BACKUP_DIR" "$TMP_DIR" /config/keys /config/home
+find "$TMP_DIR" -maxdepth 1 -type f -name 'musicops-*.flac' -delete 2>/dev/null || true
+find /tmp -maxdepth 1 -type f -name 'musicops-*.flac' -delete 2>/dev/null || true
 
 if [ -L "$PASSWORD_FILE" ]; then
   echo "entrypoint: $PASSWORD_FILE must not be a symlink" >&2
@@ -63,6 +66,7 @@ unset PASSWORD
 export MUSICOPS_VAULT_KEY_FILE=/config/keys/vault.key
 export HOME=/config/home
 export XDG_DATA_HOME=/config/home/.local/share
+export TMPDIR="$TMP_DIR"
 
 case ":$PATH:" in
   *":/opt/musicops:"*) ;;

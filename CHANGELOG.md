@@ -1,3 +1,11 @@
+MusicOps 1.1.50
+
+- **修复 Plex 歌单同步必报 HTTP 400 (`access blocked`)**：`PlexSyncPlaylist` 调整为先搜索匹配曲目再创建歌单，`POST /playlists` 必带首曲 `uri=server://<machineIdentifier>/com.plexapp.plugins.library/library/metadata/<ratingKey>`（支持 `/identity` 回退并统一编码），避免空 `uri` 触发 Plex 400 与大歌单 URL 超长，剩余曲目按序追加且不重复首曲。
+- **阻止内部榜单与缺失补单任务误同步为 Navidrome / Plex 歌单**：`syncPlaylistToMusicServers` 入口新增 `shouldSkipMusicServerPlaylistSync` 过滤，跳过 `sub-applemusic-charts-*`、`applemusic-charts-*`、`apple-music-*`、`tg-pl-*`、`fix-*`、`trjob-*`、`trbatch-*` 及热榜缺失补单（含 `缺失补单`、`[applemus-`、`[netease-` 或 `YYYY-MM-DD-` 开头且含 `netease-`/`apple`）等非用户歌单批次，避免在音乐服务器中自动生成散碎专辑名歌单；普通用户歌单订阅（`netease-*`、`applemusic-pl-*`、`qq-*`、`spotify-*` 等）继续按原设计正常同步。
+- **修复个人点歌、开放封面与调度并发阻塞缺陷**：`POST /v1/open/track-requests` 增加 `source.id` 校验/归一化、UTF-8 500 字节标签截断、永久参数错直接落盘 `failed` 终止 30 秒死循环重试、响应 `items` 补齐 `title`/`artist`、修复幂等重放误计 `rejected` 并复用批次曲库快照；放行持 `listening:read` 的个人 Bearer 令牌访问 `/v1/media/artwork/{key}`，区分令牌签发 400/409/500 错误码并按 `UnixNano()` 对齐听歌历史游标；修复看门狗暂停竞态与 `ErrStale` 健康态污染、拆分 `claimFair` 通道锁并原子化 `RecoverInterrupted` 退避。
+- **封堵 `/tmp` 写满缺口与曲库/WebUI 稳定性加固**：Hi-Res FLAC 帧校验改 `ffmpeg pipe:0` 内存流且继承调用方 `ctx`，网易云频谱分析临时文件迁入受管目录，`docker/entrypoint.sh` 配置持久 `TMPDIR` 并启动清理残留；`GET /v1/jobs?roots=1` 遇孤儿子任务优雅回退且兼容 `cursor` 游标；`audio_cache` 后台刷新纳入生命周期管理；批量刮削改流式读取 FLAC 封面防 OOM、WAV 转 FLAC 同步执行后置刮削、歌词回填接入目录过滤与实例状态、支持 `[00:00.00]` 双语译文；WebUI 轮询严格校验响应状态并在切页清理定时器。
+- **回归测试**：新增 `playlists_test` 真实 Plex 400 契约测试及 `listening`/`scheduler`/`workflow`/`app` 全套回归测试，`go vet ./...`、`go test -race` 与全量 `go test ./...` 通过。
+
 MusicOps 1.1.49
 
 - **修复 Apple 榜单补单超时与热点接口阻塞**：`/v1/subscriptions/applemusic-charts/run` 不再因复用替换任务而全量扫描 22 万条工作流根索引，改为维护增量替换索引并在未命中时按 `(base, revision, attempt)` 有界点查候选；歌单/榜单曲库索引在发布后不再重新全量读取 10.5 万条库记录与巨型扫描缓存，改为监听已提交的 `library/album-audio/` 变更做增量合并、删除/别名等场景才回退全量重建，并将扫描元数据缓存于内存；`/v1/jobs?live=1` 对 running/recovery/queued/paused 统一施加 600 条任务扫描预算与总量上限，避免大队列下 30 秒级超时。

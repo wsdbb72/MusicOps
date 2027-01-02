@@ -21,7 +21,7 @@ curl -s -H "X-API-Key: $KEY" -H 'Content-Type: application/json' \
   http://127.0.0.1:8080/v1/open/playlists/parse
 ```
 
-返回 `name`、`track_count`、`tracks[]`（每首含 `artist`/`title`/`album`）。`downloaded` 与 `imported` 恒为 `false`——解析不碰音频。
+返回 `name`、`track_count`、`tracks[]`（每首含 `artist`/`title`/`album`）。`downloaded` 与 `imported` 恒为 `false`——解析不碰音频。管理侧歌单拉取接口 `POST /v1/playlists/fetch` 同样支持可选参数 `"include_tracks": true`，用于按需在响应中附带完整曲目列表。
 
 ### 1.2 建检索任务
 
@@ -218,6 +218,8 @@ curl -s -X POST \
       "client_item_id": "row-1",
       "request_id": "trq_1a2b3c4d5e6f7a8b",
       "job_id": "trjob-9c8d7e6f5a4b3c2d",
+      "title": "海阔天空",
+      "artist": "Beyond",
       "status": "queued",
       "final": false,
       "reused": false,
@@ -227,7 +229,7 @@ curl -s -X POST \
 }
 ```
 
-> 提交响应 `summary` 中的 `accepted`、`already_in_library`、`in_progress`（复用在途任务，`reused=true`）、`rejected` 四个计数**严格互斥**，之和恒等于 `total`。
+> 提交响应 `summary`（**受理态分类**）中的 `accepted`（新受理入队）、`already_in_library`（库内已有）、`in_progress`（复用在途任务，`reused=true`）、`rejected`（入参校验未通过）四个计数**严格互斥**，之和恒等于 `total`；即使已受理条目后续执行失败，幂等重放时仍计入 `accepted`（而非 `rejected`）。批次轮询响应 `GET /v1/open/track-request-batches/{batch_id}` 的 `summary` 则为 **7 态实时状态分布**（`queued`/`processing`/`needs_review`/`imported`/`already_in_library`/`failed`/`rejected`），详见 2.8 节。
 
 ### 2.5 查询单曲请求状态：`GET /v1/open/track-requests/{request_id}`
 

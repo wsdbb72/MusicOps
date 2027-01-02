@@ -16,6 +16,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -864,10 +865,78 @@ func (a *App) playlistServerSecret(kind, rawURL string) (string, bool) {
 	return value, true
 }
 
+var datePrefixInternalPlaylistPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}-`)
+
+func isDatePrefixInternalPlaylist(value string) bool {
+	return datePrefixInternalPlaylistPattern.MatchString(value) &&
+		(strings.Contains(value, "netease-") || strings.Contains(value, "apple"))
+}
+
+func isInternalPlaylistSyncID(raw string) bool {
+	id := strings.ToLower(strings.TrimSpace(raw))
+	if id == "" {
+		return false
+	}
+	matches := func(candidate string) bool {
+		if candidate == "" {
+			return false
+		}
+		if candidate == appleMusicChartsJobNamespace {
+			return true
+		}
+		for _, prefix := range []string{
+			"sub-applemusic-charts-",
+			"applemusic-charts-",
+			"apple-music-",
+			"tg-pl-",
+			"fix-",
+			"trjob-",
+			"trbatch-",
+		} {
+			if strings.HasPrefix(candidate, prefix) {
+				return true
+			}
+		}
+		return isDatePrefixInternalPlaylist(candidate)
+	}
+	if matches(id) {
+		return true
+	}
+	// 兼容由 pl-/sub-/trk- 包装的内部任务清单 ID（如 pl-apple-music-...、sub-tg-pl-...）。
+	for _, wrapper := range []string{"pl-", "sub-", "trk-"} {
+		if inner, ok := strings.CutPrefix(id, wrapper); ok && matches(inner) {
+			return true
+		}
+	}
+	return false
+}
+
+// shouldSkipMusicServerPlaylistSync 判断回填目标是否属于非用户真实歌单的内部入库批次
+// （如 Apple Music 榜单补单、热榜缺失补单、Telegram/单曲点歌/修复批次等）。
+// 仅跳过内部批次，保留真实用户歌单订阅（如 netease-590536461、applemusic-pl-*、qq-*、spotify-*）。
+func shouldSkipMusicServerPlaylistSync(playlistID, playlistJobID, name string) bool {
+	if isInternalPlaylistSyncID(playlistID) || isInternalPlaylistSyncID(playlistJobID) {
+		return true
+	}
+	lowerName := strings.ToLower(strings.TrimSpace(name))
+	if lowerName == "" {
+		return false
+	}
+	if strings.Contains(lowerName, "缺失补单") ||
+		strings.Contains(lowerName, "[applemus-") ||
+		strings.Contains(lowerName, "[netease-") {
+		return true
+	}
+	return isDatePrefixInternalPlaylist(lowerName)
+}
+
 // syncPlaylistToMusicServers 把回填后的歌单同步给已启用的 Navidrome / Plex。
-// 未启用或未配置时静默跳过（不读取凭据）；失败只记录日志。
+// 非用户真实歌单的内部入库批次、未启用或未配置时静默跳过（不读取凭据）；失败只记录日志。
 func (a *App) syncPlaylistToMusicServers(ctx context.Context, playlistID, playlistJobID, name string, rows []playlistTrack) {
 	if a == nil {
+		return
+	}
+	if shouldSkipMusicServerPlaylistSync(playlistID, playlistJobID, name) {
 		return
 	}
 	settings, err := a.loadServerSettings()

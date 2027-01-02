@@ -113,8 +113,8 @@ const appJS = `(function () {
     return '<span class="pill ' + kind + '">' + escapeText(progress) + "</span>";
   }
   function escapeText(value) {
-    return String(value == null ? "" : value).replace(/[&<>"]/g, function (ch) {
-      return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[ch];
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
+      return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch];
     });
   }
   function roots() { return jobs.filter(function (job) { return !job.parent_job_id; }); }
@@ -3084,13 +3084,23 @@ const appJS = `(function () {
       if (result) result.textContent = lyricsReportLine(body.report || {}, true, dryRun);
       lyricsBackfillPoll = setInterval(async function () {
         try {
-          var status = await (await fetch("/v1/library/lyrics/backfill", {headers: {Accept: "application/json"}})).json();
-          if (result) result.textContent = lyricsReportLine(status.report || {}, status.running, dryRun);
+          var pollResp = await fetch("/v1/library/lyrics/backfill", {headers: {Accept: "application/json"}});
+          var status = null;
+          try { status = await pollResp.json(); } catch (_) {}
+          var target = document.getElementById("backfill-lrc-result");
+          if (!pollResp.ok || !status || !status.ok) {
+            clearInterval(lyricsBackfillPoll);
+            lyricsBackfillPoll = 0;
+            if (target) target.textContent = (status && (status.error || status.code)) || ("读取进度失败（HTTP " + pollResp.status + "），请稍后重试。");
+            return;
+          }
+          if (target) target.textContent = lyricsReportLine(status.report || {}, status.running, dryRun);
           if (!status.running) { clearInterval(lyricsBackfillPoll); lyricsBackfillPoll = 0; }
         } catch (err) {
           clearInterval(lyricsBackfillPoll);
           lyricsBackfillPoll = 0;
-          if (result) result.textContent = err.message;
+          var target = document.getElementById("backfill-lrc-result");
+          if (target) target.textContent = err.message;
         }
       }, 2000);
     } catch (err) {
@@ -3975,20 +3985,30 @@ const appJS = `(function () {
         }
       } else {
         var jobsURL = (reqView === "review" || (reqView === "tasks" && taskFilter === "review")) ? "/v1/jobs?review=1&counts=1" : "/v1/jobs?roots=1&counts=1&live=1";
-        var tasks = [fetchTimeout(jobsURL, {}, 25000).then(function (r) { return r.json(); })];
+        var tasks = [fetchTimeout(jobsURL, {}, 25000).then(async function (r) {
+          var data = null;
+          try { data = await r.json(); } catch (_) {}
+          return {ok: r.ok && !!(data && data.ok), status: r.status, data: data};
+        })];
         if (reqView === "overview") {
           tasks.push(fetchJSON("/v1/library/automation"));
         }
         var settled = await Promise.all(tasks);
         if (seq !== loadSeq) return;
-        var body = settled[0];
-        jobs = body && Array.isArray(body.jobs) ? body.jobs : [];
-        jobsNext = body && body.next ? body.next : "";
-        globalJobCounts = body.counts || null;
-        activeCount = body.active_count || 0;
-        pipelinePaused = !!body.pipeline_paused;
-        autoReviewStatus = body.auto_review || autoReviewStatus;
-        lastLoadedAt = Date.now();
+        var jobsRes = settled[0];
+        if (jobsRes && jobsRes.ok) {
+          var body = jobsRes.data;
+          jobs = Array.isArray(body.jobs) ? body.jobs : [];
+          jobsNext = body.next ? body.next : "";
+          globalJobCounts = body.counts || null;
+          activeCount = body.active_count || 0;
+          pipelinePaused = !!body.pipeline_paused;
+          autoReviewStatus = body.auto_review || autoReviewStatus;
+          lastLoadedAt = Date.now();
+        } else {
+          var errMsg = (jobsRes && jobsRes.data && (jobsRes.data.error || jobsRes.data.code)) || ("HTTP " + (jobsRes ? jobsRes.status : 0));
+          setStatus("fail", "读取任务列表失败（" + errMsg + "），已保留上次显示。");
+        }
         if (settled[1] && settled[1].ok) libraryAutomation = settled[1];
       }
       if (seq !== loadSeq) return;
@@ -4053,6 +4073,7 @@ const appJS = `(function () {
   function switchView(nextView) {
     if (!nextView) return;
     if (viewAliases[nextView]) nextView = viewAliases[nextView];
+    if (lyricsBackfillPoll) { clearInterval(lyricsBackfillPoll); lyricsBackfillPoll = 0; }
     view = nextView;
     jobsExpanded = false;
     closeDrawer();

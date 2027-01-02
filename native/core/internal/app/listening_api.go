@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -60,20 +61,37 @@ func (a *App) listeningService() *listening.Service {
 
 func defaultNow() (t time.Time) { return time.Now() }
 
+var personalArtworkKeyPattern = regexp.MustCompile(`^[0-9a-f]{64}\.jpg$`)
+
+// isPersonalArtworkPath reports whether path targets a safe, content-addressed
+// SHA-256 JPEG cover under /v1/media/artwork/{key}.
+func isPersonalArtworkPath(path string) bool {
+	if !strings.HasPrefix(path, "/v1/media/artwork/") {
+		return false
+	}
+	key := strings.TrimPrefix(path, "/v1/media/artwork/")
+	return personalArtworkKeyPattern.MatchString(key)
+}
+
 // isPersonalOpenRoute reports whether path belongs to the personal bearer-token
 // open API surface (/v1/open/listening/me*, /v1/open/track-requests*,
-// /v1/open/track-request-batches*). These routes never grant admin access.
+// /v1/open/track-request-batches*, or safe /v1/media/artwork/{64hex}.jpg).
+// These routes never grant admin access.
 func isPersonalOpenRoute(path string) bool {
 	return strings.HasPrefix(path, "/v1/open/listening/me") ||
 		path == "/v1/open/track-requests" ||
 		strings.HasPrefix(path, "/v1/open/track-requests/") ||
-		strings.HasPrefix(path, "/v1/open/track-request-batches/")
+		strings.HasPrefix(path, "/v1/open/track-request-batches/") ||
+		isPersonalArtworkPath(path)
 }
 
 // listeningBearerAuthorized authenticates a personal bearer token for the
 // personal open API routes only. It never grants access to admin routes.
 func (a *App) listeningBearerAuthorized(r *http.Request) (listening.Profile, bool) {
 	if !isPersonalOpenRoute(r.URL.Path) {
+		return listening.Profile{}, false
+	}
+	if isPersonalArtworkPath(r.URL.Path) && r.Method != http.MethodGet {
 		return listening.Profile{}, false
 	}
 	value := strings.TrimSpace(r.Header.Get("Authorization"))

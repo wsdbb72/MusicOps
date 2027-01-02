@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/wsdbb72/MusicOps/native/core/internal/workflow"
@@ -312,4 +315,206 @@ func playlistPlacementHas(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestShouldSkipMusicServerPlaylistSync(t *testing.T) {
+	cases := []struct {
+		label         string
+		playlistID    string
+		playlistJobID string
+		name          string
+		wantSkip      bool
+	}{
+		{
+			label:         "apple music charts job",
+			playlistJobID: "sub-applemusic-charts-81c3c454f053-r-edbf4fedf7e1",
+			name:          "Born Sinner (Deluxe Version)",
+			wantSkip:      true,
+		},
+		{
+			label:      "apple music charts subscription id",
+			playlistID: "applemusic-charts-us-weekly",
+			name:       "Apple Music US Top Albums",
+			wantSkip:   true,
+		},
+		{
+			label:      "apple-music chart top 50 slug",
+			playlistID: "apple-music-top-50-applemus-bb726f5b",
+			name:       "Apple Music 美区 排行榜 Top 50 [applemus-bb726f5b]",
+			wantSkip:   true,
+		},
+		{
+			label:      "netease hot missing fill name",
+			playlistID: "netease-3778678-missing",
+			name:       "网易云热歌榜缺失补单 2027-01-02 [netease-3778678]",
+			wantSkip:   true,
+		},
+		{
+			label:      "date prefixed netease batch",
+			playlistID: "2027-01-02-8-netease-3778678",
+			name:       "2027-01-02-8-netease-3778678",
+			wantSkip:   true,
+		},
+		{
+			label:      "date prefixed apple batch",
+			playlistID: "2027-01-02-apple-top-50",
+			name:       "Top 50",
+			wantSkip:   true,
+		},
+		{
+			label:         "tg-pl internal batch",
+			playlistJobID: "tg-pl-20270102-abc123",
+			name:          "Disc 1",
+			wantSkip:      true,
+		},
+		{
+			label:         "fix batch",
+			playlistJobID: "fix-wrong-version-01",
+			name:          "Juliet",
+			wantSkip:      true,
+		},
+		{
+			label:         "track request job",
+			playlistJobID: "trjob-0123456789abcdef",
+			name:          "Single Track",
+			wantSkip:      true,
+		},
+		{
+			label:         "track request batch",
+			playlistJobID: "trbatch-0123456789abcdef",
+			name:          "Track Batch",
+			wantSkip:      true,
+		},
+		{
+			label:         "real user netease playlist",
+			playlistID:    "netease-590536461",
+			playlistJobID: "sub-netease-590536461-abcdef012345",
+			name:          "我的网易云歌单",
+			wantSkip:      false,
+		},
+		{
+			label:         "real user applemusic playlist",
+			playlistID:    "applemusic-pl-u-6mo41d3s8x7",
+			playlistJobID: "sub-applemusic-pl-u-6mo41d3s8x7-abcdef012345",
+			name:          "Apple Favorites",
+			wantSkip:      false,
+		},
+		{
+			label:      "real user qq playlist",
+			playlistID: "qq-123456789",
+			name:       "QQ 收藏",
+			wantSkip:   false,
+		},
+		{
+			label:      "real user spotify playlist",
+			playlistID: "spotify-37i9dqzf1dxcbwigoybm5m",
+			name:       "Today's Top Hits",
+			wantSkip:   false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			if got := shouldSkipMusicServerPlaylistSync(tc.playlistID, tc.playlistJobID, tc.name); got != tc.wantSkip {
+				t.Fatalf("shouldSkipMusicServerPlaylistSync(%q, %q, %q) = %v, want %v", tc.playlistID, tc.playlistJobID, tc.name, got, tc.wantSkip)
+			}
+		})
+	}
+}
+
+func TestSyncPlaylistToMusicServersSkipsInternalBatchesAndSyncsUserPlaylists(t *testing.T) {
+	application := newApp(t)
+	var navCalls, navCreated, plexCalls, plexCreated atomic.Int32
+
+	navServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		navCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rest/getPlaylists":
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","playlists":{"playlist":[]}}}`))
+		case "/rest/search3":
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"s1","title":"Song A","artist":"Artist A","album":"Album A"}]}}}`))
+		case "/rest/createPlaylist":
+			navCreated.Add(1)
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","playlist":{"id":"pl1","name":"ok"}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer navServer.Close()
+
+	plexServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plexCalls.Add(1)
+		w.Header().Set("Content-Type", "application/xml")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/identity":
+			_, _ = w.Write([]byte(`<MediaContainer machineIdentifier="machine-1"/>`))
+		case r.Method == http.MethodGet && r.URL.Path == "/library/search":
+			_, _ = w.Write([]byte(`<MediaContainer size="1"><Track ratingKey="101" title="Song A" grandparentTitle="Artist A" parentTitle="Album A"/></MediaContainer>`))
+		case r.Method == http.MethodGet && r.URL.Path == "/playlists":
+			_, _ = w.Write([]byte(`<MediaContainer size="0" machineIdentifier="machine-1"></MediaContainer>`))
+		case r.Method == http.MethodPost && r.URL.Path == "/playlists":
+			plexCreated.Add(1)
+			_, _ = w.Write([]byte(`<MediaContainer size="1"><Playlist ratingKey="p1" title="ok"/></MediaContainer>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer plexServer.Close()
+
+	_, navHost, err := cleanURL(navServer.URL, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, plexHost, err := cleanURL(plexServer.URL, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := application.vault.Set(vaultUserRef("navidrome", navHost), "nav-secret", navHost); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := application.vault.Set(vaultUserRef("plex", plexHost), "plex-token", plexHost); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := application.saveServerSettings(serverSettings{
+		Navidrome: navidromeSettings{Enabled: true, URL: navServer.URL, Username: "admin"},
+		Plex:      plexSettings{Enabled: true, URL: plexServer.URL},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rows := []playlistTrack{{Artist: "Artist A", Album: "Album A", Title: "Song A", Duration: "180"}}
+	skippedCases := []struct {
+		playlistID    string
+		playlistJobID string
+		name          string
+	}{
+		{"", "sub-applemusic-charts-81c3c454f053-r-edbf4fedf7e1", "Born Sinner (Deluxe Version)"},
+		{"apple-music-top-50-applemus-bb726f5b", "", "Apple Music 美区 排行榜 Top 50 [applemus-bb726f5b]"},
+		{"netease-3778678-missing", "", "网易云热歌榜缺失补单 2027-01-02 [netease-3778678]"},
+		{"", "tg-pl-20270102-1", "Disc 1"},
+		{"2027-01-02-8-netease-3778678", "", "2027-01-02-8-netease-3778678"},
+	}
+	for _, tc := range skippedCases {
+		application.syncPlaylistToMusicServers(context.Background(), tc.playlistID, tc.playlistJobID, tc.name, rows)
+	}
+	if navCalls.Load() != 0 || plexCalls.Load() != 0 {
+		t.Fatalf("internal batches must not trigger music server sync, got nav=%d plex=%d", navCalls.Load(), plexCalls.Load())
+	}
+
+	userCases := []struct {
+		playlistID    string
+		playlistJobID string
+		name          string
+	}{
+		{"netease-590536461", "", "我的网易云歌单"},
+		{"applemusic-pl-u-6mo41d3s8x7", "", "Apple Favorites"},
+	}
+	for _, tc := range userCases {
+		navBefore, plexBefore := navCreated.Load(), plexCreated.Load()
+		application.syncPlaylistToMusicServers(context.Background(), tc.playlistID, tc.playlistJobID, tc.name, rows)
+		if navCreated.Load() != navBefore+1 || plexCreated.Load() != plexBefore+1 {
+			t.Fatalf("real user playlist %q did not create playlist on Navidrome/Plex (navCreated=%d->%d plexCreated=%d->%d)",
+				tc.playlistID, navBefore, navCreated.Load(), plexBefore, plexCreated.Load())
+		}
+	}
 }

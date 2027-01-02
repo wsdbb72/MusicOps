@@ -1570,8 +1570,8 @@ func (a *App) startQueuedAudioCacheRefresh() {
 	done := make(chan struct{})
 	a.audioCacheQueuedLoading = done
 	a.audioCacheRefsMu.Unlock()
-	go func() {
-		refs, err := a.scanQueuedAudioCacheReferences(a.lifecycleContext())
+	started := a.tryStartBackgroundContext("audio-cache-queued-refs", func(ctx context.Context) {
+		refs, err := a.scanQueuedAudioCacheReferences(ctx)
 		a.audioCacheRefsMu.Lock()
 		if err == nil {
 			a.storeQueuedAudioCacheRefsLocked(refs)
@@ -1583,7 +1583,15 @@ func (a *App) startQueuedAudioCacheRefresh() {
 		a.audioCacheQueuedLoading = nil
 		close(done)
 		a.audioCacheRefsMu.Unlock()
-	}()
+	})
+	if !started {
+		a.audioCacheRefsMu.Lock()
+		if a.audioCacheQueuedLoading == done {
+			a.audioCacheQueuedLoading = nil
+			close(done)
+		}
+		a.audioCacheRefsMu.Unlock()
+	}
 }
 
 func (a *App) activeAudioCacheMatcher(ctx context.Context, includeQueued bool) (cacheReferenceMatcher, error) {

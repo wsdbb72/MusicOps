@@ -276,6 +276,8 @@ type App struct {
 	appleMusicAccountMaskedValue string
 	appleMusicCookieStatusMu     sync.RWMutex
 	appleMusicCookieStatus       *appleMusicCookieStatusCache
+	lyricsBackfillMu             sync.Mutex
+	lyricsBackfill               *lyricsBackfillRun
 }
 
 // Open creates the native store and starts the scheduler. Torrent bytes are

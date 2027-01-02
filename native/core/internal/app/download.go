@@ -1867,6 +1867,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 			}
 			convertedName = compared.PublishedName
 			incomingName = compared.PublishedName
+			ext = strings.ToLower(filepath.Ext(incomingName))
 			if planArtist == "" && compared.After.Artist != "" && compared.After.FromFile {
 				trackArtist = compared.After.Artist
 			}
@@ -1883,7 +1884,7 @@ func (a *App) ingestDownload(ctx context.Context, execution *scheduler.Execution
 			publishedAlbumArtist = hotSlowCompilationArtist
 		}
 		var scrape *playlistScrapeResult
-		if plan.PlaylistBatch || ext == ".flac" {
+		if plan.PlaylistBatch || strings.EqualFold(filepath.Ext(incomingName), ".flac") {
 			var err error
 			incomingName, title, scrape, err = a.scrapePlaylistIncoming(ctx, incoming, incomingName, trackArtist, publishedAlbumArtist, publishedAlbum, title, position)
 			if err != nil {

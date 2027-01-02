@@ -73,18 +73,44 @@ func (s *EventStore) events(userID string) ([]Event, error) {
 			all = append(all, ev)
 		}
 	}
-	events := make([]Event, 0, len(all))
-	for _, ev := range all {
-		if ev.UserID == userID {
-			events = append(events, ev)
-		}
+	type sortableEvent struct {
+		ev      Event
+		ts      int64
+		hasTime bool
+		playID  string
 	}
-	sort.SliceStable(events, func(i, j int) bool {
-		if events[i].PlayedAt != events[j].PlayedAt {
-			return events[i].PlayedAt > events[j].PlayedAt
+	sortable := make([]sortableEvent, 0, len(all))
+	for _, ev := range all {
+		if ev.UserID != userID {
+			continue
 		}
-		return events[i].PlayID > events[j].PlayID
+		t, ok := parsePlayedAt(ev.PlayedAt)
+		ts := int64(0)
+		if ok {
+			ts = t.UnixNano()
+		}
+		playID := strings.TrimSpace(ev.PlayID)
+		if playID == "" && ok {
+			playID = strconv.FormatInt(ts, 10)
+		}
+		sortable = append(sortable, sortableEvent{ev: ev, ts: ts, hasTime: ok, playID: playID})
+	}
+	sort.SliceStable(sortable, func(i, j int) bool {
+		if sortable[i].hasTime != sortable[j].hasTime {
+			return sortable[i].hasTime
+		}
+		if sortable[i].hasTime && sortable[i].ts != sortable[j].ts {
+			return sortable[i].ts > sortable[j].ts
+		}
+		if !sortable[i].hasTime && sortable[i].ev.PlayedAt != sortable[j].ev.PlayedAt {
+			return sortable[i].ev.PlayedAt > sortable[j].ev.PlayedAt
+		}
+		return sortable[i].playID > sortable[j].playID
 	})
+	events := make([]Event, len(sortable))
+	for i, item := range sortable {
+		events[i] = item.ev
+	}
 	return events, nil
 }
 
@@ -166,17 +192,24 @@ func clampSeconds(v float64) int {
 	return int(v + 0.5)
 }
 
-func eventTime(ev Event, loc *time.Location) (time.Time, bool) {
-	raw := strings.TrimSpace(ev.PlayedAt)
+func parsePlayedAt(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return time.Time{}, false
 	}
-	t, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		t, err = time.Parse(time.RFC3339Nano, raw)
-		if err != nil {
-			return time.Time{}, false
-		}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+func eventTime(ev Event, loc *time.Location) (time.Time, bool) {
+	t, ok := parsePlayedAt(ev.PlayedAt)
+	if !ok {
+		return time.Time{}, false
 	}
 	return t.In(loc), true
 }
@@ -319,16 +352,20 @@ func encodeCursor(c historyCursor) string {
 // ErrInvalidCursor indicates a malformed or unreadable pagination cursor.
 var ErrInvalidCursor = errors.New("invalid cursor")
 
-func decodeCursor(raw string) (historyCursor, error) {
+func decodeCursor(raw string) (historyCursor, int64, error) {
 	var c historyCursor
 	data, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
-		return c, fmt.Errorf("%w: %v", ErrInvalidCursor, err)
+		return c, 0, fmt.Errorf("%w: %v", ErrInvalidCursor, err)
 	}
 	if err := json.Unmarshal(data, &c); err != nil || c.PlayedAt == "" || c.PlayID == "" {
-		return c, ErrInvalidCursor
+		return c, 0, ErrInvalidCursor
 	}
-	return c, nil
+	ts, ok := parsePlayedAt(c.PlayedAt)
+	if !ok {
+		return c, 0, ErrInvalidCursor
+	}
+	return c, ts.UnixNano(), nil
 }
 
 func (s *EventStore) History(userID, from, to, tz, cursor string, limit int, now time.Time) (HistoryResponse, error) {
@@ -350,9 +387,10 @@ func (s *EventStore) History(userID, from, to, tz, cursor string, limit int, now
 		return HistoryResponse{}, fmt.Errorf("limit must be 1..%d", MaxLimit)
 	}
 	var after historyCursor
+	var afterNS int64
 	cursor = strings.TrimSpace(cursor)
 	if cursor != "" {
-		after, err = decodeCursor(cursor)
+		after, afterNS, err = decodeCursor(cursor)
 		if err != nil {
 			return HistoryResponse{}, ErrInvalidCursor
 		}
@@ -369,6 +407,7 @@ func (s *EventStore) History(userID, from, to, tz, cursor string, limit int, now
 			Limit: limit,
 		},
 	}
+	itemTimes := make([]time.Time, 0, limit+1)
 	for _, ev := range events {
 		t, ok := eventTime(ev, loc)
 		if !ok {
@@ -381,15 +420,19 @@ func (s *EventStore) History(userID, from, to, tz, cursor string, limit int, now
 		if !b.IsZero() && key > b.Format("2006-01-02") {
 			continue
 		}
+		evNS := t.UnixNano()
 		playID := strings.TrimSpace(ev.PlayID)
 		if playID == "" {
-			playID = strconv.FormatInt(t.UnixNano(), 10)
+			playID = strconv.FormatInt(evNS, 10)
 		}
-		iso := t.Format(time.RFC3339)
 		if cursor != "" {
-			if iso > after.PlayedAt || (iso == after.PlayedAt && playID >= after.PlayID) {
+			if evNS > afterNS || (evNS == afterNS && playID >= after.PlayID) {
 				continue
 			}
+		}
+		iso := t.Format(time.RFC3339)
+		if t.Nanosecond() != 0 {
+			iso = t.Format(time.RFC3339Nano)
 		}
 		seconds := clampSeconds(ev.PlayedSeconds)
 		if seconds == 0 && ev.TrackDurationSeconds > 0 {
@@ -407,6 +450,7 @@ func (s *EventStore) History(userID, from, to, tz, cursor string, limit int, now
 			ArtworkURL:           safeArtwork(ev.ArtworkKey),
 			Source:               ev.Source,
 		})
+		itemTimes = append(itemTimes, t)
 		if len(out.Items) > limit {
 			break
 		}
@@ -414,7 +458,8 @@ func (s *EventStore) History(userID, from, to, tz, cursor string, limit int, now
 	if len(out.Items) > limit {
 		out.Items = out.Items[:limit]
 		last := out.Items[len(out.Items)-1]
-		next := encodeCursor(historyCursor{PlayedAt: last.PlayedAt, PlayID: last.PlayID})
+		lastTime := itemTimes[len(out.Items)-1]
+		next := encodeCursor(historyCursor{PlayedAt: lastTime.UTC().Format(time.RFC3339Nano), PlayID: last.PlayID})
 		out.Pagination.NextCursor = &next
 		out.Pagination.HasMore = true
 	}

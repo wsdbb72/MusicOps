@@ -5,8 +5,10 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -194,9 +196,21 @@ func TestPlexSyncPlaylistCreatesUpdatesAndIsIdempotent(t *testing.T) {
 			_, _ = w.Write([]byte(`<MediaContainer size="1"><Playlist ratingKey="42" title="Mix"/></MediaContainer>`))
 		case r.Method == http.MethodPost && r.URL.Path == "/playlists":
 			createCalls++
-			if r.URL.Query().Get("type") != "audio" || r.URL.Query().Get("title") != "Mix" {
+			q := r.URL.Query()
+			if q.Get("type") != "audio" || q.Get("title") != "Mix" || q.Get("smart") != "0" {
 				t.Errorf("create query = %s", r.URL.RawQuery)
 			}
+			uri := q.Get("uri")
+			if uri == "" {
+				// 模拟真实 Plex：POST /playlists 缺少 uri 时返回 400 Bad Request。
+				http.Error(w, "Bad Request", http.StatusBadRequest)
+				return
+			}
+			if !strings.HasPrefix(uri, "server://machine-1/com.plexapp.plugins.library/library/metadata/") {
+				t.Errorf("create uri = %q", uri)
+			}
+			parts := strings.Split(uri, "/")
+			items = append(items, strings.Split(parts[len(parts)-1], ",")...)
 			created = true
 			_, _ = w.Write([]byte(`<MediaContainer size="1"><Playlist ratingKey="42" title="Mix"/></MediaContainer>`))
 		case r.Method == http.MethodGet && r.URL.Path == "/library/search":
@@ -251,24 +265,130 @@ func TestPlexSyncPlaylistCreatesUpdatesAndIsIdempotent(t *testing.T) {
 	if err := PlexSyncPlaylist(context.Background(), server.URL, token, "Mix", tracks); err != nil {
 		t.Fatalf("create sync: %v", err)
 	}
-	if createCalls != 1 || putCalls != 2 || deleteCalls != 0 {
-		t.Fatalf("create=%d put=%d delete=%d", createCalls, putCalls, deleteCalls)
+	if createCalls != 1 || putCalls != 1 || deleteCalls != 0 {
+		t.Fatalf("create=%d put=%d delete=%d (want create=1 put=1 delete=0)", createCalls, putCalls, deleteCalls)
 	}
-	if len(putURIs) != 2 || !strings.Contains(putURIs[0], "machine-1") || !strings.HasSuffix(putURIs[0], "/101") || !strings.HasSuffix(putURIs[1], "/102") {
+	if len(putURIs) != 1 || !strings.Contains(putURIs[0], "machine-1") || !strings.HasSuffix(putURIs[0], "/102") {
 		t.Fatalf("uris=%v", putURIs)
+	}
+	if len(items) != 2 || items[0] != "101" || items[1] != "102" {
+		t.Fatalf("items after create=%v, want [101 102]", items)
 	}
 	if err := PlexSyncPlaylist(context.Background(), server.URL, token, "Mix", tracks); err != nil {
 		t.Fatalf("idempotent sync: %v", err)
 	}
-	if putCalls != 2 || deleteCalls != 0 {
+	if putCalls != 1 || deleteCalls != 0 {
 		t.Fatalf("identical playlist triggered writes: put=%d delete=%d", putCalls, deleteCalls)
 	}
 	putURIs = nil
 	if err := PlexSyncPlaylist(context.Background(), server.URL, token, "Mix", []PlaylistTrack{tracks[1], tracks[0]}); err != nil {
 		t.Fatalf("reorder sync: %v", err)
 	}
-	if deleteCalls != 2 || putCalls != 4 || len(putURIs) != 2 || !strings.HasSuffix(putURIs[0], "/102") || !strings.HasSuffix(putURIs[1], "/101") {
+	if deleteCalls != 2 || putCalls != 3 || len(putURIs) != 2 || !strings.HasSuffix(putURIs[0], "/102") || !strings.HasSuffix(putURIs[1], "/101") {
 		t.Fatalf("reorder delete=%d put=%d uris=%v", deleteCalls, putCalls, putURIs)
+	}
+}
+
+func TestPlexSyncPlaylistCreateContractAndEdgeCases(t *testing.T) {
+	const token = "secret-token"
+	var mu sync.Mutex
+	var createRawQuery string
+	var createdItems []string
+	createCalls := 0
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Plex-Token") != token {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/":
+			// 模拟根路径不可用，验证回退到 /identity。
+			http.NotFound(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/identity":
+			_, _ = w.Write([]byte(`<MediaContainer machineIdentifier="id-fallback-99"/>`))
+		case r.Method == http.MethodGet && r.URL.Path == "/playlists":
+			_, _ = w.Write([]byte(`<MediaContainer size="0"></MediaContainer>`))
+		case r.Method == http.MethodGet && r.URL.Path == "/library/search":
+			q := r.URL.Query().Get("query")
+			if strings.Contains(q, "Missing") {
+				_, _ = w.Write([]byte(`<MediaContainer size="0"></MediaContainer>`))
+				return
+			}
+			// 从 "Artist Track N" 提取编号 N 作为 ratingKey。
+			fields := strings.Fields(q)
+			num := fields[len(fields)-1]
+			_, _ = w.Write([]byte(`<MediaContainer size="1"><Track ratingKey="` + num + `" title="Track ` + num + `" grandparentTitle="Artist"/></MediaContainer>`))
+		case r.Method == http.MethodPost && r.URL.Path == "/playlists":
+			createCalls++
+			createRawQuery = r.URL.RawQuery
+			uri := r.URL.Query().Get("uri")
+			if uri == "" {
+				http.Error(w, "missing uri", http.StatusBadRequest)
+				return
+			}
+			parts := strings.Split(uri, "/")
+			createdItems = append(createdItems, strings.Split(parts[len(parts)-1], ",")...)
+			_, _ = w.Write([]byte(`<MediaContainer size="1"><Playlist ratingKey="77" title="我的 歌单"/></MediaContainer>`))
+		case r.Method == http.MethodPut && r.URL.Path == "/playlists/77/items":
+			uri := r.URL.Query().Get("uri")
+			parts := strings.Split(uri, "/")
+			createdItems = append(createdItems, parts[len(parts)-1])
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Errorf("unexpected Plex request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	// 1. 不存在歌单且传入空曲目：不发起 POST /playlists（避免空 uri 触发 400）。
+	if err := PlexSyncPlaylist(context.Background(), server.URL, token, "Empty List", nil); err != nil {
+		t.Fatalf("empty playlist sync failed: %v", err)
+	}
+	if createCalls != 0 {
+		t.Fatalf("empty tracks should not call POST /playlists, got %d", createCalls)
+	}
+
+	// 2. 不存在歌单且 0 首匹配：返回 ErrPlaylistMatchEmpty 且不发起 POST /playlists。
+	err := PlexSyncPlaylist(context.Background(), server.URL, token, "Missing List", []PlaylistTrack{
+		{Artist: "Artist", Title: "Missing Track"},
+	})
+	if !errors.Is(err, ErrPlaylistMatchEmpty) {
+		t.Fatalf("expected ErrPlaylistMatchEmpty, got %v", err)
+	}
+	if createCalls != 0 {
+		t.Fatalf("zero-match tracks should not call POST /playlists, got %d", createCalls)
+	}
+
+	// 3. 大歌单（25 首）建单：POST /playlists 仅携带首曲 uri 保持 query 短小，剩余 24 首按序 PUT。
+	tracks := make([]PlaylistTrack, 0, 25)
+	for i := 1; i <= 25; i++ {
+		tracks = append(tracks, PlaylistTrack{
+			Artist: "Artist",
+			Title:  "Track " + strconv.Itoa(i),
+		})
+	}
+	if err := PlexSyncPlaylist(context.Background(), server.URL, token, "我的 歌单", tracks); err != nil {
+		t.Fatalf("large playlist create failed: %v", err)
+	}
+	if createCalls != 1 {
+		t.Fatalf("createCalls = %d, want 1", createCalls)
+	}
+	if strings.Contains(createRawQuery, "+") {
+		t.Fatalf("create query should percent-encode spaces as %%20, got %q", createRawQuery)
+	}
+	if !strings.Contains(createRawQuery, "id-fallback-99") {
+		t.Fatalf("expected /identity machineIdentifier in create query, got %q", createRawQuery)
+	}
+	if len(createRawQuery) > 512 {
+		t.Fatalf("create query unexpectedly long (%d bytes): %q", len(createRawQuery), createRawQuery)
+	}
+	if len(createdItems) != 25 || createdItems[0] != "1" || createdItems[24] != "25" {
+		t.Fatalf("createdItems = %v, want 1..25 in order", createdItems)
 	}
 }
 

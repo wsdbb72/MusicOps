@@ -519,3 +519,40 @@ func TestAllLanesFairClaimLetsChartPriorityPreemptHistoricalBacklog(t *testing.T
 		}
 	}
 }
+
+func TestClaimFairIsolatesBrokenLane(t *testing.T) {
+	e, err := dataengine.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	r := taskrepo.New(e)
+	c, err := New(r, nil, DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	add(t, r, "fast", "identify", "controlled", 1, "fast")
+	ok, err := e.CompareAndSwap(nil, []dataengine.Mutation{{Key: []byte("task-index/aux/queued/0001/demo"), Value: []byte("{}")}})
+	if !ok || err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.claimFair(ctx, "aux")
+	}()
+	defer func() { stop(); <-done }()
+	until(t, func() bool { return c.Health().Errors["aux"] != "" })
+	limit, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	res, claimed := c.claimFair(limit, "identify")
+	if !claimed || res.Task == nil || res.Task.ID != "fast" {
+		t.Fatal("aux blocked identify")
+	}
+	cancelled, cancelWait := context.WithCancel(t.Context())
+	cancelWait()
+	if _, ok := c.claimFair(cancelled, "aux"); ok {
+		t.Fatal("cancelled waiter claimed work")
+	}
+}

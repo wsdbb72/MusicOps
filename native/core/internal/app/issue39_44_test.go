@@ -319,7 +319,7 @@ func TestTrackRequestMovedArchive(t *testing.T) {
 	path := a.entryFilePath(e)
 	check := func(want bool) {
 		t.Helper()
-		got, err := a.isTrackAlreadyInLibrary(t.Context(), "Demo", "Album", "First", 0, true)
+		got, err := a.isTrackAlreadyInLibrary(t.Context(), a.trackArchiveIndex(), "Demo", "Album", "First", 0, true)
 		if err != nil || got != want {
 			t.Fatal(got, err)
 		}

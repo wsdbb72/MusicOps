@@ -157,11 +157,13 @@ type Coordinator struct {
 	active   map[string]string
 	runs     map[string]*activeRun
 	failures map[string]string
-	// claimFairMu serializes the weighted rotation across all workers of a
-	// lane. With it, a freed aux slot advances the priority cursor instead of
-	// always re-claiming the same highest-priority backlog.
-	claimFairMu sync.Mutex
-	fairCursor  map[string]int
+	// Immutable after New; only workers in the same lane share a rotation.
+	fair map[string]*laneRotation
+}
+
+type laneRotation struct {
+	gate   chan struct{}
+	cursor int
 }
 
 // fairClaimSchedule rotates queued priorities for every execution lane where
@@ -212,10 +214,14 @@ func New(repo *taskrepo.Repository, handlers map[string]Handler, config Config) 
 			config.WatchdogInterval = config.TaskIdleTimeout
 		}
 	}
+	fair := make(map[string]*laneRotation, len(fairClaimSchedule))
+	for lane := range fairClaimSchedule {
+		fair[lane] = &laneRotation{gate: make(chan struct{}, 1)}
+	}
 	return &Coordinator{
 		repo: repo, handlers: copied, config: config, owner: nonce(), done: make(chan struct{}),
 		active: map[string]string{}, runs: map[string]*activeRun{}, failures: map[string]string{},
-		fairCursor: map[string]int{},
+		fair: fair,
 	}, nil
 }
 
@@ -464,9 +470,17 @@ func (c *Coordinator) worker(ctx context.Context, lane string) {
 // tier had a claimable row and the caller should wait for a change.
 func (c *Coordinator) claimFair(ctx context.Context, lane string) (taskrepo.Result, bool) {
 	schedule := fairClaimSchedule[lane]
-	c.claimFairMu.Lock()
-	defer c.claimFairMu.Unlock()
-	start := c.fairCursor[lane]
+	rotation := c.fair[lane]
+	select {
+	case rotation.gate <- struct{}{}:
+		defer func() { <-rotation.gate }()
+	case <-ctx.Done():
+		return taskrepo.Result{}, false
+	}
+	if ctx.Err() != nil {
+		return taskrepo.Result{}, false
+	}
+	start := rotation.cursor
 	for offset := 0; offset < len(schedule); offset++ {
 		index := (start + offset) % len(schedule)
 		priority := schedule[index]
@@ -485,7 +499,7 @@ func (c *Coordinator) claimFair(ctx context.Context, lane string) (taskrepo.Resu
 			}
 		}
 		if result.Task != nil {
-			c.fairCursor[lane] = (index + 1) % len(schedule)
+			rotation.cursor = (index + 1) % len(schedule)
 			return result, true
 		}
 	}

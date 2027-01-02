@@ -520,10 +520,34 @@ func (a *App) buildTrackRequestItemView(rec *trackRequestRecord, includeDetails 
 	return view
 }
 
+// One lazy snapshot per POST. Keep pointers into the original slice rather
+// than copying archive records; presence is still checked for each candidate.
+type trackArchiveIndex func() (map[string][]*audiorelease.Entry, error)
+
+func newTrackArchiveIndex(load func() ([]audiorelease.Entry, error)) trackArchiveIndex {
+	return sync.OnceValues(func() (map[string][]*audiorelease.Entry, error) {
+		entries, err := load()
+		if err != nil {
+			return nil, err
+		}
+		byTitle := make(map[string][]*audiorelease.Entry, len(entries))
+		for i := range entries {
+			_, _, title := trackPathOf(entries[i].File)
+			key := normalizeKey(title)
+			byTitle[key] = append(byTitle[key], &entries[i])
+		}
+		return byTitle, nil
+	})
+}
+
+func (a *App) trackArchiveIndex() trackArchiveIndex {
+	return newTrackArchiveIndex(func() ([]audiorelease.Entry, error) { return audiorelease.ListIndexed(a.engine) })
+}
+
 // isTrackAlreadyInLibrary checks local library records and archive entries while
 // respecting version qualifiers (Live/Remix/Acoustic/etc.) to prevent studio vs
 // live mismatches.
-func (a *App) isTrackAlreadyInLibrary(ctx context.Context, artist, album, title string, durationMS int64, exactVersion bool) (bool, error) {
+func (a *App) isTrackAlreadyInLibrary(ctx context.Context, archive trackArchiveIndex, artist, album, title string, durationMS int64, exactVersion bool) (bool, error) {
 	if a == nil || a.engine == nil || strings.TrimSpace(title) == "" {
 		return false, nil
 	}
@@ -531,23 +555,20 @@ func (a *App) isTrackAlreadyInLibrary(ctx context.Context, artist, album, title 
 	// Fast direct check against durable archive entries first (works even without
 	// a library scan snapshot and guarantees version-token parity).
 	var unavailable error
-	entries, err := audiorelease.ListIndexed(a.engine)
+	entries, err := archive()
 	if err != nil {
 		return false, err
 	}
 	if len(entries) > 0 {
 		wantTitle := normalizeKey(title)
 		wantArtist := artistnorm.Key(artist)
-		for _, e := range entries {
+		for _, e := range entries[wantTitle] {
 			eArtist, eAlbum, eTitle := trackPathOf(e.File)
 			if eArtist == "." {
 				eArtist = ""
 			}
 			if eAlbum == "." {
 				eAlbum = ""
-			}
-			if normalizeKey(eTitle) != wantTitle {
-				continue
 			}
 			if wantArtist != "" && artistnorm.Key(eArtist) != "" && artistnorm.Key(eArtist) != wantArtist {
 				continue
@@ -926,6 +947,7 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 		rejectMsg    string
 		inLibrary    bool
 	}
+	archive := a.trackArchiveIndex()
 	prepared := make([]preparedTrackItem, len(body.Items))
 	for idx, item := range body.Items {
 		title := strings.TrimSpace(item.Title)
@@ -999,7 +1021,7 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 		default:
 			p.fingerprint = buildTrackFingerprint(artist, title, album, normSource, item.ExactVersion)
 			var checkErr error
-			p.inLibrary, checkErr = a.isTrackAlreadyInLibrary(r.Context(), artist, album, title, item.DurationMS, item.ExactVersion)
+			p.inLibrary, checkErr = a.isTrackAlreadyInLibrary(r.Context(), archive, artist, album, title, item.DurationMS, item.ExactVersion)
 			if checkErr != nil {
 				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "code": "LIBRARY_UNAVAILABLE", "error": "暂时无法核验曲库，请稍后重试"})
 				return
@@ -1037,35 +1059,7 @@ func (a *App) openCreateTrackRequests(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Build active in-flight fingerprint index for deduplication.
-	// Skip already-persisted terminal records and write back newly observed
-	// terminal states so saveLocked persists them and avoids repeated lookups.
-	inFlightByFP := map[string]*trackRequestRecord{}
-	for _, existing := range doc.Requests {
-		if existing == nil || existing.Fingerprint == "" || existing.JobID == "" {
-			continue
-		}
-		if now.After(existing.ExpiresAt) {
-			continue
-		}
-		if trackStatusIsFinal(existing.Status) {
-			continue
-		}
-		st, final, retryable, errCode, msg := a.resolveLiveTrackStatus(existing)
-		if final {
-			existing.Status = st
-			existing.Retryable = retryable
-			existing.ErrorCode = errCode
-			existing.Message = msg
-			existing.UpdatedAt = now
-			continue
-		}
-		if trackStatusIsInProgress(st) {
-			if prev, exists := inFlightByFP[existing.Fingerprint]; !exists || existing.CreatedAt.After(prev.CreatedAt) {
-				inFlightByFP[existing.Fingerprint] = existing
-			}
-		}
-	}
+	inFlightByFP := a.inFlightTracksLocked(doc, now, "")
 
 	batchID, err := generateRandomID("trb_", 8)
 	if err != nil {
@@ -1421,6 +1415,41 @@ func (a *App) openGetTrackRequestBatch(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// Caller holds store.mu. An empty filter indexes the entire batch.
+func (a *App) inFlightTracksLocked(doc trackRequestStoreFile, now time.Time, fingerprint string) map[string]*trackRequestRecord {
+	// Build active in-flight fingerprint index for deduplication.
+	// Skip already-persisted terminal records and write back newly observed
+	// terminal states so saveLocked persists them and avoids repeated lookups.
+	inFlightByFP := map[string]*trackRequestRecord{}
+	for _, existing := range doc.Requests {
+		if existing == nil || (fingerprint != "" && existing.Fingerprint != fingerprint) || existing.Fingerprint == "" || existing.JobID == "" {
+			continue
+		}
+		if now.After(existing.ExpiresAt) {
+			continue
+		}
+		if trackStatusIsFinal(existing.Status) {
+			continue
+		}
+		st, final, retryable, errCode, msg := a.resolveLiveTrackStatus(existing)
+		if final {
+			existing.Status = st
+			existing.Retryable = retryable
+			existing.ErrorCode = errCode
+			existing.Message = msg
+			existing.UpdatedAt = now
+			continue
+		}
+		if trackStatusIsInProgress(st) {
+			if prev, exists := inFlightByFP[existing.Fingerprint]; !exists || existing.CreatedAt.After(prev.CreatedAt) {
+				inFlightByFP[existing.Fingerprint] = existing
+			}
+		}
+	}
+
+	return inFlightByFP
+}
+
 // openRetryTrackRequest handles POST /v1/open/track-requests/{request_id}/retry.
 func (a *App) openRetryTrackRequest(w http.ResponseWriter, r *http.Request) {
 	profile := listening.ProfileFrom(r)
@@ -1484,14 +1513,19 @@ func (a *App) openRetryTrackRequest(w http.ResponseWriter, r *http.Request) {
 
 	prevJobID := rec.JobID
 	nextAttempt := rec.RetryCount + 1
-	newJobID := trackAttemptID(rec, nextAttempt)
-	rec.PendingStart = true
-	rec.JobID = newJobID
+	existing := a.inFlightTracksLocked(doc, now, rec.Fingerprint)[rec.Fingerprint]
 	rec.Status = trackStatusQueued
-	rec.Reused = false
 	rec.Retryable = false
 	rec.ErrorCode = ""
-	rec.Message = "已重新加入入库队列"
+	rec.Reused = existing != nil
+	rec.PendingStart = existing == nil
+	if existing != nil {
+		rec.JobID = existing.JobID
+		rec.Message = "已复用在途入库任务"
+	} else {
+		rec.JobID = trackAttemptID(rec, nextAttempt)
+		rec.Message = "已重新加入入库队列"
+	}
 	rec.RetryCount = nextAttempt
 	rec.UpdatedAt = now
 	doc.Requests[reqID] = rec
@@ -1507,7 +1541,8 @@ func (a *App) openRetryTrackRequest(w http.ResponseWriter, r *http.Request) {
 		"ok":              true,
 		"request_id":      rec.RequestID,
 		"batch_id":        rec.BatchID,
-		"job_id":          newJobID,
+		"job_id":          rec.JobID,
+		"reused":          rec.Reused,
 		"previous_job_id": prevJobID,
 		"status":          trackStatusQueued,
 		"final":           false,
